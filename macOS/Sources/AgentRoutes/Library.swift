@@ -29,7 +29,8 @@ struct Library: View {
                 Section("Worker clients") {
                     ForEach(store.catalog.targets.keys.sorted(), id: \.self) { key in
                         if let target = store.catalog.targets[key] {
-                            card(key, target.name, key, Integration.label(target.kind) + "  ·  " + target.model,
+                            let label = target.codex_login == true ? "Hermes via Codex" : Integration.label(target.kind)
+                            card(key, target.name, key, label + "  ·  " + target.model,
                                  target.effort + " / " + target.deep)
                         }
                     }
@@ -210,15 +211,25 @@ private struct Editor: View {
                     ForEach(Integration.kinds, id: \.self) { Text(Integration.label($0)) }
                 }.onChange(of: target.kind) { _, kind in
                     if let original, target == store.catalog.targets[original] { return }
+                    target.codex_login = false
                     target.model = ""
                     target.effort = target.levels.first == "default" ? "default" : "high"
                     target.deep = target.effort == "default" ? "default" : target.levels.last!
                     suggest(kind)
                 }
-                if target.kind == "hermes" { TextField("Hermes profile", text: $target.profile) }
+                if target.kind == "hermes" {
+                    Toggle("Use Codex CLI login", isOn: Binding(get: { target.usesCodex }, set: { enabled in
+                        target.codex_login = enabled
+                        if !target.levels.contains(target.deep) { target.deep = "xhigh" }
+                        if !target.levels.contains(target.effort) { target.effort = "high" }
+                        target.model = ""
+                        if enabled { suggest("hermes") }
+                    }))
+                    if !target.usesCodex { TextField("Hermes profile", text: $target.profile) }
+                }
                 HStack {
                     TextField(["opencode","zai"].contains(target.kind) ? "Provider/model" : "Model ID", text: $target.model)
-                    if target.kind != "hermes" { Button("Suggest") { suggest(target.kind) } }
+                    if target.kind != "hermes" || target.usesCodex { Button("Suggest") { suggest(target.kind) } }
                 }
             }
             Section("Reasoning effort") {
@@ -231,14 +242,18 @@ private struct Editor: View {
             }
             if target.kind == "agy" { Text("On Mac, agy needs GEMINI_API_KEY in the MCP server environment.") }
             if target.kind == "codex" { Text("Codex needs a file-backed login. The worker shell is disabled on Mac.") }
+            if target.codex_login == true {
+                Text("Hermes uses a temporary profile. Agent Routes sends model requests to OpenAI using your Codex CLI login. Enable Codex workers in Projects.")
+            }
         }
     }
 
     func suggest(_ kind: String) {
         Task {
             let previous = target.model
-            if let model: String = try? await store.engine.call("suggest", ["kind": kind]), !model.isEmpty,
-               kind == target.kind, previous == target.model { target.model = model }
+            let source = target.usesCodex ? "codex" : kind
+            if let model: String = try? await store.engine.call("suggest", ["kind": source]), !model.isEmpty,
+               kind == target.kind, (kind != "hermes" || target.usesCodex), previous == target.model { target.model = model }
         }
     }
 

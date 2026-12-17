@@ -62,7 +62,10 @@ def plan(settings, project, route, phase, tasks, competing=False):
     if not r or not r.enabled:
         raise ValueError("Route disabled or unknown. Call routes_list.")
     for member in r.members:
-        kind = settings.targets[member].kind
+        integration = settings.targets[member]
+        kind = "codex" if integration.codex_login else integration.kind
+        if integration.codex_login and sys.platform != "darwin":
+            raise ValueError("Hermes with Codex login requires macOS")
         if not settings.allows(str(project), kind):
             label = {"agy": "Antigravity", "codex": "Codex", "opencode": "OpenCode", "zai": "Z.ai"}[kind]
             raise ValueError(f"{label} is disabled in Projects. No data sent.")
@@ -142,7 +145,11 @@ def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="c
                 "worker": i,
                 "name": target["name"],
                 "model": target["model"],
-                "profile": target["profile"] if target["kind"] == "hermes" else None,
+                "profile": (
+                    target["profile"]
+                    if target["kind"] == "hermes" and not target["codex_login"]
+                    else None
+                ),
                 "effort": spec["level"],
                 "task": task_label(phase, spec["task"], project),
                 "state": "queued",
@@ -291,7 +298,11 @@ def prompt(info, spec):
              "Shell, git, run_command and command execution are unavailable. "
     )
     if sys.platform == "darwin" and spec["target"]["kind"] == "codex":
-        tools = "Use the snapshot MCP list_files, read_file and write_file tools with relative paths. No shell. "
+        tools = (
+            "Use the snapshot MCP list_files and read_file tools with relative paths. "
+            "Read applicable AGENTS.md files through snapshot before working. No shell. "
+            + ("Use snapshot write_file for assigned edits. " if phase == "implement" else "")
+        )
     return (
         f"Work in {workspace.worker_root.get()}. " + tools
         + "Never delegate, access credentials, interact with services, or commit. "

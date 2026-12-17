@@ -6,6 +6,8 @@ struct Integration: Codable, Equatable {
     var kind = "hermes"
     var model = ""
     var profile = "work"
+    var codex_login: Bool?
+    var usesCodex: Bool { kind == "codex" || (kind == "hermes" && codex_login == true) }
     var effort = "high"
     var deep = "max"
 
@@ -16,8 +18,8 @@ struct Integration: Codable, Equatable {
     }
     var levels: [String] {
         let options = ["low", "medium", "high", "xhigh"]
+        if usesCodex { return options }
         switch kind {
-        case "codex": return options
         case "opencode": return ["default"] + options + ["max"]
         case "zai": return ["default"]
         default: return options + ["max"]

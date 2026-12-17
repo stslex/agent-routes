@@ -3,6 +3,19 @@ import XCTest
 
 final class AppTests: XCTestCase {
     let emptyDigest = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    func testHermesCodexOptIn() throws {
+        let legacy = Data("""
+        {"name":"Hermes","kind":"hermes","profile":"work","model":"GLM","effort":"high","deep":"max"}
+        """.utf8)
+        var target = try JSONDecoder().decode(Integration.self, from: legacy)
+        XCTAssertFalse(target.usesCodex)
+        XCTAssertTrue(target.levels.contains("max"))
+        target.codex_login = true
+        let saved = try JSONEncoder().encode(target)
+        XCTAssertTrue(try JSONDecoder().decode(Integration.self, from: saved).usesCodex)
+        XCTAssertEqual(target.levels.last, "xhigh")
+    }
+
     func release(_ tag: String, host: String = "github.com", draft: Bool = false, preview: Bool = false) -> Release {
         let version = String(tag.dropFirst(7))
         let file = "AgentRoutes-\(version)-\(Release.arch).zip"

@@ -9,7 +9,7 @@ The native SwiftUI and AppKit application runs on macOS 14 or newer. It includes
 1. Download the latest **macos-v** build from [Releases](https://github.com/stslex/agent-routes/releases). Choose arm64 for Apple Silicon or x86_64 for Intel. Verify the archive against the published SHA256SUMS. Check the release notes for signing status. Gatekeeper can block an ad hoc build downloaded from the web. A local build from reviewed source is also available below.
 2. Unzip and move **Agent Routes.app** into a writable Applications directory, for example `~/Applications`. Start it before registering a host. Keep this location stable across upgrades. The server command points into the application bundle.
 3. In **Integrations** configure the client, model, effort levels and Hermes profile if applicable. Set the member order and task limit in **Routes**. **Sync Route Skills** refreshes explicit commands in `~/.agents/skills`.
-4. In **Projects** choose a Git root. Registration allows the Codex host and Hermes worker. Antigravity enables both host and worker. Review each additional grant before sharing the filtered checkout with a provider. The snapshot can still include embedded secrets.
+4. In **Projects** choose a Git root. Registration allows the Codex host and profile-based Hermes worker. Enable the **Codex** worker grant for Codex CLI and for Hermes using the Codex login. Antigravity enables both host and worker. Review each additional grant before sharing the filtered checkout with a provider. The snapshot can still include embedded secrets.
 5. Use **MCP Hosts** to install an entry in a detected client, then start a fresh chat. Installation grants no project access. Invoke a configured command such as `$work-glm review my changes against HEAD`. The chat remains responsible for verifying and applying any patch.
 6. **Activity** shows all active workers and recent runs. A click on a worker opens its report, recent tool events and patch path. Independent reviews unlock together. Hermes skill drafts require local approval. Closing the window keeps the indicator running when enabled. Use ⌘1 through ⌘6 to change sections, ⌘, for Settings and ⌘Q to quit the UI. Workers have a separate supervisor.
 
@@ -27,15 +27,28 @@ cli="$HOME/Applications/Agent Routes.app/Contents/Resources/engine/agent-routes"
 
 The app and CLI use the same XDG settings and state as [Linux](../README.md#boundaries). Use the same overrides in the host and panel. Finder has a limited PATH. The bundled engine also searches `~/.local/bin`, both Homebrew locations, and the bundled Codex CLI in standard app locations. A detected desktop host does not imply a compatible worker executable or a valid login.
 
+## Run Codex and Hermes together
+
+1. Install the standalone Codex CLI with its matching `codex-code-mode-host`. Sign in to ChatGPT through Codex CLI and check `codex login status`. Update a standard Hermes source installation with `hermes update --backup`.
+2. In **Integrations** add a Codex worker and a Hermes worker. For the latter, select **Use Codex CLI login**. Use **Suggest** or enter an available model ID. Both use the same account quota. This setting applies only to this integration. The app leaves your regular Hermes login, model and gateway alone.
+3. In **Projects** grant Codex worker access to the selected Git root. In **Routes** create a route containing both integrations and a task limit of at least two. Give each worker a separate assignment for implementation. A review shares one assignment with both.
+
+The login relay reads the current access token and account ID in the supervisor at job start. It never writes to the login file or copies the login to Hermes. Only a temporary per-job key reaches the client. The relay accepts the selected model at one loopback endpoint, pins reasoning effort and forwards Responses requests to ChatGPT over HTTPS. Refresh expired credentials in Codex CLI before retrying. This mode uses no named profile, saved skills or skill drafts.
+
 ## Worker boundary
 
 The supervisor launches the selected executable through `/usr/bin/sandbox-exec` with a deny-by-default profile. This system utility is deprecated and platform-dependent. A missing or unusable sandbox stops the run. There is no unconfined fallback. Every worker gets a unique project copy and temporary home, a restricted environment, a new process group and a parent monitor. Only implementation copies are writable. Patch validation still enforces the task paths. An abrupt crash can leave private material in the state directory or a `/private/tmp/ar-*` directory. This is for trusted client binaries, not a VM for hostile code.
 
-- Hermes ACP uses a dedicated temporary profile and the selected profile's read-only skills. The standard Hermes installer and virtual-environment entry points are supported. OpenCode and Z.ai use the existing OpenCode 2 adapter. Relayed workers get independent loopback ports and random bearer tokens. Only the parent holds the provider credential. See [provider requirements](../README.md#add-a-worker).
-- Antigravity ACP on Mac requires the standalone `agy` executable and [Gemini API key mode](https://antigravity.google/docs/install/). Make `GEMINI_API_KEY` available to the MCP server through the host environment. This may incur separate API charges. The desktop Keychain login is not shared.
-- Codex coordination and Codex execution are separate. A worker requires a file-backed `auth.json`. Its shell is disabled and a private snapshot MCP helper provides file operations. Codex and Antigravity clients have direct HTTPS access. The local Codex 0.178.0 offline check stopped at managed preference synchronization under Seatbelt. Treat Codex worker execution as experimental. This does not affect use as an MCP host. Worker failures never switch providers.
+- Hermes ACP uses a dedicated temporary profile. For a standard Hermes 1.x source install the app starts an in-process ACP session with the selected Python environment, without starting a persistent gateway. Named profile mode uses the selected profile's read-only skills and custom HTTPS Chat Completions provider. OpenCode and Z.ai use the existing OpenCode 2 adapter. Relayed workers get independent loopback ports and random bearer tokens. Only the parent holds the provider credential. See [provider requirements](../README.md#add-a-worker).
+- Antigravity ACP requires the [standalone CLI](https://formulae.brew.sh/cask/antigravity-cli) (`brew install --cask antigravity-cli`) and [Gemini API key mode](https://antigravity.google/docs/install/). The app runs the native executable behind Homebrew's shell wrapper with its self-updater disabled. Make `GEMINI_API_KEY` available to the MCP server through the host environment. This may incur separate API charges. The desktop Keychain login is not shared.
+- Codex coordination and Codex execution are separate. A worker requires a file-backed `auth.json`. The sandbox permits managed preference synchronization for Codex, system CA verification and its companion tool host. The shell is disabled. A private snapshot MCP helper supplies list and read operations plus writes during implementation. The worker is instructed to read applicable `AGENTS.md` files through that helper because automatic discovery tries to start a second sandbox. Codex and Antigravity clients have direct HTTPS access. Worker failures never switch providers.
 
-Tests use throwaway repositories, fixture clients and local sockets. No CI test uses paid provider credentials or validates a real account.
+CI tests use throwaway repositories, fixture clients and local sockets. To exercise installed clients manually, the following opt-in checks use your real Codex account and consume model quota. Each run creates a temporary Git repository, settings and history. The checks require both agents to report a random marker and validate each implementation patch against the untouched checkout. This was exercised on Apple Silicon with Codex 0.178.0 and Hermes 1.0.6.
+
+```sh
+.venv/bin/python macOS/scripts/live.py "$HOME/Applications/Agent Routes.app" implement --model "$MODEL"
+.venv/bin/python macOS/scripts/live.py "$HOME/Applications/Agent Routes.app" review --model "$MODEL"
+```
 
 ## Updates
 

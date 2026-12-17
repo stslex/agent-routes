@@ -3,6 +3,7 @@
 import asyncio
 import json
 import posixpath
+import sys
 from contextlib import suppress
 
 from .activity import clean, tool_status
@@ -191,7 +192,22 @@ class Agent:
         s = await self.call("session/new", cwd=worker_root.get(), mcpServers=[])
         self.sid = s["sessionId"]
         self.options = s.get("configOptions", [])
+        if sys.platform == "darwin" and target.kind == "hermes" and not self.options:
+            # Embedded Hermes exposes ACP models/modes instead of configOptions.
+            # The generated profile and single-model relay pin effort and model.
+            provider = "openai-codex" if target.codex_login else "custom"
+            if s.get("models", {}).get("currentModelId") != f"{provider}:{target.model}":
+                raise ProtocolError("Hermes did not confirm the requested model")
+            if editable:
+                modes = s.get("modes", {}).get("availableModes", [])
+                if not any(m.get("id") == "accept_edits" for m in modes):
+                    raise ProtocolError("Hermes did not offer workspace edits")
+                await self.call("session/set_mode", sessionId=self.sid, modeId="accept_edits")
+            self.emit("ready", model=target.model, effort=level)
+            return
         model = target.model if target.kind == "agy" else "custom:route:" + target.model
+        if target.codex_login:
+            model = "openai-codex:" + target.model
         await self.choose("model", model)
         await self.choose("thought_level", level)
         if editable:

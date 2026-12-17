@@ -31,6 +31,7 @@ class Target(Schema):
     kind: Literal["hermes", "agy", "opencode", "zai", "codex"]
     model: Annotated[str, Field(pattern=r"^[\w./:+-]{1,100}$")]
     profile: Slug = "work"
+    codex_login: bool = False
     effort: Level = "high"
     deep: Level = "max"
 
@@ -40,7 +41,7 @@ class Target(Schema):
         if isinstance(data, dict):
             if data.get("kind") in ("opencode", "zai"):
                 return {"effort": "default", "deep": "default", **data}
-            if data.get("kind") == "codex":
+            if data.get("kind") == "codex" or data.get("codex_login"):
                 return {"deep": "xhigh", **data}
         return data
 
@@ -56,7 +57,9 @@ class Target(Schema):
                 raise ValueError("Z.ai uses the model's default reasoning settings")
         elif "default" in (self.effort, self.deep):
             raise ValueError("Select an explicit effort level")
-        if self.kind == "codex" and "max" in (self.effort, self.deep):
+        if self.codex_login and self.kind != "hermes":
+            raise ValueError("The Codex login relay is only available to Hermes")
+        if (self.kind == "codex" or self.codex_login) and "max" in (self.effort, self.deep):
             raise ValueError("Codex supports up to xhigh")
         return self
 

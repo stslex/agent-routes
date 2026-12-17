@@ -1,6 +1,7 @@
 """Seatbelt boundary for local Mac clients. Never fall back to an unconfined CLI."""
 
 import asyncio
+import hashlib
 import json
 import os
 import secrets
@@ -44,10 +45,16 @@ def preflight(jobs):
             raise ValueError(
                 "Antigravity on Mac needs GEMINI_API_KEY in the MCP environment"
             )
-        if kind == "codex":
+        if kind == "codex" or spec["target"].get("codex_login"):
             auth = clients.codex_home() / "auth.json"
             if not auth.is_file() or auth.is_symlink():
                 raise ValueError("Codex on Mac requires a file-backed login")
+        if kind == "hermes" and not spec["target"].get("codex_login"):
+            original = discovery.hermes_profile(config.HOME, spec["target"]["profile"])
+            if not (original / "config.yaml").is_file():
+                raise ValueError(
+                    "Choose an existing Hermes profile or enable Use Codex CLI login"
+                )
 
 
 def profile(
@@ -60,6 +67,7 @@ def profile(
     reads=(),
     helpers=(),
     immutable=(),
+    codex_preferences=False,
 ):
     # Parameters are data, never interpolated Scheme. Do not mount the job store or user home.
     params = []
@@ -96,6 +104,15 @@ def profile(
 (allow file-write* {private} {source if editable else ""} (literal "/dev/null"))
 (allow file-ioctl (literal "/dev/null"))
 """
+    if codex_preferences:
+        # Codex synchronizes its managed policy more than once at startup.
+        policy += f"""
+(allow user-preference-read (preference-domain "com.openai.codex"))
+(allow mach-lookup (global-name "com.apple.cfprefsd.agent")
+    (global-name "com.apple.cfprefsd.daemon"))
+(allow ipc-posix-shm-read-data (ipc-posix-name "apple.cfprefs.{os.getuid()}v1")
+    (ipc-posix-name "apple.cfprefs.daemonv1"))
+"""
     if locked:
         policy += f"(deny file-write* {locked})\n"
     if port is not None:
@@ -114,9 +131,75 @@ def profile(
     return [*params, "-p", policy]
 
 
-def hermes_runtime(exe):
+def antigravity_binary(exe):
+    """Homebrew wraps the native client in Bash to disable its self-updater."""
+    wrapper = Path(exe)
+    if wrapper.name == "agy" and wrapper.parent.name == ".homebrew-command-wrappers":
+        version = wrapper.parent.parent
+        native = version / "antigravity"
+        if (
+            version.parent.name != "antigravity-cli"
+            or version.parent.parent.name != "Caskroom"
+            or native.is_symlink()
+            or not native.is_file()
+            or not os.access(native, os.X_OK)
+        ):
+            raise ValueError("Check the Homebrew antigravity-cli installation")
+        return str(native)
+    return exe
+
+
+# Explicit SessionManager keeps Hermes 1.x in this process. The default ACP
+# entry point attaches to the user's persistent gateway via launchd.
+LOCAL_ACP = """
+import asyncio, sys
+sys.path.insert(0, sys.argv.pop(1))
+import hermes_bootstrap
+import acp
+from acp_adapter.server import HermesACPAgent, SessionManager
+asyncio.run(acp.run_agent(HermesACPAgent(SessionManager()), use_unstable_protocol=True))
+"""
+
+
+def hermes_command(exe, home, env):
     """Support the standard Hermes installer and Python venv console scripts."""
     root = config.HOME / ".hermes/hermes-agent"
+    if Path(exe) in (config.HOME / ".local/bin/hermes", root / ".hermes/bin/hermes"):
+        # Hermes 1.x keeps each checkout's active dependency generation in facts.json.
+        install = hashlib.sha256(os.fsencode(root.resolve())).hexdigest()[:16]
+        state = root.parent / "installs" / install
+        facts = state / "facts.json"
+        if facts.is_file():
+            try:
+                record = json.loads(facts.read_bytes())["packages"]["venv"]
+                venv = Path(record["environment"]).resolve(strict=True)
+                python = venv / "bin/python"
+                binary = python.resolve(strict=True)
+                tools = root.parent / "tools"
+                if (
+                    root.resolve() != root
+                    or venv.name != "venv"
+                    or venv.parent.parent != state / "environments"
+                    or binary.parent.parent.parent != tools
+                    or not binary.parent.parent.name.startswith("python-")
+                    or not binary.name.startswith("python")
+                    or not (venv / "pyvenv.cfg").is_file()
+                    or not (root / "hermes").is_file()
+                ):
+                    raise ValueError
+            except (OSError, ValueError, KeyError, TypeError):
+                raise ValueError(
+                    "Check the Hermes Python installation with hermes update"
+                ) from None
+            args = ["-I", "-c", LOCAL_ACP, str(root)]
+            env["HERMES_INSTALL_STATE_DIR"] = str(home / "install-state")
+            env["HERMES_HOME"] = str(home / ".hermes/profiles/work")
+            return (
+                str(python),
+                args,
+                [root.resolve(), venv, binary.parent.parent],
+                [binary],
+            )
     runtime = Path(exe).parent.parent
     if (
         Path(exe) == config.HOME / ".local/bin/hermes"
@@ -125,7 +208,7 @@ def hermes_runtime(exe):
         runtime = root / "venv"
     python = runtime / "bin/python"
     if not (runtime / "pyvenv.cfg").is_file() or not python.exists():
-        return [], []
+        return exe, clients.HERMES_ARGS, [], []
     reads = [runtime.resolve(), python.resolve().parent.parent]
     if python.is_symlink():
         bridge = python.readlink().parent.parent
@@ -137,13 +220,20 @@ def hermes_runtime(exe):
             reads.append(bridge)
     if runtime == root / "venv":
         reads.append(root.resolve())
-    return reads, [python.resolve(), "/bin/bash", "/usr/bin/env"]
+    return (
+        exe,
+        clients.HERMES_ARGS,
+        reads,
+        [python.resolve(), "/bin/bash", "/usr/bin/env"],
+    )
 
 
-def file_tools(project):
+def file_tools(project, editable):
     frozen = getattr(sys, "frozen", False)
     args = ["_files"] if frozen else ["-I", "-m", "agent_routes", "_files"]
     command = Path(sys.executable)
+    names = ["list_files", "read_file"] + (["write_file"] if editable else [])
+    approvals = ",".join(name + '={approval_mode="approve"}' for name in names)
     definition = (
         "mcp_servers.snapshot={command="
         + json.dumps(str(command), ensure_ascii=False)
@@ -151,7 +241,11 @@ def file_tools(project):
         + json.dumps(args)
         + ",cwd="
         + json.dumps(str(project))
-        + ',required=true,enabled_tools=["list_files","read_file","write_file"]}'
+        + ",required=true,enabled_tools="
+        + json.dumps(names)
+        + ",tools={"
+        + approvals
+        + "}}"
     )
     paths = (
         [command.parent]
@@ -237,14 +331,28 @@ async def launch(job, target, level, editable, emit):
             reads.append(login.resolve())
             immutable.append(codex / "auth.json")
             env["CODEX_HOME"] = str(codex)
+            env["CODEX_CA_CERTIFICATE"] = "/private/etc/ssl/cert.pem"
+            host = Path(exe).with_name("codex-code-mode-host")
+            if host.is_file() and not host.is_symlink() and os.access(host, os.X_OK):
+                helpers.append(host)
             args = clients.codex_args(
                 target, level, editable, auth_dir=str(codex), project=str(project)
             )
-            definition, runtime, helper = file_tools(project)
-            args[-1:-1] = ["--disable", "shell_tool", "-c", definition]
+            definition, runtime, helper = file_tools(project, editable)
+            # The automatic project doc reader spawns a second sandbox-exec.
+            args[-1:-1] = [
+                "--disable",
+                "shell_tool",
+                "-c",
+                "project_doc_max_bytes=0",
+                "-c",
+                definition,
+            ]
             reads.extend(runtime)
             helpers.append(helper)
         elif kind == "agy":
+            exe = antigravity_binary(exe)
+            env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
             env["GEMINI_API_KEY"] = os.environ["GEMINI_API_KEY"]
             settings = home / ".gemini/antigravity-cli/settings.json"
             config.write_json(settings, {"modelProvider": "gemini"})
@@ -254,8 +362,12 @@ async def launch(job, target, level, editable, emit):
             if kind == "hermes":
                 original = discovery.hermes_profile(config.HOME, target.profile)
                 model = target.model
-                credentials = relay.provider(original, model)
-                reads, helpers = hermes_runtime(exe)
+                credentials = (
+                    relay.codex_login(clients.codex_home() / "auth.json")
+                    if target.codex_login
+                    else relay.provider(original, model)
+                )
+                exe, args, reads, helpers = hermes_command(exe, home, env)
             else:
                 model = target.model.split("/", 1)[1]
                 credentials = await asyncio.to_thread(clients.credentials, target)
@@ -266,15 +378,28 @@ async def launch(job, target, level, editable, emit):
             if kind == "hermes":
                 env["ROUTE_KEY"] = key
                 settings = home / ".hermes/profiles/work/config.yaml"
-                config.atomic(
-                    settings,
-                    yaml.safe_dump(clients.hermes_settings(model, level, base)),
-                )
+                generated = clients.hermes_settings(model, level, base)
+                if target.codex_login:
+                    generated["model"]["provider"] = "openai-codex"
+                    del generated["providers"]
+                    env["HERMES_CODEX_BASE_URL"] = base
+                    # The native Responses client requires both fields. Neither
+                    # carries a provider credential or can renew the local key.
+                    auth = settings.parent / "auth.json"
+                    tokens = {"access_token": key, "refresh_token": "local-only"}
+                    config.write_json(
+                        auth, {"providers": {"openai-codex": {"tokens": tokens}}}
+                    )
+                    immutable.append(auth)
+                config.atomic(settings, yaml.safe_dump(generated))
                 skills = original / "skills"
-                if skills.is_dir() and not skills.is_symlink():
+                if (
+                    not target.codex_login
+                    and skills.is_dir()
+                    and not skills.is_symlink()
+                ):
                     (settings.parent / "skills").symlink_to(skills)
                     reads.append(skills.resolve())
-                args = clients.HERMES_ARGS
             else:
                 settings = home / ".config/opencode/opencode.json"
                 config.write_json(
@@ -295,6 +420,7 @@ async def launch(job, target, level, editable, emit):
             reads=reads,
             helpers=helpers,
             immutable=immutable,
+            codex_preferences=kind == "codex",
         )
         async with guarded([*policy, exe, *args], env, project) as proc:
             yield proc

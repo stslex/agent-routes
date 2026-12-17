@@ -122,6 +122,8 @@ def main():
                 t.kind != "hermes"
                 or (discovery.hermes_profile(config.HOME, t.profile) / "config.yaml").is_file()
             )
+            if t.codex_login:
+                ready = (discovery.codex_home(config.HOME) / "auth.json").is_file()
             print(key, t.kind, t.effort, t.deep, "configured" if ready else "profile missing")
     else:
         response = (

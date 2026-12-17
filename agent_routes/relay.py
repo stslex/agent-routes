@@ -1,4 +1,4 @@
-"""A job-scoped, one-endpoint Unix socket. The real provider key stays outside."""
+"""One local endpoint per job. Provider credentials stay in the supervisor."""
 
 import hmac
 import http.client
@@ -9,12 +9,36 @@ import socketserver
 import ssl
 import threading
 from contextlib import contextmanager
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
 from dotenv import dotenv_values
+
+
+@dataclass(frozen=True, repr=False)
+class CodexLogin:
+    access: str
+    account: str
+
+
+def codex_login(path):
+    """Read the selected file-backed ChatGPT login in the supervisor only."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError
+        tokens = json.loads(path.read_bytes())["tokens"]
+        login = CodexLogin(tokens["access_token"], tokens["account_id"])
+        if not all(
+            isinstance(s, str) and s and s.isascii() and s.isprintable()
+            for s in (login.access, login.account)
+        ):
+            raise ValueError
+        return login
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError("Sign in to ChatGPT with Codex CLI before using Hermes") from None
 
 
 def provider(profile, model):
@@ -57,23 +81,46 @@ class Completions(BaseHTTPRequestHandler):
         if key and not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + key):
             return self.send_error(403)
         size = int(self.headers.get("Content-Length", 0))
-        if self.path != "/v1/chat/completions" or not 0 < size <= 32 * 1024**2:
+        credentials = self.server.credentials
+        responses = isinstance(credentials, CodexLogin)
+        path = "/responses" if responses else "/chat/completions"
+        if self.path != "/v1" + path or not 0 < size <= 32 * 1024**2:
             return self.send_error(403)
         data = json.loads(self.rfile.read(size))
-        if data.get("model") != self.server.model:
+        if not isinstance(data, dict) or data.get("model") != self.server.model:
             return self.send_error(403)
-        if self.server.level != "default":
-            data["reasoning_effort"] = self.server.level
-        endpoint, token, context = self.server.credentials
+        headers = {"Content-Type": "application/json"}
+        if responses:
+            tools = data.get("tools", [])
+            if not isinstance(tools, list) or any(
+                not isinstance(tool, dict) or tool.get("type") != "function" for tool in tools
+            ):
+                return self.send_error(403)
+            endpoint = urlsplit("https://chatgpt.com/backend-api/codex")
+            token = credentials.access
+            context = ssl.create_default_context(cafile="/private/etc/ssl/cert.pem")
+            headers["ChatGPT-Account-ID"] = credentials.account
+            headers["originator"] = "hermes-agent"
+            headers["User-Agent"] = "HermesAgent/1 (Agent Routes)"
+            data["store"] = False
+            if not isinstance(data.setdefault("reasoning", {}), dict):
+                return self.send_error(403)
+            data["reasoning"]["effort"] = self.server.level
+        else:
+            if self.server.level != "default":
+                data["reasoning_effort"] = self.server.level
+            endpoint, token, context = credentials
+        headers["Authorization"] = "Bearer " + token
         conn = http.client.HTTPSConnection(endpoint.hostname, endpoint.port, context=context, timeout=180)
         try:
             conn.request(
                 "POST",
-                endpoint.path.rstrip("/") + "/chat/completions",
+                endpoint.path.rstrip("/") + path,
                 json.dumps(data).encode(),
-                {"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+                headers,
             )
             result = conn.getresponse()
+            self.server.provider_status = result.status
             if result.status != 200:
                 return self.send_error(502, f"Provider status {result.status}")
             self.send_response(200)
@@ -83,6 +130,7 @@ class Completions(BaseHTTPRequestHandler):
             while chunk := result.read1(65536):
                 self.wfile.write(chunk)
         except OSError:
+            self.server.provider_status = None
             self.send_error(502, "Provider unreachable. Check network and CA settings")
         finally:
             conn.close()
@@ -103,8 +151,13 @@ class Loopback(socketserver.ThreadingMixIn, socketserver.TCPServer):
 def local(credentials, model, level, key):
     server = Loopback(("127.0.0.1", 0), Completions)
     server.key = key
+    server.provider_status = None
     with _serve(server, credentials, model, level):
         yield server.server_address[1]
+    if isinstance(credentials, CodexLogin) and server.provider_status != 200:
+        if server.provider_status in (401, 403):
+            raise ValueError("Check your Codex CLI login and model access")
+        raise ValueError("No successful response from Codex. Check the model, network and quota.")
 
 
 @contextmanager
