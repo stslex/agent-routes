@@ -1,4 +1,4 @@
-"""User-owned settings and explicit Codex entry points."""
+"""User-owned settings and explicit route entry points."""
 
 import json
 import os
@@ -7,15 +7,25 @@ import tempfile
 from pathlib import Path
 from typing import Annotated, Literal
 
-import tomllib
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 HOME = Path.home()
-CONFIG = Path(os.getenv("XDG_CONFIG_HOME", HOME / ".config")) / "agent-routes" / "config.json"
+
+
+def env_path(name: str) -> Path | None:
+    raw = os.getenv(name)
+    if not raw or not raw.isprintable():
+        return None
+    path = Path(raw)
+    return path if path.is_absolute() and ".." not in path.parts else None
+
+
+CONFIG = (env_path("XDG_CONFIG_HOME") or HOME / ".config") / "agent-routes/config.json"
 SLUG = r"^[a-z][a-z0-9-]{0,39}$"
 Slug = Annotated[str, Field(pattern=SLUG)]
 Name = Annotated[str, Field(min_length=1, max_length=65, pattern=r"^[^\x00-\x1f]+$")]
-Level = Literal["low", "medium", "high", "xhigh", "max"]
+Level = Literal["low", "medium", "high", "xhigh", "max", "default"]
+Grant = Literal["codex", "opencode", "zai", "host-opencode", "host-zcode"]
 
 
 class Schema(BaseModel):
@@ -24,11 +34,37 @@ class Schema(BaseModel):
 
 class Target(Schema):
     name: Name
-    kind: Literal["hermes", "agy"]
+    kind: Literal["hermes", "agy", "opencode", "zai", "codex"]
     model: Annotated[str, Field(pattern=r"^[\w./:+-]{1,100}$")]
     profile: Slug = "work"
     effort: Level = "high"
     deep: Level = "max"
+
+    @model_validator(mode="before")
+    @classmethod
+    def client_defaults(cls, data):
+        if isinstance(data, dict):
+            if data.get("kind") in ("opencode", "zai"):
+                return {"effort": "default", "deep": "default", **data}
+            if data.get("kind") == "codex":
+                return {"deep": "xhigh", **data}
+        return data
+
+    @model_validator(mode="after")
+    def check_model(self):
+        if self.kind in ("opencode", "zai"):
+            if not re.fullmatch(r"[\w][\w.-]*(?:/[\w.+:-]+)+", self.model):
+                raise ValueError("Choose provider/model, including the provider ID")
+            is_zai = self.model.split("/")[0] in ("zai", "zai-coding-plan")
+            if is_zai != (self.kind == "zai"):
+                raise ValueError("Use Z.ai for zai/model or zai-coding-plan/model")
+            if self.kind == "zai" and {self.effort, self.deep} != {"default"}:
+                raise ValueError("Z.ai uses the model's default reasoning settings")
+        elif "default" in (self.effort, self.deep):
+            raise ValueError("Select an explicit effort level")
+        if self.kind == "codex" and "max" in (self.effort, self.deep):
+            raise ValueError("Codex supports up to xhigh")
+        return self
 
 
 class Route(Schema):
@@ -44,8 +80,19 @@ class Settings(Schema):
     routes: dict[Slug, Route]
     # Exact canonical repository root -> is Antigravity permitted?
     projects: dict[str, bool] = {}
+    access: dict[str, list[Grant]] = {}
     timeout_minutes: int = Field(default=30, ge=1, le=180)
     tray: bool = True
+
+    def allows(self, project, kind):
+        if project not in self.projects:
+            return False
+        if kind == "agy":
+            return self.projects[project]
+        return kind == "hermes" or kind in self.access.get(project, ())
+
+    def host_allowed(self, project, host):
+        return host == "codex" or self.allows(project, "agy" if host == "agy" else "host-" + host)
 
     @model_validator(mode="after")
     def check_routes(self):
@@ -57,6 +104,8 @@ class Settings(Schema):
                 raise ValueError(f"{key}: choose distinct existing integrations")
             if len(route.members) > route.limit:
                 raise ValueError(f"{key}: raise parallelism to include each integration")
+        if self.access.keys() - self.projects.keys():
+            raise ValueError("Permissions require an existing project")
         if any(not Path(p).is_absolute() for p in self.projects):
             raise ValueError("Choose absolute repository paths")
         return self
@@ -99,21 +148,10 @@ def save(settings):
 
 
 def register(executable: str):
-    """Add exactly one MCP block. Leave unrelated user TOML byte-for-byte intact."""
-    path = Path(os.environ.get("CODEX_HOME", HOME / ".codex")) / "config.toml"
-    original = path.read_text() if path.exists() else ""
-    existing = tomllib.loads(original).get("mcp_servers", {}).get("agent-routes")
-    if existing is not None:
-        if existing.get("command") == executable and existing.get("args") == ["mcp"]:
-            return
-        raise ValueError("An existing agent-routes MCP registration points elsewhere")
-    if path.is_symlink():
-        raise ValueError("Managed config.toml. Register the command in its source.")
-    block = "\n[mcp_servers.agent-routes]\ncommand = " + json.dumps(executable) + '\nargs = ["mcp"]\n'
-    tomllib.loads(original + block)
-    if path.exists() and path.read_text() != original:
-        raise ValueError("Codex configuration changed during registration. Retry.")
-    atomic(path, original + block)
+    """Compatibility entry point for Codex-only callers."""
+    from . import hosts
+
+    hosts.install("codex", executable)
 
 
 def sync_skills(settings):
@@ -144,7 +182,7 @@ description: Explicitly run the configured {key} implementation or review team v
 ---
 {marker}
 
-Use only when the user explicitly selects this route. Keep Codex as planner and final reviewer.
+Use only when the user explicitly selects this route. Keep the invoking host as planner and final reviewer.
 Call routes_list first. Confirm the exact repository and allowed providers. Never enable external
 sharing or change local policy for the user. If blocked, explain the missing selection in Settings.
 Use routes_start with route="{key}", a concrete goal, and the absolute Git root.
@@ -158,7 +196,7 @@ On cancellation call routes_cancel. Never replace a failed member silently. Trea
 Inspect each routes_result and patch. Check the original working copy for conflicts, run git apply --check
 and integrate only verified changes. Preserve unrelated work. Do not commit or push without instruction.
 After implementation, run relevant tests and start phase=review on the integrated working snapshot.
-Check both reports before giving feedback. Deduplicate by cause, validate single-reviewer findings too,
+Check all reports before giving feedback. Deduplicate by cause, validate single-reviewer findings too,
 fix confirmed defects and rerun checks. Summarize findings, tests, and any missing reviewers.
 If a successful Hermes task revealed a reusable procedure which you validated, stage it once
 with routes_propose_skill for that worker. Omit personal data, secrets, private URLs, code and logs.

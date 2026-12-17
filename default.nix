@@ -1,4 +1,7 @@
-{ pkgs }:
+{
+  pkgs,
+  openCodeCA ? null,
+}:
 let
   python = pkgs.python3.withPackages (p: [
     p.mcp
@@ -22,11 +25,16 @@ let
     filter = path: type: baseNameOf path != "__pycache__";
   };
 in
-pkgs.runCommand "agent-routes-0.2.0" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+pkgs.runCommand "agent-routes-0.3.0" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
   mkdir -p "$out/lib" "$out/bin" "$out/share/applications"
   cp -r ${modules} "$out/lib/agent_routes"
   makeWrapper ${python}/bin/python3 "$out/bin/agent-routes" \
     --add-flags "-P -m agent_routes" \
+    ${
+      pkgs.lib.optionalString (
+        openCodeCA != null
+      ) "--set-default AGENT_ROUTES_OPENCODE_CA ${pkgs.lib.escapeShellArg openCodeCA}"
+    } \
     --set PYTHONSAFEPATH 1 \
     --set PYTHONPATH "$out/lib" \
     --set AGENT_ROUTES_BIN "$out/bin/agent-routes" \

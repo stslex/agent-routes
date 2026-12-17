@@ -17,7 +17,26 @@ FocusScope {
     readonly property bool targets: group === "targets"
     readonly property bool project: group === "projects"
     readonly property bool adding: !key && !prefs
-    readonly property var levels: ["low","medium","high","xhigh","max"]
+    readonly property var clients: ({"Hermes":"hermes","Antigravity":"agy","OpenCode":"opencode","Z.ai":"zai","Codex":"codex"})
+    readonly property string kind: clients[client.value] || "hermes"
+    readonly property var levels: kind === "opencode" ? ["default","low","medium","high","xhigh","max"] :
+        kind === "codex" ? ["low","medium","high","xhigh"] : ["low","medium","high","xhigh","max"]
+    property var access: []
+    function pick(name, previous) {
+        const suggested = app.bridge.suggestModel(kind)
+        if (adding && (!slug.text || slug.text === clients[previous])) {
+            slug.text = choices.includes(kind) ? "" : kind
+        }
+        if (!label.text || label.text === previous) label.text = name
+        model.text = suggested
+        if (kind === "opencode" || kind === "zai") {
+            build.value = "default"
+            review.value = "default"
+        } else {
+            build.value = kind === "agy" ? "xhigh" : "high"
+            review.value = kind === "hermes" ? "max" : "xhigh"
+        }
+    }
     readonly property var cfg: app.cfg
     property real reveal: shown ? 1 : 0
     Behavior on reveal { NumberAnimation { duration: 245; easing.type: Easing.OutCubic } }
@@ -38,12 +57,13 @@ FocusScope {
         label.text = src.name ?? ""
         model.text = src.model ?? ""
         profile.text = src.profile ?? "work"
-        client.value = src.kind === "agy" ? "Antigravity" : "Hermes"
+        client.value = Object.keys(clients).find(name => clients[name] === src.kind) || "Hermes"
         build.value = src.effort ?? "high"
         review.value = src.deep ?? "max"
         timeout.value = cfg.timeout_minutes
         tray.checked = cfg.tray
         google.checked = project && !!cfg.projects[path]
+        access = (cfg.access?.[path] || []).slice()
         enabledRoute.checked = src.enabled ?? true
         limit.value = src.limit ?? 2
         members = (src.members || []).slice()
@@ -54,10 +74,10 @@ FocusScope {
     }
     function commit(remove) {
         if (remove && !removing) { removing = true; return }
-        const data = project ? {allow: google.checked} : prefs ?
+        const data = project ? {allow: google.checked,access:access} : prefs ?
             {name: label.text,timeout_minutes: timeout.value,tray: tray.checked} : routes ?
             {name: label.text,enabled: enabledRoute.checked,members: members,limit: limit.value} :
-            {name: label.text,kind: client.value === "Hermes" ? "hermes":"agy", model:model.text,
+            {name: label.text,kind: kind, model:model.text,
              profile:profile.text,effort:build.value,deep:review.value}
         issue = app.bridge.saveEntry(group,slug.text,remove ? "remove" : adding ? "add" : "edit",data)
         if (!issue) {
@@ -130,6 +150,7 @@ FocusScope {
         property string title
         property string value
         property var options
+        signal picked(string name, string previous)
         width: parent.width; spacing: 7
         Type { text: choose.title; font.pixelSize: 12; color: Skin.quiet }
         Row {
@@ -139,8 +160,15 @@ FocusScope {
                 delegate: Button {
                     required property string modelData
                     text: modelData; padding: 2; primary: choose.value === text
-                    width: (choose.width+3)/choose.options.length - 3
-                    onClicked: choose.value = text
+                    objectName: choose.objectName + "-" + modelData
+                    width: (choose.width+3)/choose.options.length - 3 +
+                        (choose === client ? (modelData === "Antigravity" ? 16 : modelData === "Z.ai" ? -16 : 0) : 0)
+                    onClicked: {
+                        if (choose.value === text) return
+                        const old = choose.value
+                        choose.value = text
+                        choose.picked(text, old)
+                    }
                 }
             }
         }
@@ -152,7 +180,7 @@ FocusScope {
     }
     Rectangle {
         id: drawer
-        width: 394; height: parent.height; color: Skin.rail
+        width: 446; height: parent.height; color: Skin.rail
         x: parent.width - reveal * width
         Rectangle { width: 1; height: parent.height; color: Skin.hair }
         Type {
@@ -179,17 +207,68 @@ FocusScope {
                     text: slug.text; width: parent.width; mono: true; wrapMode: Text.Wrap
                 }
                 Field { id: label; objectName: "label"; title: "Display name"; visible: !editor.project }
-                Options { id: client; title: "Client"; options: ["Hermes","Antigravity"]; visible: editor.targets }
+                Options {
+                    id: client; objectName: "client"; title: "Worker"; options: Object.keys(editor.clients)
+                    visible: editor.targets
+                    onPicked: (name, previous) => editor.pick(name, previous)
+                }
                 Field { id: profile; title: "Hermes profile"; visible: editor.targets && client.value === "Hermes" }
-                Field { id: model; title: "Model ID"; visible: editor.targets }
-                Options { id: build; title: "Implementation effort"; options: editor.levels; visible: editor.targets }
-                Options { id: review; title: "Review and analysis effort"; options: editor.levels; visible: editor.targets }
+                Field {
+                    id: model; objectName: "model"
+                    title: ["opencode","zai"].includes(editor.kind) ? "Provider / model ID" : "Model ID"
+                    hint: editor.kind === "opencode" ? "provider/model" : ""
+                    visible: editor.targets
+                }
+                Type {
+                    visible: editor.targets && !!text; width: parent.width; wrapMode: Text.Wrap
+                    color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
+                    text: ({
+                        opencode: "Uses an OpenAI-compatible provider defined in OpenCode 2. Default leaves reasoning effort to the model.",
+                        zai: "Runs in OpenCode 2. Use zai-coding-plan/model or zai/model. Sign in with OpenCode or set ZAI_API_KEY. The model controls reasoning.",
+                        codex: "Uses your local Codex login and the selected OpenAI model. Start with a model your account supports."
+                    })[editor.kind] || ""
+                }
+                Options { id: build; title: "Implementation effort"; options: editor.levels; visible: editor.targets && editor.kind !== "zai" }
+                Options { id: review; title: "Review and analysis effort"; options: editor.levels; visible: editor.targets && editor.kind !== "zai" }
                 NumberField { id: timeout; title: "Timeout in minutes"; high: 180; visible: editor.prefs }
                 Toggle { id: tray; text: "Show tray indicator"; visible: editor.prefs }
-                Toggle { id: google; text: "Allow processing in Google"; visible: editor.project }
-                Type {
-                    visible: editor.project; width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; lineHeight: 1.4
-                    text: "Enabling this allows Antigravity to send project files and review diffs to Google."
+                Column {
+                    visible: editor.project; width: parent.width; spacing: 5
+                    Type {
+                        width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; lineHeight: 1.32
+                        text: "Only this Git root is registered. Workers receive a filtered copy of its files and a diff for reviews. Codex can coordinate and Hermes can run by default."
+                    }
+                    Toggle { id: google; objectName: "google-access"; text: "Antigravity · Google" }
+                    Type {
+                        width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; lineHeight: 1.3; font.pixelSize: 12
+                        text: "Allow Google to process files and review diffs, and allow Antigravity to start routes here. This only affects Agent Routes."
+                    }
+                    Repeater {
+                        model: [
+                            ["codex","Codex · OpenAI"],["opencode","OpenCode · configured provider"],
+                            ["zai","Z.ai · via OpenCode"],["host-opencode","OpenCode"],["host-zcode","ZCode · Z.ai"]
+                        ]
+                        delegate: Column {
+                            id: grant
+                            required property int index
+                            required property var modelData
+                            width: parent.width
+                            Type {
+                                visible: grant.index === 0 || grant.index === 3
+                                height: 32; color: Skin.accent; caps: true
+                                text: grant.index === 0 ? "Additional workers" : "Start routes from"
+                            }
+                            Toggle {
+                                objectName: "grant-" + grant.modelData[0]; text: grant.modelData[1]
+                                checked: editor.access.includes(grant.modelData[0])
+                                onClicked: {
+                                    const key = grant.modelData[0]
+                                    editor.access = editor.access.includes(key) ?
+                                        editor.access.filter(k=>k!==key) : editor.access.concat([key])
+                                }
+                            }
+                        }
+                    }
                 }
                 Column {
                     visible: editor.routes; width: parent.width; spacing: 6
@@ -219,7 +298,7 @@ FocusScope {
                     }
                 }
                 NumberField { id: limit; title: "Parallel workers"; visible: editor.routes }
-                Toggle { id: enabledRoute; text: "Enable route in Codex"; visible: editor.routes }
+                Toggle { id: enabledRoute; text: "Enable route in connected hosts"; visible: editor.routes }
             }
         }
         Type {

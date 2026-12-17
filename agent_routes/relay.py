@@ -58,7 +58,8 @@ class Completions(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(size))
         if data.get("model") != self.server.model:
             return self.send_error(403)
-        data["reasoning_effort"] = self.server.level
+        if self.server.level != "default":
+            data["reasoning_effort"] = self.server.level
         endpoint, token, context = self.server.credentials
         conn = http.client.HTTPSConnection(endpoint.hostname, endpoint.port, context=context, timeout=180)
         try:

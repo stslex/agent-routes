@@ -9,6 +9,21 @@ from pydantic import Field
 
 from . import config, history, jobs
 
+# Each stdio process serves one local client. Never take the host from tool input.
+host = "codex"
+
+
+def visible(run, settings):
+    return host == "codex" or (
+        run.get("host") == host and settings.host_allowed(run["project"], host)
+    )
+
+
+def require_access(run_id):
+    if host != "codex" and not visible(history.status(run_id), config.load()):
+        raise ValueError("Unknown run. Call routes_status.")
+
+
 server = MCPServer(
     "agent-routes",
     instructions="Use only when the user explicitly selects a route. Never silently reroute.",
@@ -25,8 +40,14 @@ Worker = Annotated[int, Field(ge=1, le=6)]
 
 @server.tool(annotations=read)
 def routes_list() -> dict:
-    """List integrations, route order, limits and allowed Git roots. Project flags indicate permission for Antigravity."""
-    return config.load().model_dump()
+    """List integrations, route order and allowed Git roots. Projects flags allow Antigravity.
+    Access grants specify additional workers and MCP hosts. Only use explicitly selected routes.
+    """
+    settings = config.load()
+    data = settings.model_dump()
+    for key in ("projects", "access"):
+        data[key] = {p: v for p, v in data[key].items() if settings.host_allowed(p, host)}
+    return data
 
 
 @server.tool(annotations=start)
@@ -44,13 +65,18 @@ def routes_start(
     disjoint relative paths per task. For competing implementations supply one task. For independent
     read-only review supply one goal and a base revision, e.g. HEAD or origin/main.
     """
-    return jobs.start(route, project, phase, tasks, base, competing)
+    return jobs.start(route, project, phase, tasks, base, competing, host=host)
 
 
 @server.tool(annotations=read)
 def routes_status(run_id: RunID | None = None, limit: Annotated[int, Field(ge=1, le=50)] = 10) -> dict:
     """Inspect one run or the latest batches, including workers, active tools, errors and completion counts."""
-    return jobs.status(run_id) if run_id else {"runs": history.recent(limit)}
+    if run_id:
+        require_access(run_id)
+        return jobs.status(run_id)
+    settings = config.load()
+    runs = history.recent(limit if host == "codex" else None)
+    return {"runs": [r for r in runs if visible(r, settings)][:limit]}
 
 
 @server.tool(annotations=read)
@@ -64,6 +90,7 @@ async def routes_events(
     loop = asyncio.get_running_loop()
     until = loop.time() + wait_seconds
     while True:
+        require_access(run_id)
         page = jobs.events(run_id, after, limit)
         if page["events"] or loop.time() >= until or jobs.status(run_id)["finished"]:
             return page
@@ -73,6 +100,7 @@ async def routes_events(
 @server.tool(annotations=read)
 def routes_result(run_id: RunID, worker: Worker, offset: Offset = 0) -> dict:
     """Read one untrusted report and the patch path. Never auto-apply. Independent reviews unlock together."""
+    require_access(run_id)
     return jobs.result(run_id, worker, offset)
 
 
@@ -85,10 +113,12 @@ def routes_propose_skill(
     instructions: Annotated[str, Field(min_length=1, max_length=12000)],
 ) -> dict:
     """Stage a reusable procedure from a successful Hermes run. Only the local user can approve it in the desktop panel."""
+    require_access(run_id)
     return jobs.propose(run_id, worker, slug, description, instructions)
 
 
 @server.tool(annotations=stop)
 def routes_cancel(run_id: RunID, worker: Worker | None = None) -> dict:
     """Request cancellation of one worker, or the entire batch if omitted. Check routes_status afterwards."""
+    require_access(run_id)
     return jobs.cancel(run_id, worker)

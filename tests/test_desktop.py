@@ -52,6 +52,60 @@ class PanelTest(unittest.TestCase):
         self.panel.deleteLater()
         self.app.processEvents()
 
+    def click(self, name):
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtTest import QTest
+
+        QTest.qWait(260)
+        items = [self.root]
+        while items:
+            item = items.pop()
+            if item.objectName() == name:
+                self.assertTrue(item.isVisible() and item.isEnabled(), name)
+                center = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
+                QTest.mouseClick(self.panel.view, Qt.LeftButton, Qt.NoModifier, center.toPoint())
+                self.app.processEvents()
+                return
+            items.extend(item.childItems())
+        self.fail(f"Button missing: {name}")
+
+    def test_host_buttons(self):
+        from agent_routes import hosts
+
+        self.enterContext(patch.dict(os.environ, {"CODEX_HOME": str(self.home / ".codex"),
+            "OPENCODE_CONFIG": str(self.home / "opencode.jsonc")}))
+        self.enterContext(patch.object(hosts.shutil, "which", return_value="/usr/bin/test"))
+        self.enterContext(patch.object(hosts, "launcher", return_value="/bin/agent-routes"))
+        self.click("nav-hosts")
+        self.assertEqual(len(self.panel.mcpHosts), 4)
+        for row in self.panel.mcpHosts:
+            self.assertEqual(row["state"], "available")
+            self.assertFalse(Path(row["path"]).exists())
+            self.click("install-" + row["id"])
+            self.assertTrue(Path(row["path"]).is_file())
+        self.click("refresh-hosts")
+        self.assertEqual({row["state"] for row in self.panel.mcpHosts}, {"installed"})
+        self.assertEqual(config.load().projects, {})
+
+    def test_worker_and_project_buttons(self):
+        self.click("nav-targets")
+        self.root.edit("")
+        self.click("client-Z.ai")
+        self.slug.setProperty("text", "zai")
+        self.editor.commit(False)
+        self.assertEqual(self.panel.settings.targets["zai"].kind, "zai")
+        self.assertEqual(self.panel.settings.targets["zai"].effort, "default")
+        repo = self.home / "demo"
+        (repo / ".git").mkdir(parents=True)
+        self.click("nav-projects")
+        with patch.object(self.panel, "chooseProject", return_value=str(repo)):
+            self.root.edit("")
+        self.click("grant-opencode")
+        self.editor.commit(False)
+        self.assertFalse(self.panel.settings.projects[str(repo)])
+        self.assertEqual(self.panel.settings.access[str(repo)], ["opencode"])
+        self.assertFalse(self.panel.settings.host_allowed(str(repo), "opencode"))
+
     def test_drawer_does_not_close_on_header_click(self):
         from PySide6.QtCore import QPoint, Qt
         from PySide6.QtTest import QTest

@@ -9,8 +9,8 @@ Rectangle {
     readonly property var cfg: bridge.catalog
     readonly property var workers: bridge.workers
     readonly property int running: workers.filter(w=>w.live).length
-    readonly property var pages: ["Activity","Routes","Integrations","Projects","Preferences"]
-    readonly property var groups: ["","routes","targets","projects","preferences"]
+    readonly property var pages: ["Activity","Routes","Integrations","Projects","Preferences","MCP hosts"]
+    readonly property var groups: ["","routes","targets","projects","preferences","hosts"]
     property string feedback: ""
     color: Skin.base
     Binding { target: Skin; property: "palette"; value: root.bridge.colors }
@@ -21,12 +21,14 @@ Rectangle {
     function edit(key) { editor.open(groups[page], key) }
     onPageChanged: {
         editor.shown = false
+        if (page === 5) bridge.detectHosts()
         appear.restart()
     }
     Shortcut { sequence: "Ctrl+1"; onActivated: root.page = 0 }
     Shortcut { sequence: "Ctrl+2"; onActivated: root.page = 1 }
     Shortcut { sequence: "Ctrl+3"; onActivated: root.page = 2 }
     Shortcut { sequence: "Ctrl+4"; onActivated: root.page = 3 }
+    Shortcut { sequence: "Ctrl+5"; onActivated: root.page = 5 }
     Shortcut { sequence: "Ctrl+,"; onActivated: root.page = 4 }
     Rectangle {
         id: rail
@@ -44,7 +46,7 @@ Rectangle {
         }
         Rectangle {
             x: 11; width: parent.width-22; height: 37; radius: 9
-            y: root.page === 4 ? parent.height - 54 : 86 + root.page*42
+            y: root.page === 4 ? parent.height - 54 : 86 + Math.min(root.page, 4)*42
             color: Skin.chosen
             Behavior on y { NumberAnimation { duration: 235; easing.type: Easing.OutCubic } }
         }
@@ -55,8 +57,9 @@ Rectangle {
                 required property int index
                 required property string modelData
                 x: 11; width: rail.width-22; height: 37
-                y: index === 4 ? rail.height - 54 : 86 + index*42
+                y: index === 4 ? rail.height - 54 : 86 + Math.min(index, 4)*42
                 readonly property bool chosen: root.page === index
+                objectName: "nav-" + root.groups[index]
                 text: modelData
                 onClicked: root.page = index
                 background: Rectangle {
@@ -142,7 +145,8 @@ Rectangle {
         height: parent.height
         enabled: !editor.shown
         Monitor { id: monitor; anchors.fill: parent; app: root; visible: root.page === 0 }
-        Library { anchors.fill: parent; app: root; visible: root.page !== 0 }
+        Library { anchors.fill: parent; app: root; visible: root.page > 0 && root.page < 5 }
+        Hosts { anchors.fill: parent; app: root; visible: root.page === 5 }
         ParallelAnimation {
             id: appear
             NumberAnimation { target: body; property: "opacity"; from: .52; to: 1; duration: 185 }

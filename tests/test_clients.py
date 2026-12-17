@@ -1,0 +1,243 @@
+"""Exercise host visibility and worker boundaries without contacting any provider."""
+
+import asyncio
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
+
+from agent_routes import (
+    clients,
+    config,
+    history,
+    jobs,
+    jsonc,
+    sandbox,
+    server,
+    workspace,
+)
+
+
+class StreamTest(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_streams_are_sanitized(self):
+        for early_exit in (True, False):
+            proc = Mock()
+            proc.stdin.drain = AsyncMock(side_effect=BrokenPipeError if early_exit else None)
+            proc.stdout = asyncio.StreamReader(limit=16)
+            proc.stdout.feed_data(b"private data that must not be echoed\n")
+            proc.stdout.feed_eof()
+            with self.assertRaises(jobs.ProtocolError) as caught:
+                await clients.run(proc, "opencode", "task", Mock())
+            self.assertNotIn("private", str(caught.exception))
+
+
+class ClientTest(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.multiple(config, HOME=self.home, CONFIG=self.home / "routes.json"))
+        self.enterContext(patch.multiple(history, STATE=self.home, RUNS=self.home / "runs"))
+        self.enterContext(patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True))
+        self.enterContext(patch.object(jobs, "launch_cli"))
+        self.settings = config.defaults()
+        self.settings.tray = False
+        self.project = str(self.home / "public")
+        self.other = str(self.home / "private")
+        self.settings.projects = {self.project: True, self.other: False}
+        self.task = jobs.Task(goal="Read files")
+
+    def test_host_scope(self):
+        config.save(self.settings)
+        private = jobs.start("work-glm", self.other, "investigate", [self.task])["id"]
+        legacy = jobs.start("work-glm", self.project, "investigate", [self.task])["id"]
+        with patch.object(server, "host", "agy"):
+            self.assertEqual(server.routes_list()["projects"], {self.project: True})
+            with self.assertRaises(ValueError):
+                server.routes_start("work-glm", self.other, "investigate", [self.task])
+            run = server.routes_start("work-glm", self.project, "investigate", [self.task])
+            self.assertEqual(server.routes_status(run["id"])["host"], "agy")
+            self.assertEqual(server.routes_status()["runs"], [run])
+            for key in (private, legacy):
+                with self.assertRaises(ValueError):
+                    server.routes_cancel(key)
+                with self.assertRaises(ValueError):
+                    server.routes_status(key)
+                with self.assertRaises(ValueError):
+                    server.routes_result(key, 1)
+            self.settings.projects[self.project] = False
+            config.save(self.settings)
+            with self.assertRaises(ValueError):
+                server.routes_status(run["id"])
+        self.assertEqual(len(server.routes_status()["runs"]), 3)
+
+    def test_host_install_does_not_authorize_other_clients(self):
+        for host in ("opencode", "zcode"):
+            with patch.object(server, "host", host):
+                config.save(self.settings)
+                self.assertEqual(server.routes_list()["projects"], {})
+                self.settings.access[self.other] = ["host-" + host]
+                config.save(self.settings)
+                self.assertEqual(server.routes_list()["projects"], {self.other: False})
+                with self.assertRaisesRegex(ValueError, "disabled"):
+                    server.routes_start("work-neon", self.other, "investigate", [self.task])
+
+    def test_new_workers_require_a_grant_even_with_google(self):
+        for kind, model in (("opencode", "company/demo"), ("zai", "zai/demo"), ("codex", "demo")):
+            level = "high" if kind == "codex" else "default"
+            self.settings.targets[kind] = config.Target(
+                name=kind, kind=kind, model=model, effort=level, deep=level
+            )
+            self.settings.routes[kind] = config.Route(name="Example", members=["glm", kind])
+            with self.assertRaisesRegex(ValueError, "disabled"):
+                jobs.plan(self.settings, self.project, kind, "review", [self.task])
+            self.settings.access[self.project] = [kind]
+            plan = jobs.plan(self.settings, self.project, kind, "review", [self.task])
+            self.assertEqual(plan[1]["target"]["model"], model)
+            self.assertEqual(plan[1]["level"], level)
+
+    def test_consistent_user_paths_and_nested_models(self):
+        os.environ.update(CODEX_HOME="", XDG_CONFIG_HOME="local", OPENCODE_CONFIG="/tmp/x/../y")
+        self.assertEqual(clients.codex_home(), self.home / ".codex")
+        path = self.home / ".config/opencode/opencode.jsonc"
+        self.assertEqual(clients.opencode_path(), path)
+        config.write_json(path, {"model": "demo/org/model"})
+        self.assertEqual(clients.suggestion("opencode"), "demo/org/model")
+        for model in ("missingprefix", "zai/model", "demo//model"):
+            config.write_json(path, {"model": model})
+            self.assertEqual(clients.suggestion("opencode"), "")
+
+    def test_reject_invalid_provider_shapes(self):
+        target = config.Target(name="test", kind="opencode", model="demo/exact")
+        for entry in (
+            None,
+            {"models": ["exact"]},
+            {"models": {"exact": None}},
+            {"models": {"exact": {}}, "settings": {"apiKey": 123}},
+        ):
+            if entry:
+                entry["package"] = clients.COMPATIBLE
+            config.write_json(clients.opencode_path(), {"providers": {"demo": entry}})
+            with self.assertRaises(ValueError):
+                clients.credentials(target)
+
+    def test_credentials_and_effort(self):
+        target = config.Target(kind="opencode", model="demo/exact", name="demo")
+        config.write_json(
+            clients.opencode_path(),
+            {
+                "model": "demo/exact",
+                "providers": {
+                    "demo": {
+                        "package": clients.COMPATIBLE,
+                        "settings": {"baseURL": "https://example.test/v1", "apiKey": "{env:DEMO}"},
+                        "models": {"exact": {}},
+                    }
+                },
+            },
+        )
+        self.assertEqual(clients.suggestion("opencode"), "demo/exact")
+        with self.assertRaisesRegex(ValueError, "Missing API"):
+            clients.credentials(target)
+        os.environ["DEMO"] = "mock"
+        endpoint, token, _ = clients.credentials(target)
+        self.assertEqual((endpoint.hostname, token), ("example.test", "mock"))
+        with self.assertRaisesRegex(ValueError, "OpenCode 2"):
+            clients.credentials(target.model_copy(update={"model": "demo/other"}))
+        settings = clients.isolated_settings("exact", False)
+        self.assertNotIn("mock", json.dumps(settings))
+        self.assertNotIn("edit", [v["action"] for v in settings["permissions"]])
+        self.assertNotIn("mcp", settings)
+        self.assertEqual(settings["model"], "route/exact")
+        for model in ("missingprefix", "zai/demo", "zai-coding-plan/demo"):
+            with self.assertRaises(ValueError):
+                config.Target(kind="opencode", name="other", model=model)
+        with self.assertRaises(ValueError):
+            config.Target(
+                kind="zai", name="other", model="company/demo", effort="default", deep="default"
+            )
+
+    def test_zai_selects_only_the_explicit_plan(self):
+        target = config.Target(
+            kind="zai", model="zai/demo", name="demo", effort="default", deep="default"
+        )
+        config.write_json(
+            self.home / ".local/share/opencode/auth.json",
+            {"zai-coding-plan": {"type": "api", "key": "mock"}},
+        )
+        with self.assertRaisesRegex(ValueError, "Missing API"):
+            clients.credentials(target)
+        target.model = "zai-coding-plan/demo"
+        endpoint, token, _ = clients.credentials(target)
+        self.assertEqual(endpoint.path, "/api/coding/paas/v4")
+        self.assertEqual(token, "mock")
+
+    def test_opencode_2_uses_one_active_account(self):
+        data = self.home / ".local/share/opencode"
+        data.mkdir(parents=True)
+        (data / "opencode.db").touch()
+        config.write_json(data / "auth.json", {"zai": {"type": "api", "key": "obsolete"}})
+        target = config.Target(kind="zai", model="zai/example", name="demo")
+        self.assertEqual((target.effort, target.deep), ("default", "default"))
+        with patch.object(clients.subprocess, "run") as read:
+            account = {
+                "integrationID": "zai",
+                "active": True,
+                "value": {"type": "key", "key": "mock"},
+            }
+            read.return_value.stdout = json.dumps(
+                [{**account, "active": False}, {**account, "integrationID": "zai-coding-plan"}]
+            )
+            with self.assertRaisesRegex(ValueError, "Missing API"):
+                clients.credentials(target)
+            read.return_value.stdout = json.dumps([account])
+            self.assertEqual(clients.credentials(target)[1], "mock")
+            self.assertEqual(
+                read.call_args.args[0], ["opencode", "auth", "export", "zai", "--standalone"]
+            )
+            self.assertEqual(read.call_args.kwargs["cwd"], "/")
+            read.reset_mock()
+            os.environ["ZAI_API_KEY"] = "direct"
+            self.assertEqual(clients.credentials(target)[1], "direct")
+            read.assert_not_called()
+
+    def test_sandbox_does_not_inherit_config(self):
+        for path in (
+            ".opencode/plugins/override.js",
+            "opencode.jsonc",
+            ".codex/config.toml",
+            ".agents/mcp.json",
+            ".zcode/config.json",
+            "zcode.json",
+        ):
+            self.assertFalse(workspace.safe(path))
+        target = config.Target(kind="codex", name="Test", model="test", deep="xhigh")
+        with self.assertRaisesRegex(ValueError, "Sign in"):
+            sandbox.codex(target, "high", True)
+        config.write_json(clients.codex_home() / "auth.json", {})
+        with patch.object(sandbox, "binary", return_value="/bin/codex"):
+            mount, command = sandbox.codex(target, "xhigh", False)
+            self.assertIn("--ignore-user-config", command)
+            self.assertIn('model_reasoning_effort="xhigh"', command)
+            self.assertIn('"/project"="read"', " ".join(command))
+            self.assertIn('"/home/worker/.codex"="deny"', " ".join(command))
+            self.assertNotIn(str(clients.codex_home()), mount)
+
+
+class JSONCTest(unittest.TestCase):
+    def test_preserve_escaped_and_commented_input(self):
+        before = (
+            '{\r\n  // { },\r\n  "url":"https://example.test/\\"/,}", /* } */ "mcp":{"x":{},},\r\n}'
+        )
+        text = jsonc.insert(before, ("mcp", "servers", "ar"), {"command": "run"})
+        self.assertEqual(jsonc.loads(text)["mcp"], {"x": {}, "servers": {"ar": {"command": "run"}}})
+        self.assertIn('/,}", /* } */', text)
+        self.assertIn(',"x":{},},\r\n}', text)
+        self.assertNotIn("\n", text.replace("\r\n", ""))
+        with self.assertRaises(ValueError):
+            jsonc.insert(text, ("mcp", "servers", "ar"), {})
+
+    def test_refuse_ambiguous_documents(self):
+        for raw in ("[]", '{"x":1,"x":2}', "{,}", '{"x":[,]}', '{"x":1,,}', '{"a":NaN}', "/*"):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                jsonc.loads(raw)

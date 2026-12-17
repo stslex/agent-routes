@@ -1,6 +1,6 @@
 # Agent Routes
 
-Agent Routes gives Codex three explicit ways to delegate work to local [Hermes](https://hermesagent.com/docs/user-guide/features/acp) and [Antigravity](https://antigravity.google/docs/ide/extensions/acp/) clients over ACP. Codex plans, integrates patches and verifies the result. A local stdio MCP server runs the workers. The optional Qt panel and status tray show progress even while the coordinator is busy.
+Agent Routes lets Codex, Antigravity, OpenCode 2 and ZCode coordinate local workers through one stdio MCP server. The host plans tasks, reviews patches and verifies results. Workers can run [Hermes](https://hermesagent.com/docs/user-guide/features/acp), [Antigravity](https://antigravity.google/docs/ide/extensions/acp/), Codex or OpenCode 2, including Z.ai GLM models. The optional Qt panel and status tray show progress even while the coordinator is busy.
 
 ![Agent Routes showing a synthetic two-worker run](docs/monitor.png)
 
@@ -10,7 +10,7 @@ Agent Routes gives Codex three explicit ways to delegate work to local [Hermes](
 | `$work-neon` | Antigravity at xhigh, up to two tasks | Antigravity at xhigh |
 | `$work-mixed` | One task per integration | Two independent reviews of the same snapshot |
 
-These presets are editable. A review starts fresh sessions with a read-only filesystem. The coordinator receives their reports after both sessions finish. The client must confirm its model and effort. A gateway may have different routing or limits.
+These presets are editable. A review starts fresh sessions with a read-only filesystem. The coordinator receives their reports after both sessions finish. ACP clients confirm model and effort. JSON workers display the requested values. A gateway may have different routing or limits.
 
 ## Run locally
 
@@ -25,12 +25,33 @@ nix-build --expr 'let pkgs = import <nixpkgs> {}; in import ./default.nix { inhe
 ./result/bin/agent-routes panel
 ```
 
-Alternatively use Python 3.12+ in a virtual environment and `pip install '.[desktop]'`. Keep your ACP executables on PATH. The Linux sandbox needs binaries and their dependencies under standard system directories or the Nix store. This version was exercised on NixOS with Hermes 1.0.2 and Antigravity 1.5.33.
+Alternatively use Python 3.12+ in a virtual environment and `pip install '.[desktop]'`. Keep your client executables on PATH. The Linux sandbox needs binaries and their dependencies under standard system directories or the Nix store. This version was exercised on NixOS with Hermes 1.0.2, Antigravity 1.5.33, OpenCode 2.5.1 and Codex CLI 0.178.0.
 
 1. In **Integrations**, edit the Hermes target to match a named profile and its actual model ID. It needs a custom HTTPS Chat Completions provider in the profile's own configuration with a named key variable. Antigravity uses the native client login through the desktop keyring. Run the native login beforehand.
-2. In **Projects**, add exact Git roots. Each starts with Google processing disabled. Enabling that checkbox permits sharing project material including review diffs with Antigravity. Only add repositories approved for the selected providers.
-3. In **Routes**, choose the participating integrations, ordering, label and concurrency limit. Add another route with a new lowercase ID. Editing and saving a route synchronizes explicit Codex skills.
-4. Run `agent-routes register` using your installed binary. Optionally pass `--command /absolute/path/to/agent-routes` to register a stable launcher. This appends one server block to the user Codex configuration and installs explicit skills in `~/.agents/skills`. Reopen the Codex session to discover the new tools.
+2. In **Projects**, select an exact Git root. Codex can coordinate and Hermes can run there. The Antigravity switch permits sending project files and review diffs to Google and starting routes from Antigravity. OpenCode and ZCode have separate host switches. Additional workers require their own grants. Enabling OpenCode workers trusts the selected global provider, including later changes to its endpoint.
+3. In **Routes**, choose the integrations, order, label and parallelism. Saving a route synchronizes explicit skills in `~/.agents/skills`.
+4. Open **MCP hosts** and click **Install MCP** beside a detected app. Reopen the chat. Installation alone grants no new project rights. The list shows local configuration status. Check live connections in your client.
+
+## Connect a host
+
+| Host | User configuration | CLI alternative |
+|---|---|---|
+| Codex | `$CODEX_HOME/config.toml` or `~/.codex/config.toml` | `agent-routes register` |
+| [Antigravity](https://antigravity.google/docs/mcp/) | `~/.gemini/config/mcp_config.json` | `agent-routes register --host agy` |
+| [OpenCode 2](https://opencode.ai/docs/mcp-servers) | `$XDG_CONFIG_HOME/opencode/opencode.jsonc` or existing JSON file | `agent-routes register --host opencode` |
+| [ZCode](https://zcode.z.ai/en/docs/mcp-services) | `~/.zcode/cli/config.json` | `agent-routes register --host zcode` |
+
+Use `agent-routes hosts` to inspect detection. The installer preserves unrelated entries and comments. It stops for disabled, customized, managed or ambiguous files. If ZCode would stop loading shared servers from `~/.agents/mcp.json`, import them in ZCode first. The CLI accepts `--command /absolute/path/to/agent-routes` for a stable launcher and also synchronizes skills. For a manual registration use the same host flag on `agent-routes mcp`. The unqualified command retains full local Codex access. Other hosts see only permitted projects and their own runs. This filters MCP calls, it cannot restrict another process running as the same user outside Agent Routes.
+
+## Add a worker
+
+- **[Codex](https://developers.openai.com/codex/noninteractive/)** uses `codex exec --json`, a file-backed Codex login, the selected model ID and explicit effort through xhigh. The isolated client mounts the login file read-only. Its shell is denied access to that directory and the network. Refresh your login in Codex if needed.
+- **OpenCode 2** uses `opencode run --standalone --format json`. Choose `provider/model` from a global OpenAI-compatible provider with an HTTPS base URL. The worker uses one Chat Completions endpoint. Provider plugins, aliases, OAuth and arbitrary request overrides are unsupported. Use default effort unless your endpoint accepts `reasoning_effort`. An extra CA bundle can be supplied with `AGENT_ROUTES_OPENCODE_CA`.
+- **[Z.ai](https://docs.z.ai/devpack/tool/opencode)** runs in OpenCode 2. Use `zai-coding-plan/model` for a Coding Plan or `zai/model` for the general API. Both use model defaults. Use the corresponding OpenCode API login or `ZAI_API_KEY`. With OpenCode 2, the relay reads the active key for that single integration using the local CLI. ZCode desktop login is separate.
+
+OpenCode workers have a generated minimal configuration. A local relay holds the real API key outside the worker. Only the selected provider and model are used. OpenCode and Codex workers start without your usual MCP servers.
+
+For an Antigravity chat, try “Use Agent Routes to run work-neon on this repository for a read-only investigation.” The same route names work across connected hosts.
 
 Try `$work-mixed review my current changes against HEAD` on a permitted project. For a feature, specify the behavior and constraints. For competing implementations ask Codex to compare two isolated candidates with identical acceptance tests.
 
@@ -49,7 +70,7 @@ Try `$work-mixed review my current changes against HEAD` on a permitted project.
 
 The settings file lives at `$XDG_CONFIG_HOME/agent-routes/config.json`. Reports, patches and metadata live under `$XDG_STATE_HOME/agent-routes/runs`. Defaults follow XDG. Keep these private. Delete finished run directories when no longer needed. Running jobs also have temporary working copies. Abrupt termination may leave copies behind. Native clients and model providers have their own retention policies.
 
-A worker sees a copy of tracked and non-ignored untracked material. Common secret paths, symlinks, generated folders and files over 16 MiB are skipped. This filter cannot detect every embedded secret. Review the project before granting access. The original checkout stays outside the worker mount. Implementation workers can edit their whole copy. Patches are rejected if changes exceed assigned paths. Only Codex applies reviewed changes and runs project checks.
+A worker sees a copy of tracked and non-ignored untracked material. Common secret paths, symlinks, generated folders and files over 16 MiB are skipped. This filter cannot detect every embedded secret. Review the project before granting access. The original checkout stays outside the worker mount. Implementation workers can edit their whole copy. Patches are rejected if changes exceed assigned paths. The coordinator applies reviewed changes and runs project checks.
 
 Hermes uses a per-run profile with read-only skills and a local relay restricted to the configured model and chat endpoint. Profile history and external MCP integrations are excluded. Antigravity uses an isolated home, native login, a filtered keyring bus and network access. The adapters request native file edits for implementation and decline extra approval requests. Do not treat this as a sandbox for hostile code.
 

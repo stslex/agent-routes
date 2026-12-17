@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
 )
 
-from . import activity, config, history, jobs
+from . import activity, clients, config, history, hosts, jobs
 
 
 def _read(path):
@@ -73,6 +73,9 @@ def worker_row(run, worker):
         "run": run["id"],
         "key": f"{run['id']}/{worker['worker']}",
         "route": run["name"],
+        "host": {"agy": "Antigravity", "opencode": "OpenCode", "zcode": "ZCode"}.get(
+            run.get("host"), "Codex"
+        ),
         "phase": run["phase"],
         "live": live,
         "duration": max(0, int(end - run["created"])),
@@ -86,12 +89,14 @@ class Panel(QMainWindow):
     catalogChanged = Signal()
     historyChanged = Signal()
     colorsChanged = Signal()
+    hostsChanged = Signal()
 
     def __init__(self):
         super().__init__()
         self.settings = config.load()
         self._colors = system_colors()
         self._rows = []
+        self._hosts = []
         self._snapshot = None
         self._icon = None
         self.setMinimumSize(870, 540)
@@ -120,6 +125,31 @@ class Panel(QMainWindow):
     @Property("QVariantMap", notify=catalogChanged)
     def catalog(self):
         return self.settings.model_dump()
+
+    @Property("QVariantList", notify=hostsChanged)
+    def mcpHosts(self):
+        return self._hosts
+
+    @Slot()
+    def detectHosts(self):
+        self._hosts = hosts.detect(hosts.launcher())
+        self.hostsChanged.emit()
+
+    @Slot(str, result=str)
+    def installHost(self, host):
+        try:
+            hosts.install(host, hosts.launcher())
+        except ValueError as exc:
+            return str(exc)
+        except OSError:
+            return "Cannot update this file. Check write permissions and retry."
+        finally:
+            self.detectHosts()
+        return ""
+
+    @Slot(str, result=str)
+    def suggestModel(self, kind):
+        return clients.suggestion(kind)
 
     @Property("QVariantMap", notify=colorsChanged)
     def colors(self):
@@ -157,10 +187,16 @@ class Panel(QMainWindow):
                     return "This item no longer exists."
                 if operation == "remove":
                     del entries[key]
+                    if group == "projects":
+                        values["access"].pop(key, None)
                 elif group == "projects":
                     if not (Path(key) / ".git").exists() or str(Path(key).resolve()) != key:
                         return "Choose the root of a Git repository."
                     entries[key] = data["allow"]
+                    if data.get("access"):
+                        values["access"][key] = data["access"]
+                    else:
+                        values["access"].pop(key, None)
                 else:
                     entries[key] = data
             checked = config.Settings.model_validate(values)

@@ -10,9 +10,11 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog="agent-routes")
     sub = parser.add_subparsers(dest="action", required=True)
-    sub.add_parser("register").add_argument(
-        "--command", help="Stable absolute launcher path for Codex"
-    )
+    register = sub.add_parser("register")
+    register.add_argument("--command", help="Stable absolute launcher path")
+    serve = sub.add_parser("mcp")
+    for p in (register, serve):
+        p.add_argument("--host", default="codex", choices=("codex", "agy", "opencode", "zcode"))
     bar_parser = sub.add_parser("bar")
     bar_parser.add_argument("--watch", action="store_true")
     bar_parser.add_argument(
@@ -21,7 +23,7 @@ def main():
         help="Include local task labels, project names and recent actions",
     )
     sub.add_parser("panel").add_argument("--routes", action="store_true")
-    for name in ("mcp", "tray", "doctor", "sync", "init"):
+    for name in ("hosts", "tray", "doctor", "sync", "init"):
         sub.add_parser(name)
     for name in ("status", "cancel", "_worker"):
         p = sub.add_parser(name)
@@ -46,12 +48,13 @@ def main():
         except KeyboardInterrupt:
             return
 
-    from . import config, history, jobs
+    from . import config, history, hosts, jobs
 
     if action == "mcp":
-        from .server import server
+        from . import server
 
-        return server.run()
+        server.host = args.host
+        return server.server.run()
     if action == "_worker":
         import asyncio
 
@@ -65,19 +68,16 @@ def main():
         if not config.CONFIG.exists():
             config.save(info)
         print(config.CONFIG)
+    elif action == "hosts":
+        print(json.dumps(hosts.detect(hosts.launcher()), indent=2))
     elif action in ("register", "sync"):
         if action == "register":
-            command = (
-                args.command
-                or os.environ.get("AGENT_ROUTES_BIN")
-                or shutil.which("agent-routes")
-                or sys.argv[0]
-            )
-            config.register(str(Path(command).absolute()))
+            command = str(Path(args.command).absolute()) if args.command else hosts.launcher()
+            hosts.install(args.host, command)
         config.sync_skills(info)
     elif action == "doctor":
         print("Settings", config.CONFIG, " | Projects", len(info.projects))
-        for binary in ("bwrap", "socat", "xdg-dbus-proxy", "git", "hermes", "agy"):
+        for binary in ("bwrap", "socat", "xdg-dbus-proxy", "git", "hermes", "agy", "opencode", "codex", "zcode"):
             print(binary, "found" if shutil.which(binary) else "missing")
         for key, t in info.targets.items():
             ready = (

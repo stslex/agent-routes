@@ -142,7 +142,7 @@ Item {
             Type {
                 width: parent.width; color: Skin.quiet; wrapMode: Text.Wrap
                 lineHeight: 1.4
-                text: "Choose a Git repository in Projects. In Codex, call a route by name to follow its workers here."
+                text: "Choose a repository in Projects, then call a route by name from a connected host."
             }
             Type {
                 width: parent.width; mono: true; color: Skin.accent; wrapMode: Text.Wrap
@@ -162,7 +162,7 @@ Item {
             Mark { y: 26; icon: 3; ink: Skin.quiet }
             Type {
                 x: 26; y: 24; height: 22; width: controls.x-x-8; showFull: true
-                text: (view.row.project || "Project") + "    /    " + (view.row.route || "")
+                text: [view.row.project || "Project", view.row.route, view.row.host].filter(Boolean).join("    /    ")
                 color: Skin.quiet; font.pixelSize: 12
             }
             Row {

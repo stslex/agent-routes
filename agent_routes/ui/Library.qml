@@ -10,11 +10,11 @@ Item {
     readonly property var cfg: app.cfg
     readonly property var catalog: cfg[group] || ({})
     readonly property var keys: page === 4 ? ["name", "timeout_minutes", "tray"] : Object.keys(catalog)
-    readonly property var kinds: ["","route","integration","project","preferences"]
+    readonly property var kinds: ["","route","integration","project","preferences","host"]
     readonly property bool preferences: page === 4
     function describe(item, key) {
         if (page === 1) return (item.members || []).map(m=>cfg.targets[m]?.name ?? m).join("    →    ")
-        if (page === 2) return item.kind === "hermes" ? "Hermes    /    " + item.profile : "Antigravity"
+        if (page === 2) return item.kind === "hermes" ? "Hermes    /    " + item.profile : ({agy:"Antigravity",opencode:"OpenCode",codex:"Codex",zai:"Z.ai    /    OpenCode"})[item.kind] || ""
         if (page === 3) return key
         return ({name:"Title in the window and tray menu",timeout_minutes:"Maximum time per worker",
             tray:"Use a separate icon in the system tray"})[key] || ""
@@ -27,7 +27,10 @@ Item {
     function value(item, key) {
         if (page === 1) return item.enabled ? "Up to " + item.limit + " workers" : "Disabled"
         if (page === 2) return item.model ?? ""
-        if (page === 3) return item ? "Google allowed" : "Google disabled"
+        if (page === 3) {
+            const count = (cfg.access[key] ?? []).length + (item ? 1 : 0)
+            return count ? count + " extra " + (count === 1 ? "permission" : "permissions") : "Hermes only"
+        }
         if (preferences) return key === "name" ? cfg.name : key === "tray" ? (cfg.tray ? "On" : "Off") : cfg.timeout_minutes + " min"
         return ""
     }
@@ -49,10 +52,10 @@ Item {
         }
         Type {
             y: 70; width: parent.width; color: Skin.quiet; wrapMode: Text.Wrap
-            text: ["","Call a route in Codex by its skill ID. Integrations run in the order shown.",
-                   "Each integration pairs a client with a model and two effort levels.",
-                   "External processing in Google is off by default for each repository.",
-                   "Changes apply to new runs. Active workers keep their settings."][library.page]
+            text: ["","Call a route by its ID from a connected host. Integrations run in the order shown.",
+                   "Choose a worker, its model and the effort used for implementation and review.",
+                   "Choose which hosts and workers can use each Git repository. New permissions start off.",
+                   "Changes apply to new runs. Active workers keep their settings.",""][library.page]
         }
     }
     Flickable {

@@ -183,7 +183,7 @@ class Agent:
             "initialize",
             protocolVersion=1,
             clientCapabilities={},
-            clientInfo={"name": "agent-routes", "version": "0.2.0"},
+            clientInfo={"name": "agent-routes", "version": "0.3.0"},
         )
         if init.get("protocolVersion") != 1:
             raise ProtocolError("ACP protocol v1 is required")
