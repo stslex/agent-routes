@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_routes import bar, jobs
+from agent_routes import bar, history, jobs
 
 
 def run(key, *states, phase="implement"):
@@ -217,13 +217,13 @@ class TestBar(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             patch.object(bar.history, "RUNS", Path(tmp)),
             patch.object(bar.time, "monotonic", return_value=42),
-            patch.object(bar.history, "recent", return_value=[]) as recent,
+            patch.object(history, "_entries", wraps=history._entries) as scan,
             patch.object(bar.time, "sleep", side_effect=[None, KeyboardInterrupt]),
             patch("builtins.print") as output,
             self.assertRaises(KeyboardInterrupt),
         ):
             bar.emit(True)
-        recent.assert_called_once_with(limit=None)
+        scan.assert_called_once_with()
         output.assert_called_once()
 
     def test_read_only_probe(self):
@@ -258,12 +258,13 @@ class TestBar(unittest.TestCase):
         self.assertEqual((result.returncode, result.stderr), (0, b""))
 
     def test_history_pruned_while_active(self):
-        current = dict(run("old", "working"), finished=False)
+        key = "a" * 16
+        current = dict(run(key, "working"), finished=False)
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(bar.history, "RUNS", Path(tmp)),
-            patch.object(bar.history, "recent", side_effect=[[current], []]),
-            patch.object(bar.history, "status", side_effect=FileNotFoundError),
+            patch.object(history, "_entries", side_effect=[([(1, key)], []), ([], [])]),
+            patch.object(history, "status", side_effect=[current, FileNotFoundError]),
             patch.object(bar.time, "monotonic", return_value=42),
             patch.object(bar.time, "sleep", side_effect=[None, KeyboardInterrupt]),
             patch("builtins.print") as output,
@@ -295,3 +296,186 @@ class TestBar(unittest.TestCase):
                 jobs.event(job, "state", proposal="pending")
             batch["workers"] = [json.loads(status.read_text())]
             self.assertEqual(bar.summarize([batch], 4601)["workers"][0]["elapsed"], 15)
+
+
+class ActivityRunsTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(history, "RUNS", root / "runs"))
+        self.clock = self.enterContext(patch.object(history.time, "monotonic", return_value=0))
+
+    def write_run(self, index, *states, phase="implement"):
+        batch = history.RUNS / f"{index:016x}"
+        batch.mkdir(parents=True, exist_ok=True)
+        data = run(batch.name, *states, phase=phase)
+        for worker in data.pop("workers"):
+            folder = batch / str(worker["worker"])
+            folder.mkdir()
+            (folder / "status.json").write_text(json.dumps(worker))
+        meta = batch / "run.json"
+        meta.write_text(json.dumps(dict(data, count=len(states))))
+        os.utime(meta, (index, index))
+        return batch
+
+    def hold_lock(self, batch):
+        lock = self.enterContext((batch / "running").open("a"))
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock
+
+    def test_only_live_runs_are_polled_between_scans(self):
+        old = self.write_run(1, "done", "working")
+        self.hold_lock(old)
+        self.write_run(2, "done")
+        latest = self.write_run(3, "working")
+        lock = self.hold_lock(latest)
+        reader = history.ActivityRuns(limit=1)
+        first = reader.read()
+        self.assertEqual([r["id"] for r in first], [latest.name, old.name])
+        self.assertEqual(len(first[1]["workers"]), 2)
+        self.assertEqual([r["id"] for r in history.recent(limit=1)], [latest.name])
+
+        jobs.event(old / "2", "state", state="done")
+        with patch.object(history, "_entries", wraps=history._entries) as scan:
+            self.assertEqual([r["id"] for r in reader.read()], [latest.name])
+            self.assertFalse(first[1]["finished"])
+            lock.close()
+            self.assertEqual(reader.read()[0]["workers"][0]["state"], "interrupted")
+            scan.assert_not_called()
+        with patch.object(history, "status", wraps=history.status) as status:
+            reader.read()
+            status.assert_not_called()
+
+    def test_interrupted_reviewer_marks_review_incomplete_without_changing_disk_or_bar(self):
+        batch = self.write_run(1, "done", "working", phase="review")
+        lock = self.hold_lock(batch)
+        reader = history.ActivityRuns()
+        self.assertFalse(reader.read()[0]["review_incomplete"])
+        lock.close()
+        result = reader.read()[0]
+        self.assertTrue(result["review_incomplete"])
+        self.assertEqual((result["completed"], result["count"]), (1, 2))
+        self.assertNotIn("review_incomplete", history.read_json(batch / "run.json"))
+        self.assertNotIn("review_incomplete", json.dumps(bar.summarize([result], 1050, details=True)))
+
+    def test_review_finishing_during_lock_probe_is_not_cached_as_interrupted(self):
+        batch = self.write_run(1, "done", "working", phase="review")
+        lock = self.hold_lock(batch)
+        read_json = history.read_json
+
+        def finish_after_read(path):
+            data = read_json(path)
+            if path == batch / "2/status.json" and not lock.closed:
+                jobs.event(batch / "2", "state", state="done")
+                lock.close()
+            return data
+
+        reader = history.ActivityRuns()
+        with patch.object(history, "read_json", side_effect=finish_after_read):
+            result = reader.read()[0]
+        self.assertEqual(result["completed"], 2)
+        self.assertFalse(reader.read()[0]["review_incomplete"])
+
+    def test_run_metadata_published_after_directory(self):
+        reader = history.ActivityRuns()
+        self.assertEqual(reader.read(), [])
+        (history.RUNS / f"{1:016x}").mkdir(parents=True)
+        self.assertEqual(reader.read(), [])
+        self.clock.return_value = 1
+        self.assertEqual(reader.read(), [])
+        batch = self.write_run(1, "done")
+        self.clock.return_value = 2
+        self.assertEqual(reader.read()[0]["id"], batch.name)
+
+    def test_completed_run_moves_to_front_after_snapshot_publication(self):
+        slow = self.write_run(1, "working")
+        self.hold_lock(slow)
+        self.write_run(2, "failed")
+        reader = history.ActivityRuns(limit=1)
+        self.assertEqual(bar.summarize(reader.read(), 1100)["failed"], 1)
+        os.utime(slow / "run.json", (3, 3))
+        jobs.event(slow / "1", "state", state="done")
+        runs = reader.read()
+        self.assertEqual(runs, history.recent(limit=1))
+        self.assertEqual(bar.summarize(runs, 1100)["failed"], 0)
+
+    def test_reconciliation_skips_archived_runs_and_retries_failed_scan(self):
+        for i in range(1, 21):
+            self.write_run(i, "done")
+        reader = history.ActivityRuns(limit=2)
+        reader.read()
+        self.clock.return_value = 12
+        with patch.object(history, "read_json", wraps=history.read_json) as reads:
+            reader.read()
+            self.assertEqual(reads.call_count, 4)
+        latest = self.write_run(21, "done")
+        with patch.object(history, "status", side_effect=PermissionError), self.assertRaises(PermissionError):
+            reader.read()
+        self.assertEqual(reader.read()[0]["id"], latest.name)
+
+    def test_bar_details_reconcile_after_log_removal(self):
+        batch = self.write_run(1, "done")
+        jobs.event(batch / "1", "tool", tool="read", files=["a.py"], status="done")
+
+        def remove_log(_):
+            if self.clock.return_value:
+                raise KeyboardInterrupt
+            (batch / "events.jsonl").unlink()
+            self.clock.return_value = 61
+
+        with (
+            patch.object(bar.time, "sleep", side_effect=remove_log),
+            patch("builtins.print") as output,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            bar.emit(True, details=True)
+        self.assertEqual(
+            [len(json.loads(c.args[0])["workers"][0]["steps"]) for c in output.call_args_list],
+            [1, 0],
+        )
+
+    def test_reconcile_finished_runs_and_invalidate_per_consumer(self):
+        batch = self.write_run(1, "done")
+        panel = history.ActivityRuns()
+        indicator = history.ActivityRuns(refresh_seconds=60)
+        for t in (0, 1):
+            self.clock.return_value = t
+            panel.read()
+            indicator.read()
+        jobs.event(batch / "1", "state", proposal="pending")
+        panel.invalidate()
+        self.assertEqual(panel.read()[0]["workers"][0]["proposal"], "pending")
+        self.clock.return_value = 59
+        self.assertNotIn("proposal", indicator.read()[0]["workers"][0])
+        self.clock.return_value = 60
+        self.assertEqual(indicator.read()[0]["workers"][0]["proposal"], "pending")
+
+    def test_pruned_live_run_refills_recent_window(self):
+        previous = self.write_run(1, "done")
+        latest = self.write_run(2, "working")
+        self.hold_lock(latest)
+        reader = history.ActivityRuns(limit=1)
+        self.assertEqual(reader.read()[0]["id"], latest.name)
+        (latest / "1/status.json").unlink()
+        self.assertEqual(reader.read()[0]["id"], previous.name)
+
+    def test_bad_metadata_outside_recent_window_does_not_hide_older_work(self):
+        old = self.write_run(1, "working")
+        self.hold_lock(old)
+        broken = self.write_run(2, "done") / "run.json"
+        broken.write_text("{}")
+        os.utime(broken, (2, 2))
+        latest = self.write_run(3, "done")
+        runs = history.ActivityRuns(limit=1).read()
+        self.assertEqual([r["id"] for r in runs], [latest.name, old.name])
+
+    def test_bar_keeps_older_active_run_and_newest_failure(self):
+        old = self.write_run(1, "working", phase="review")
+        self.hold_lock(old)
+        for i in range(2, 7):
+            self.write_run(i, "done")
+        self.write_run(7, "failed")
+        with patch("builtins.print") as output:
+            bar.emit(False)
+        snapshot = json.loads(output.call_args.args[0])
+        self.assertEqual((snapshot["active"], snapshot["failed"], snapshot["phase"]), (1, 1, "review"))
+        self.assertEqual([int(w["run"], 16) for w in snapshot["workers"]], [1, 7, 6, 5, 4, 3])

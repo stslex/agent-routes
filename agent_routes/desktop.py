@@ -68,6 +68,7 @@ class Panel(QMainWindow):
         self._colors = system_colors()
         self._rows = []
         self._hosts = []
+        self._activity = history.ActivityRuns()
         self._snapshot = None
         self._icon = None
         self.setMinimumSize(870, 540)
@@ -173,15 +174,19 @@ class Panel(QMainWindow):
             elif action == "copy":
                 QApplication.clipboard().setText(jobs.result(run_id, number)["patch"])
             elif action in ("accept", "reject"):
+                self._activity.invalidate()
                 jobs.decide(run_id, number, action == "accept")
             else:
                 return "Unknown action"
         except (OSError, ValueError, KeyError) as exc:
+            self.refresh()
             return str(exc)[:280]
         self.refresh()
         return ""
 
     def reveal(self):
+        self._activity.invalidate()
+        self._refresh_workers()
         self.showNormal()
         self.raise_()
         self.activateWindow()
@@ -199,7 +204,11 @@ class Panel(QMainWindow):
             self.view.rootObject().setProperty("page", 1 if flag.read_text() == "routes" else 0)
             flag.unlink(missing_ok=True)
             self.reveal()
-        runs = history.recent()
+            return
+        self._refresh_workers()
+
+    def _refresh_workers(self):
+        runs = self._activity.read()
         if runs != self._snapshot:
             self._snapshot = runs
             rows = [worker_row(r, w) for r in runs for w in r["workers"]]

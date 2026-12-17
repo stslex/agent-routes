@@ -205,15 +205,18 @@ def result(run_id, worker, offset=0):
     path = directory(run_id, worker)
     run = status(run_id)
     state = run["workers"][worker - 1]
-    if run["phase"] == "review" and not run["finished"]:
-        raise ValueError("Wait for all independent reviewers before reading findings")
+    summary = {}
+    if run["phase"] == "review":
+        if not run["finished"]:
+            raise ValueError("Wait for all independent reviewers before reading findings")
+        summary = {key: run[key] for key in ("review_incomplete", "completed", "count")}
     if state["state"] != "done":
-        return state
+        return {**state, **summary}
     response = read_json(path / "result.json")
     body = response["report"]
     response["report"] = body[offset : offset + 16000]
     response["next_offset"] = offset + 16000 if len(body) > offset + 16000 else None
-    return response
+    return {**response, **summary}
 
 
 def propose(run_id, worker, slug, description, instructions):

@@ -52,39 +52,18 @@ def summarize(runs, now: float, *, details=False) -> dict:
 
 def emit(watch: bool, *, details=False):
     """Reuse one process. Idle ticks only stat the runs directory."""
+    reader = history.ActivityRuns(limit=MAX_ROWS, refresh_seconds=60)
     previous = None
-    last_stamp = None
-    refresh = 0
-    runs = []
+    last_runs = None
     while True:
-        try:
-            stamp = history.RUNS.stat().st_mtime_ns
-        except FileNotFoundError:
-            stamp = 0
-        if stamp != last_stamp or time.monotonic() >= refresh:
-            # Scan on launch or new directory, then once more in case the
-            # directory appeared just before its run.json was published.
-            runs = [
-                r
-                for i, r in enumerate(history.recent(limit=None))
-                if i < MAX_ROWS or not r["finished"]
-            ]
-            refresh = time.monotonic() + (1 if stamp != last_stamp else 60)
-            last_stamp = stamp
-        elif previous["active"]:
-            try:
-                runs = [history.status(r["id"]) if not r["finished"] else r for r in runs]
-            except (FileNotFoundError, ValueError):
-                # The history directory can outlive its metadata during cleanup.
-                refresh = 0
-                continue
-        else:
-            time.sleep(1)
-            continue
-        snapshot = summarize(runs, time.time(), details=details)
-        if snapshot != previous:
-            print(json.dumps(snapshot, separators=(",", ":")), flush=True)
+        runs = reader.read()
+        # A new snapshot can include log changes even when statuses compare equal.
+        if runs is not last_runs:
+            last_runs = runs
+            snapshot = summarize(runs, time.time(), details=details)
+            if snapshot != previous:
+                print(json.dumps(snapshot, separators=(",", ":")), flush=True)
+            previous = snapshot
         if not watch:
             return
-        previous = snapshot
         time.sleep(1)

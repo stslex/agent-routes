@@ -4,11 +4,14 @@ import QtQuick.Controls.Basic as C
 
 Item {
     id: view
+    objectName: "monitor"
     required property var app
     readonly property var rows: app.workers
     property string selection: ""
     readonly property var row: rows.find(w => w.key === selection) || rows[0] || ({})
     readonly property var detail: row.key && visible ? app.bridge.inspect(row.run, row.worker) : ({})
+    // Inspection can unlock a report between two updates of the activity list.
+    readonly property var progress: detail.count !== undefined ? detail : row
     readonly property var events: detail.steps || []
     property double now: Date.now()/1000
     property bool stopping: false
@@ -171,6 +174,7 @@ Item {
                 Button { visible: !!view.row.live && view.stopping; text: "Keep"; plain: true
                     onClicked: view.stopping = false }
                 Button {
+                    objectName: "stopWorker"
                     visible: !!view.row.live; text: view.stopping ? "Confirm stop" : "Stop"
                     danger: view.stopping
                     onClicked: view.stopping ? view.run("stop") : view.stopping = true
@@ -201,8 +205,15 @@ Item {
                 }
                 Type { x: 36; y: 15; width: parent.width*.44; font.weight: Font.Medium
                     text: Skin.state(view.row) + "   " + Skin.duration(view.row.live ? view.now-view.row.started : view.row.duration || 0) }
-                Type { x: 36; y: 37; width: parent.width*.42; color: Skin.quiet; font.pixelSize: 11
-                    text: (view.row.completed ?? 0) + " of " + (view.row.count ?? 0) + " workers done" }
+                Type {
+                    objectName: "workerProgress"
+                    x: 36; y: 37; width: parent.width*.42; font.pixelSize: 11
+                    color: view.progress.review_incomplete ? Skin.error : Skin.quiet
+                    font.weight: view.progress.review_incomplete ? Font.DemiBold : Font.Normal
+                    text: view.progress.review_incomplete
+                        ? "Incomplete review · " + view.progress.completed + "/" + view.progress.count
+                        : (view.progress.completed ?? 0) + " of " + (view.progress.count ?? 0) + " workers done"
+                }
                 Type {
                     id: usage; anchors.right: parent.right; y: 15
                     font.pixelSize: 11; color: Skin.quiet
@@ -255,7 +266,7 @@ Item {
                     width: sheet.width; y: 11; spacing: 8
                     Type {
                         width: parent.width; visible: !!text; wrapMode: Text.Wrap; color: Skin.error
-                        text: [view.detail.issue,view.row.error,view.row.locked && !view.row.live ? "Waiting for all reviewers" : "",
+                        text: [view.detail.issue,view.row.error,view.progress.locked && !view.row.live ? "Waiting for all reviewers" : "",
                             view.row.blocked_requests ? "Blocked permission requests · "+view.row.blocked_requests : ""].filter(Boolean).join("\n")
                     }
                     Column {

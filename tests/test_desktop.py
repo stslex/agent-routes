@@ -1,8 +1,10 @@
 """Exercise the actual Qt Quick editor and worker detail without user settings."""
 
+import fcntl
 import importlib.util
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -214,6 +216,8 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(self.panel.windowTitle(), "Agents")
 
     def test_review_hidden_until_all_finish(self):
+        from PySide6.QtCore import QObject
+
         settings = self.panel.settings
         settings.projects[str(self.home)] = True
         config.save(settings)
@@ -223,17 +227,40 @@ class PanelTest(unittest.TestCase):
             )
         key = run["id"]
         worker = jobs.directory(key, 1)
+        jobs.event(worker, "tool", tool="read", files=["folder/x"], status="done")
         jobs.event(worker, "state", state="done")
         config.write_json(worker / "result.json", {"report": "Findings", "files": []})
         self.panel.refresh()
+        self.app.processEvents()
+        progress = self.root.findChild(QObject, "workerProgress")
+        self.assertIsNotNone(progress)
         self.assertEqual(self.panel.workers[0]["task"], "Review tests")
+        self.assertTrue(
+            all(row["locked"] and not row["review_incomplete"] for row in self.panel.workers)
+        )
+        self.assertEqual(progress.property("text"), "1 of 2 workers done")
         self.assertNotIn("report", self.panel.inspect(key, 1))
         self.assertEqual(self.panel.perform(key, 2, "stop"), "")
         self.assertTrue((jobs.directory(key, 2) / "cancel").exists())
         jobs.event(jobs.directory(key, 2), "state", state="cancelled")
+        # Select the successful worker before the next timer tick. The report
+        # and its warning must unlock together even while the list is stale.
+        monitor = self.root.findChild(QObject, "monitor")
+        monitor.setProperty("selection", f"{key}/1")
+        self.app.processEvents()
+        inspected = self.panel.inspect(key, 1)
+        self.assertEqual(inspected["report"], "Findings")
+        self.assertTrue(inspected["review_incomplete"])
+        self.assertFalse(inspected["locked"])
+        self.assertEqual(progress.property("text"), "Incomplete review · 1/2")
         self.panel.refresh()
+        self.app.processEvents()
+        self.assertTrue(
+            all(not row["locked"] and row["review_incomplete"] for row in self.panel.workers)
+        )
+        self.assertEqual(progress.property("text"), "Incomplete review · 1/2")
+        self.assertEqual(self.panel.workers[0]["steps"], [])
         self.assertEqual(self.panel.inspect(key, 1)["report"], "Findings")
-        jobs.event(worker, "tool", tool="read", files=["folder/x"], status="done")
         jobs.event(worker, "state", proposal="pending")
         partial = self.panel.inspect(key, 1)
         self.assertEqual(partial["report"], "Findings")
@@ -241,6 +268,75 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(partial["steps"][0]["file"], "x")
         (worker / "result.json").write_text("broken")
         self.assertEqual(self.panel.inspect(key, 1)["steps"], partial["steps"])
+
+    def test_older_active_worker_survives_newer_finished_runs(self):
+        settings = self.panel.settings
+        settings.projects[str(self.home)] = True
+        config.save(settings)
+        self.enterContext(patch.object(jobs, "launch_cli"))
+        self.enterContext(patch.object(jobs.sandbox, "backend"))
+        base = int(time.time()) - 100
+
+        def start(index):
+            stamp = base + index
+            with patch.object(jobs.time, "time", return_value=stamp):
+                run = jobs.start("work-glm", self.home, "investigate", [jobs.Task(goal="check")])
+            batch = jobs.directory(run["id"])
+            os.utime(batch / "run.json", (stamp, stamp))
+            os.utime(history.RUNS, (stamp, stamp))
+            return batch
+
+        old = start(0)
+        lock = self.enterContext((old / "running").open("a"))
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        jobs.event(old / "1", "state", state="working")
+        newer = []
+        for i in range(1, 27):
+            batch = start(i)
+            jobs.event(batch / "1", "state", state="done")
+            newer.insert(0, batch.name)
+            if i >= 24:
+                self.panel.refresh()
+                self.app.processEvents()
+                rows = self.panel.workers
+                self.assertEqual([row["run"] for row in rows], [old.name, *newer[:25]])
+                self.assertTrue(rows[0]["live"])
+                self.assertEqual(self.root.property("running"), 1)
+                self.assertEqual(self.panel.tray.toolTip(), "Agent Routes · 1 running")
+
+        self.click("stopWorker")
+        self.assertFalse((old / "1/cancel").exists())
+        self.click("stopWorker")
+        self.assertTrue((old / "1/cancel").exists())
+        self.assertFalse(any((jobs.directory(rid, 1) / "cancel").exists() for rid in newer))
+
+        jobs.event(old / "1", "state", state="cancelled")
+        self.panel.refresh()
+        self.assertEqual([row["run"] for row in self.panel.workers], newer[:25])
+        self.assertEqual(self.root.property("running"), 0)
+        self.assertEqual(self.panel.tray.toolTip(), "Agent Routes · 0 running")
+
+    def test_proposal_decisions_refresh_immediately(self):
+        settings = self.panel.settings
+        settings.projects[str(self.home)] = True
+        config.save(settings)
+        (self.home / ".hermes/profiles/work").mkdir(parents=True)
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
+            tasks = [jobs.Task(goal="check")] * 3
+            key = jobs.start("work-glm", self.home, "investigate", tasks)["id"]
+        for number in (1, 2, 3):
+            jobs.event(jobs.directory(key, number), "state", state="done")
+        self.panel.refresh()
+        for number in (1, 2, 3):
+            jobs.propose(key, number, f"draft-{number}", "Reusable procedure", "Check the diff.")
+        config.atomic(history.STATE / "show", "panel")
+        self.panel.refresh()
+        self.assertEqual([w["proposal"] for w in self.panel.workers], ["pending"] * 3)
+        self.assertEqual(self.panel.perform(key, 1, "accept"), "")
+        self.assertEqual(self.panel.perform(key, 2, "reject"), "")
+        jobs.decide(key, 3, False)  # Another client decided before the panel refreshed.
+        self.assertIn("already reviewed", self.panel.perform(key, 3, "accept"))
+        self.assertEqual([w["proposal"] for w in self.panel.workers], ["saved", "dismissed", "dismissed"])
 
     @patch("sys.platform", "linux")
     def test_shell_palette_tracks_changes(self):

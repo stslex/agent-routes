@@ -10,12 +10,22 @@ from pydantic import ValidationError
 from . import activity, clients, config, history, hosts, jobs
 
 
+def run_progress(run):
+    return {
+        "completed": run["completed"],
+        "count": run["count"],
+        "locked": run["phase"] == "review" and not run["finished"],
+        "review_incomplete": run.get("review_incomplete", False),
+    }
+
+
 def worker_row(run, worker):
     live = worker["state"] not in history.DONE
     end = worker.get("finished_at") or worker["updated"]
     return {
         **worker,
-        **activity.details(run, worker),
+        # Only live icons use the last step. The inspector reads its own timeline.
+        **activity.details(run, worker, include_steps=live),
         "run": run["id"],
         "key": f"{run['id']}/{worker['worker']}",
         "route": run["name"],
@@ -25,9 +35,7 @@ def worker_row(run, worker):
         "phase": run["phase"],
         "live": live,
         "duration": max(0, int(end - run["created"])),
-        "completed": run["completed"],
-        "count": run["count"],
-        "locked": run["phase"] == "review" and not run["finished"],
+        **run_progress(run),
     }
 
 
@@ -85,8 +93,8 @@ def inspect(run_id, number):
     except (OSError, ValueError, KeyError, IndexError):
         return {"issue": "The run is no longer available."}
     steps, total = activity.event_window(run_id, number)
-    data = {"steps": steps, "total": total, "root": run["project"]}
-    if worker["state"] != "done" or (run["phase"] == "review" and not run["finished"]):
+    data = {"steps": steps, "total": total, "root": run["project"], **run_progress(run)}
+    if worker["state"] != "done" or data["locked"]:
         return data
     try:
         result = history.read_json(path / "result.json")

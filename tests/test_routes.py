@@ -50,13 +50,54 @@ class Case(unittest.TestCase):
             run = jobs.start("work-mixed", self.repo, "review", [Task(goal="Review the changes")])
         worker = jobs.directory(run["id"], 1)
         jobs.event(worker, "state", state="done")
-        config.write_json(worker / "result.json", {"report": "example"})
+        config.write_json(worker / "result.json", {"report": "x" * 16000 + "example"})
+        self.assertFalse(jobs.status(run["id"])["review_incomplete"])
         with self.assertRaises(ValueError):
-            jobs.result(run["id"], 1)
+            jobs.result(run["id"], 1, 16000)
+        with self.assertRaises(ValueError):
+            jobs.result(run["id"], 2)
         jobs.event(jobs.directory(run["id"], 2), "state", state="failed")
-        self.assertEqual(jobs.result(run["id"], 1)["report"], "example")
+        summary = {"review_incomplete": True, "completed": 1, "count": 2}
+        first = jobs.result(run["id"], 1)
+        self.assertEqual(first, {"report": "x" * 16000, "next_offset": 16000, **summary})
+        self.assertEqual(
+            jobs.result(run["id"], 1, first["next_offset"]),
+            {"report": "example", "next_offset": None, **summary},
+        )
+        failed = jobs.result(run["id"], 2)
+        self.assertEqual(failed["state"], "failed")
+        self.assertEqual({key: failed[key] for key in summary}, summary)
         self.assertEqual(jobs.status(run["id"])["completed"], 1)
         self.assertEqual(jobs.events(run["id"], 1, 10)["cursor"], 2)
+
+    def test_review_with_no_findings_can_still_be_incomplete(self):
+        for state, incomplete, completed in (
+            ("done", False, 2),
+            ("cancelled", True, 1),
+            ("interrupted", True, 1),
+        ):
+            with self.subTest(state=state):
+                with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
+                    run = jobs.start("work-mixed", self.repo, "review", [Task(goal="review")])["id"]
+                worker = jobs.directory(run, 1)
+                config.write_json(worker / "result.json", {"report": "[]"})
+                jobs.event(worker, "state", state="done")
+                jobs.event(jobs.directory(run, 2), "state", state=state)
+                result = jobs.result(run, 1)
+                self.assertEqual(result["report"], "[]")
+                self.assertIs(result["review_incomplete"], incomplete)
+                self.assertEqual((result["completed"], result["count"]), (completed, 2))
+
+    def test_investigation_results_unchanged(self):
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
+            run = jobs.start("work-mixed", self.repo, "investigate", [Task(goal="check")] * 2)["id"]
+        worker = jobs.directory(run, 1)
+        config.write_json(worker / "result.json", {"report": "example"})
+        jobs.event(worker, "state", state="done")
+        jobs.event(jobs.directory(run, 2), "state", state="failed")
+        self.assertNotIn("review_incomplete", jobs.status(run))
+        self.assertEqual(jobs.result(run, 1), {"report": "example", "next_offset": None})
+        self.assertEqual(jobs.result(run, 2), jobs.status(run)["workers"][1])
 
     def test_no_external_fallback(self):
         self.settings.projects[str(self.repo)] = False

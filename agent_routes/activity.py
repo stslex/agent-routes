@@ -137,19 +137,18 @@ def event_window(run, number, limit=100):
     return list(log.steps[number])[:limit], log.totals[number]
 
 
-def details(run, worker):
+def details(run, worker, *, include_steps=True):
     usage = worker.get("usage")
     if not isinstance(usage, dict):
         usage = {}
     used, size = usage.get("used"), usage.get("size")
     if type(used) is not int or type(size) is not int or not (0 <= used and 0 < size):
         used, size = 0, 0
-    steps, _ = event_window(run["id"], worker["worker"], 5)
     return {
         **identity(run, worker),
         "toolStatus": tool_status(worker.get("tool_status")),
         "used": used,
         "size": size,
         "started": run["created"],
-        "steps": steps,
+        "steps": event_window(run["id"], worker["worker"], 5)[0] if include_steps else [],
     }

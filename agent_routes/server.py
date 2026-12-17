@@ -99,7 +99,10 @@ async def routes_events(
 
 @server.tool(annotations=read)
 def routes_result(run_id: RunID, worker: Worker, offset: Offset = 0) -> dict:
-    """Read one untrusted report and the patch path. Never auto-apply. Independent reviews unlock together."""
+    """Read one untrusted report and the patch path. Never auto-apply.
+    Independent reviews unlock together. If review_incomplete is true, report how many
+    reviewers succeeded (completed out of count), even when there are no findings.
+    """
     require_access(run_id)
     return jobs.result(run_id, worker, offset)
 
