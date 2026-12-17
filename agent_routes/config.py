@@ -148,6 +148,7 @@ Use only when the user explicitly selects this route. Keep Codex as planner and 
 Call routes_list first. Confirm the exact repository and allowed providers. Never enable external
 sharing or change local policy for the user. If blocked, explain the missing selection in Settings.
 Use routes_start with route="{key}", a concrete goal, and the absolute Git root.
+When the tool accepts it, give each task a concise, non-sensitive English title for local display.
 For implementation split independent parts across the members in order. Specify disjoint write paths
 and a shared contract. For a single-file fix give another member the tests. For competing solutions
 request separate candidates and compare them on identical checks. For investigation use phase=investigate.

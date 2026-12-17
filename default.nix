@@ -22,7 +22,7 @@ let
     filter = path: type: baseNameOf path != "__pycache__";
   };
 in
-pkgs.runCommand "agent-routes-0.1.0" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+pkgs.runCommand "agent-routes-0.2.0" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
   mkdir -p "$out/lib" "$out/bin" "$out/share/applications"
   cp -r ${modules} "$out/lib/agent_routes"
   makeWrapper ${python}/bin/python3 "$out/bin/agent-routes" \
@@ -31,6 +31,7 @@ pkgs.runCommand "agent-routes-0.1.0" { nativeBuildInputs = [ pkgs.makeWrapper ];
     --set PYTHONPATH "$out/lib" \
     --set AGENT_ROUTES_BIN "$out/bin/agent-routes" \
     --prefix PATH : ${pkgs.lib.makeBinPath tools} \
+    --prefix QML_IMPORT_PATH : "${pkgs.qt6.qtdeclarative}/${pkgs.qt6.qtbase.qtQmlPrefix}" \
     --prefix QT_PLUGIN_PATH : "${pkgs.qt6.qtbase}/${pkgs.qt6.qtbase.qtPluginPrefix}:${pkgs.qt6.qtwayland}/${pkgs.qt6.qtbase.qtPluginPrefix}"
   cat > "$out/share/applications/agent-routes.desktop" <<EOF
   [Desktop Entry]

@@ -13,19 +13,46 @@ import uuid
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
-from . import config, history, sandbox, workspace
-from .acp import Agent, ProtocolError, clean
+from . import activity, config, history, sandbox, workspace
+from .acp import Agent, ProtocolError
+from .activity import clean
 from .config import Schema, Target, write_json
 from .history import DONE, directory, read_json, status
 
 Phase = Literal["implement", "investigate", "review"]
+TASK_LABELS = {"implement": "Edit", "investigate": "Investigate", "review": "Review"}
 
 
 class Task(Schema):
     goal: str = Field(min_length=1, max_length=16000)
     paths: list[str] = Field(default_factory=list, max_length=100)
+    title: str = Field(default="", max_length=80, pattern=r"^[^\x00-\x1f\x7f]*$")
+
+    @field_validator("title")
+    @classmethod
+    def check_title(cls, value: str) -> str:
+        if clean(value, 80) != value or activity.short_label(value) != " ".join(value.split()):
+            raise ValueError("Use a single-line task title without paths or sensitive content")
+        return value
+
+
+def task_label(phase, task, project=None):
+    if task.get("title"):
+        return task["title"]
+    label = TASK_LABELS[phase]
+    for raw in task.get("paths", []):
+        if raw.endswith(("/", "\\")):
+            continue
+        if project is not None and (project / raw).is_dir():
+            continue
+        name = Path(raw.replace("\\", "/")).name
+        if name and name not in (".", ".."):
+            safe = " ".join(clean(f"{label} {name}", 80).split())[:80].rstrip()
+            if safe:
+                return safe
+    return label
 
 
 def plan(settings, project, route, phase, tasks, competing=False):
@@ -109,6 +136,7 @@ def start(route, project, phase, tasks, base="HEAD", competing=False):
                 "model": target["model"],
                 "profile": target["profile"] if target["kind"] == "hermes" else None,
                 "effort": spec["level"],
+                "task": task_label(phase, spec["task"], project),
                 "state": "queued",
                 "updated": now,
             },
@@ -226,6 +254,7 @@ def event(job, kind, **data):
     elif kind == "ready":
         current.update(confirmed=True, state="working")
     elif kind == "tool":
+        data = {k: data[k] for k in ("tool", "files", "status")}
         current.update(tool=data["tool"], files=data["files"], tool_status=data["status"])
     elif kind == "usage":
         current["usage"] = data

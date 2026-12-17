@@ -1,0 +1,328 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic as C
+
+Item {
+    id: view
+    required property var app
+    readonly property var rows: app.workers
+    property string selection: ""
+    readonly property var row: rows.find(w => w.key === selection) || rows[0] || ({})
+    readonly property var detail: row.key && visible ? app.bridge.inspect(row.run, row.worker) : ({})
+    readonly property var events: detail.steps || []
+    property double now: Date.now()/1000
+    property bool stopping: false
+    property int tab: 0
+    readonly property string current: row.key || ""
+    onVisibleChanged: if (visible) now = Date.now()/1000
+    onDetailChanged: {
+        if (visible && ((tab === 2 && !detail.draft) || (tab === 1 && detail.report === undefined)))
+            tab = 0
+    }
+    onCurrentChanged: {
+        stopping = false
+        tab = 0
+        if (scroll) scroll.contentY = 0
+        if (enter) enter.restart()
+    }
+    onEventsChanged: {
+        if (events.length && events[0].time > now) now = Date.now()/1000
+    }
+    function run(action) {
+        const error = app.bridge.perform(row.run, row.worker, action)
+        if (error) app.notify(error)
+        else {
+            stopping = false
+            if (action === "accept" || action === "reject") tab = 0
+            app.notify(({copy:"Patch path copied",stop:"Stop requested",accept:"Saved to Hermes",
+                         reject:"Draft dismissed"})[action])
+        }
+    }
+    Timer { interval: 1000; repeat: true; running: view.visible && view.app.running > 0
+        onTriggered: view.now = Date.now()/1000 }
+    Rectangle {
+        id: list
+        color: Skin.base
+        width: Math.min(325, Math.floor(parent.width * .365))
+        height: parent.height
+        Type { x: 21; y: 22; text: "Activity"; font.pixelSize: 21; font.weight: Font.DemiBold }
+        Type {
+            anchors.right: parent.right; anchors.rightMargin: 20; y: 30
+            text: view.app.running ? view.app.running + " live" : "Idle"; caps: true
+            color: view.app.running ? Skin.accent : Skin.quiet
+        }
+        Rectangle { y: 69; height: 1; width: parent.width; color: Skin.hair }
+        Flickable {
+            id: feed
+            x: 0; y: 70; width: parent.width; height: parent.height - y
+            clip: true; contentHeight: stack.implicitHeight + 20
+            boundsBehavior: Flickable.StopAtBounds
+            C.ScrollBar.vertical: C.ScrollBar {}
+            Column {
+                id: stack
+                width: feed.width
+                Type { visible: !view.rows.length; x: 21; height: 65; color: Skin.quiet; text: "No runs yet" }
+                Repeater {
+                    model: view.rows.length
+                    delegate: Column {
+                        id: group
+                        required property int index
+                        readonly property var task: view.rows[index] ?? ({})
+                        width: stack.width
+                        Item {
+                            visible: group.index === 0 || group.index === view.app.running
+                            width: parent.width; height: 44
+                            Type {
+                                x: 21; y: 6; height: 36; caps: true
+                                text: group.task.live ? "Running" : "Recent"
+                            }
+                            Type {
+                                anchors.right: parent.right; anchors.rightMargin: 21; y: 6; height: 36
+                                color: Skin.muted; mono: true
+                                text: String(group.task.live ? view.app.running : view.rows.length-view.app.running).padStart(2,"0")
+                            }
+                        }
+                        C.AbstractButton {
+                            id: item
+                            x: 10; width: parent.width - 20; height: 76
+                            text: group.task.task ?? ""
+                            readonly property bool chosen: group.task.key === view.current
+                            onClicked: view.selection = group.task.key
+                            background: Rectangle {
+                                radius: 11; y: 2; height: item.height - 4
+                                color: item.chosen ? Skin.chosen : item.hovered || item.visualFocus ? Skin.hover : "transparent"
+                                Behavior on color { ColorAnimation { duration: 155 } }
+                            }
+                            ActivityGlyph {
+                                x: 11; y: 13; width: 17; height: width
+                                ink: item.chosen ? Skin.accent : group.task.live ? Skin.ink : Skin.quiet
+                                kind: Skin.symbol(group.task,view.now)
+                                motion: !!group.task.live
+                            }
+                            Type {
+                                x: 37; y: 11; width: parent.width - x - 12; height: 20
+                                text: item.text; font.weight: Font.DemiBold
+                            }
+                            Type {
+                                x: 37; y: 32; width: parent.width-x-12; font.pixelSize: 12
+                                text: [group.task.project,group.task.route].filter(Boolean).join("   ·   ")
+                                color: Skin.quiet
+                            }
+                            Type {
+                                x: 37; y: 51; width: stamp.x - x - 4
+                                font.pixelSize: 11; color: item.chosen ? Skin.quiet : Skin.muted
+                                text: group.task.proposal === "pending" && !group.task.locked && group.task.state === "done" ? "Skill to review" :
+                                    (group.task.name || "") + " " + (group.task.worker ?? "") + "   ·   " + Skin.state(group.task)
+                            }
+                            Type {
+                                id: stamp
+                                anchors.right: parent.right; anchors.rightMargin: 12; y: 50
+                                mono: true; font.pixelSize: 10; color: item.chosen ? Skin.quiet : Skin.muted
+                                text: group.task.live ? Skin.duration(view.now-group.task.started)
+                                    : Qt.formatTime(new Date(group.task.started*1000), "HH:mm")
+                            }
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        id: inspector
+        anchors.left: list.right; anchors.right: parent.right
+        height: parent.height; color: Skin.paper
+        Rectangle { height: parent.height; width: 1; color: Skin.hair }
+        Column {
+            anchors.centerIn: parent; spacing: 15; width: parent.width-68
+            visible: !view.current
+            ActivityGlyph { ink: Skin.accent; width: 36; height: width }
+            Type { text: "Your first run"; font.pixelSize: 24; font.weight: Font.DemiBold }
+            Type {
+                width: parent.width; color: Skin.quiet; wrapMode: Text.Wrap
+                lineHeight: 1.4
+                text: "Choose a Git repository in Projects. In Codex, call a route by name to follow its workers here."
+            }
+            Type {
+                width: parent.width; mono: true; color: Skin.accent; wrapMode: Text.Wrap
+                text: Object.keys(view.app.cfg.routes).filter(k=>view.app.cfg.routes[k].enabled).map(k=>"$"+k).join("    ")
+            }
+            Button { text: "Open projects"; onClicked: view.app.page = 3 }
+        }
+        Item {
+            id: sheet
+            x: 26; width: parent.width-52; height: parent.height
+            visible: !!view.current
+            ParallelAnimation {
+                id: enter
+                NumberAnimation { target: sheet; property: "opacity"; from: .4; to: 1; duration: 185 }
+                NumberAnimation { target: sheet; property: "y"; from: 6; to: 0; duration: 230; easing.type: Easing.OutCubic }
+            }
+            Mark { y: 26; icon: 3; ink: Skin.quiet }
+            Type {
+                x: 26; y: 24; height: 22; width: controls.x-x-8; showFull: true
+                text: (view.row.project || "Project") + "    /    " + (view.row.route || "")
+                color: Skin.quiet; font.pixelSize: 12
+            }
+            Row {
+                id: controls
+                anchors.right: parent.right; y: 19; spacing: 6
+                Button { visible: !!view.row.live && view.stopping; text: "Keep"; plain: true
+                    onClicked: view.stopping = false }
+                Button {
+                    visible: !!view.row.live; text: view.stopping ? "Confirm stop" : "Stop"
+                    danger: view.stopping
+                    onClicked: view.stopping ? view.run("stop") : view.stopping = true
+                }
+                Button { visible: !!view.detail.changed?.length; text: "Copy patch path"
+                    onClicked: view.run("copy") }
+            }
+            Type {
+                id: title
+                y: 68; width: parent.width; text: view.row.task || ""; showFull: true
+                font.pixelSize: 25; font.weight: Font.DemiBold; font.letterSpacing: -.55
+                maximumLineCount: 3; wrapMode: Text.Wrap
+            }
+            Type {
+                id: sub
+                y: title.y + title.height + 8; width: parent.width; showFull: true
+                text: [view.row.name,view.row.model,(view.row.effort || "").toUpperCase(),
+                       view.row.confirmed ? "Confirmed" : "Requested"].filter(Boolean).join("   ·   ")
+                color: Skin.quiet; font.pixelSize: 12
+            }
+            Item {
+                id: strip
+                y: sub.y+sub.height+21; width: parent.width; height: 72
+                Rectangle { width: parent.width; height: 1; color: Skin.hair }
+                ActivityGlyph {
+                    y: 22; width: 24; height: width; ink: Skin.accent
+                    kind: Skin.symbol(view.row,view.now); motion: !!view.row.live
+                }
+                Type { x: 36; y: 15; width: parent.width*.44; font.weight: Font.Medium
+                    text: Skin.state(view.row) + "   " + Skin.duration(view.row.live ? view.now-view.row.started : view.row.duration || 0) }
+                Type { x: 36; y: 37; width: parent.width*.42; color: Skin.quiet; font.pixelSize: 11
+                    text: (view.row.completed ?? 0) + " of " + (view.row.count ?? 0) + " workers done" }
+                Type {
+                    id: usage; anchors.right: parent.right; y: 15
+                    font.pixelSize: 11; color: Skin.quiet
+                    text: view.row.size ? "Context   " + Number(view.row.used).toLocaleString(Qt.locale("en_US"),"f",0)
+                        + " / " + Number(view.row.size).toLocaleString(Qt.locale("en_US"),"f",0) : "Context unavailable"
+                }
+                Row {
+                    anchors.right: parent.right; y: 38; spacing: 2
+                    visible: !!view.row.size
+                    Repeater {
+                        model: 31
+                        Rectangle {
+                            required property int index
+                            width: 3; height: 10; radius: 1
+                            color: index < Math.round(31*view.row.used/view.row.size) ? Skin.accent : Skin.hair
+                            Behavior on color { ColorAnimation { duration: 280 } }
+                        }
+                    }
+                }
+            }
+            Row {
+                id: tabs
+                y: strip.y + strip.height; spacing: 5
+                Repeater {
+                    model: ["Timeline","Report","Skill draft"]
+                    delegate: Button {
+                        id: tab
+                        required property int index
+                        required property string modelData
+                        visible: index === 0 || (index === 1 ? view.detail.report !== undefined : !!view.detail.draft)
+                        text: modelData; plain: view.tab !== index
+                        onClicked: { view.tab = index; scroll.contentY = 0 }
+                    }
+                }
+            }
+            Type {
+                anchors.right: parent.right; y: tabs.y; height: 31
+                mono: true; color: Skin.muted; text: (view.row.run || "").slice(0,8) + " / " + (view.row.worker ?? "")
+            }
+            Rectangle { width: parent.width; height: 1; y: tabs.y+43; color: Skin.hair }
+            Flickable {
+                id: scroll
+                width: parent.width + 13; y: tabs.y+46
+                height: parent.height-y-(view.tab === 2 ? 56 : 18)
+                clip: true; boundsBehavior: Flickable.StopAtBounds
+                contentHeight: flow.implicitHeight + 22
+                C.ScrollBar.vertical: C.ScrollBar {}
+                Column {
+                    id: flow
+                    width: sheet.width; y: 11; spacing: 8
+                    Type {
+                        width: parent.width; visible: !!text; wrapMode: Text.Wrap; color: Skin.error
+                        text: [view.detail.issue,view.row.error,view.row.locked && !view.row.live ? "Waiting for all reviewers" : "",
+                            view.row.blocked_requests ? "Blocked permission requests · "+view.row.blocked_requests : ""].filter(Boolean).join("\n")
+                    }
+                    Column {
+                        width: parent.width; visible: view.tab === 0
+                        Repeater {
+                            model: view.tab === 0 ? view.events.length : 0
+                            delegate: Item {
+                                id: tick
+                                required property int index
+                                readonly property var event: view.events[index] || ({})
+                                width: flow.width; height: 38
+                                Rectangle { x: 6; width: 1; color: Skin.hair
+                                    y: tick.index ? 0 : 19; height: parent.height-y }
+                                Rectangle {
+                                    x: 2; y: 15; width: 9; height: 9; radius: 5
+                                    border.color: tick.index === 0 ? Skin.accent : Skin.muted
+                                    color: tick.index ? Skin.paper : Skin.accent
+                                }
+                                Type { x: 24; height: parent.height; mono: true; color: Skin.muted
+                                    text: Qt.formatTime(new Date(tick.event.time*1000),"HH:mm:ss") }
+                                Type { x: 97; height: parent.height; font.pixelSize: 12
+                                    width: 65; font.weight: Font.Medium; text: Skin.action(tick.event.tool) }
+                                Type {
+                                    x: 164; width: Math.max(0,outcome.x-x-5); height: parent.height
+                                    mono: true; elide: Text.ElideMiddle
+                                    color: Skin.quiet; text: tick.event.file || ""
+                                }
+                                Type {
+                                    id: outcome; anchors.right: parent.right; height: parent.height
+                                    font.pixelSize: 11; color: tick.event.state === "failed" ? Skin.error : tick.index ? Skin.muted : Skin.accent
+                                    text: ({completed:"Done", failed:"Failed", cancelled:"Cancelled", in_progress:"Started",
+                                           running:"Started", pending:"Queued"})[tick.event.state] || ""
+                                }
+                            }
+                        }
+                        Type {
+                            visible: view.detail.total > view.events.length
+                            x: 24; height: 32; color: Skin.quiet; font.pixelSize: 12
+                            text: "Showing the latest " + view.events.length + " of " + view.detail.total + " events"
+                        }
+                        Item {
+                            width: parent.width; height: 38
+                            Rectangle { x: 6; width: 1; color: Skin.hair; height: 19; visible: view.events.length > 0 }
+                            Rectangle { x: 2; y: 15; width: 9; height: 9; radius: 5; color: Skin.paper; border.color: Skin.muted }
+                            Type { x: 24; height: parent.height; color: Skin.muted; mono: true; width: parent.width - 24
+                                text: "Run created   " + Qt.locale("en_US").toString(new Date((view.row.started || 0)*1000), "MMM d, yyyy   HH:mm:ss") }
+                        }
+                    }
+                    TextEdit {
+                        visible: view.tab !== 0
+                        width: parent.width; readOnly: true; selectByMouse: true
+                        textFormat: TextEdit.PlainText
+                        wrapMode: TextEdit.Wrap
+                        font.family: Skin.mono; font.pixelSize: 12
+                        color: Skin.ink; selectionColor: Skin.accent; selectedTextColor: Skin.contrast
+                        text: view.tab === 2 ? view.detail.draft || "" :
+                            [(view.detail.changed || []).join("\n"),view.detail.report].filter(Boolean).join("\n\n")
+                    }
+                }
+            }
+            Row {
+                visible: view.tab === 2 && !!view.detail.draft
+                anchors.bottom: parent.bottom; anchors.bottomMargin: 15; anchors.right: parent.right
+                spacing: 10
+                Button { text: "Dismiss"; onClicked: view.run("reject") }
+                Button { text: "Save to Hermes"; primary: true; onClicked: view.run("accept") }
+            }
+        }
+    }
+}

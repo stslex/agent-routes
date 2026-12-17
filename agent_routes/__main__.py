@@ -13,7 +13,13 @@ def main():
     sub.add_parser("register").add_argument(
         "--command", help="Stable absolute launcher path for Codex"
     )
-    sub.add_parser("bar").add_argument("--watch", action="store_true")
+    bar_parser = sub.add_parser("bar")
+    bar_parser.add_argument("--watch", action="store_true")
+    bar_parser.add_argument(
+        "--details",
+        action="store_true",
+        help="Include local task labels, project names and recent actions",
+    )
     sub.add_parser("panel").add_argument("--routes", action="store_true")
     for name in ("mcp", "tray", "doctor", "sync", "init"):
         sub.add_parser(name)
@@ -31,7 +37,7 @@ def main():
         from . import bar
 
         try:
-            return bar.emit(args.watch)
+            return bar.emit(args.watch, details=args.details)
         except BrokenPipeError:
             # CPython retries the buffered write on shutdown unless redirected.
             with open(os.devnull, "w") as sink:

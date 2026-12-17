@@ -98,6 +98,112 @@ class TestBar(unittest.TestCase):
         self.assertEqual(result["workers"][1]["elapsed"], 18)
         self.assertNotIn("private", json.dumps(result))
 
+    def test_legacy_tools_and_labels_are_filtered(self):
+        batch = run("a", "working")
+        entry = batch["workers"][0]
+        entry.update(tool="untrusted-legacy-value", task="Fix \x1b[31mred", tool_status="denied")
+        for detailed in (False, True):
+            row = bar.summarize([batch], 1050, details=detailed)["workers"][0]
+            self.assertEqual(row["tool"], "tool")
+            if detailed:
+                self.assertEqual(row["task"], "Implementation · a")
+                self.assertEqual(row["toolStatus"], "failed")
+
+    def test_independent_worker_tails_and_partial_writes(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bar.history, "RUNS", Path(tmp)):
+            key = "b" * 16
+            batch = run(key, "working", "working")
+            folder = Path(tmp) / key
+            folder.mkdir()
+            path = folder / "events.jsonl"
+
+            def event(worker, when):
+                return json.dumps(
+                    {
+                        "worker": worker,
+                        "event": "tool",
+                        "time": when,
+                        "tool": "read",
+                        "status": "done",
+                        "files": ["src/one.py"],
+                    }
+                )
+
+            path.write_text(
+                event(1, 1)
+                + "\n"
+                + "".join(event(2, i) + "\n" for i in range(1100))
+                + event(1, float("nan"))
+                + "\n"
+                + event(1, 2)
+            )
+            batch["workers"][0]["usage"] = {"size": 128000}
+            first, second = bar.summarize([batch], 1050, details=True)["workers"]
+            self.assertEqual(first["size"], 0)
+            self.assertEqual([s["time"] for s in first["steps"]], [1])
+            self.assertEqual([s["time"] for s in second["steps"]], [1099, 1098, 1097, 1096, 1095])
+            steps, total = bar.activity.event_window(key, 2)
+            self.assertEqual((len(steps), total), (100, 1100))
+            with path.open("a") as out:
+                out.write("\n")
+            self.assertEqual(bar.activity.event_window(key, 1)[1], 2)
+            path.write_text(event(1, 3) + "\n")
+            self.assertEqual(bar.activity.event_window(key, 1)[1], 1)
+            self.assertEqual(bar.activity.event_window(key, 2), ([], 0))
+
+    def test_details_are_local_and_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bar.history, "RUNS", Path(tmp)):
+            key = "a" * 16
+            batch = run(key, "working", "done")
+            worker = batch["workers"][0]
+            worker.update(
+                task="Polish the search overlay",
+                prompt="private",
+                tool="mcp",
+                tool_status="in_progress",
+                usage={"used": 20, "size": 80},
+                error="private",
+            )
+            folder = Path(tmp) / key
+            folder.mkdir()
+            path = folder / "events.jsonl"
+
+            def event(i):
+                return (
+                    json.dumps(
+                        {
+                            "event": "tool",
+                            "worker": 1,
+                            "time": i,
+                            "tool": "read",
+                            "status": "completed",
+                            "rawInput": "private",
+                            "files": ["private/test.py"],
+                        }
+                    )
+                    + "\n"
+                )
+
+            path.write_text(
+                "x" * 70000 + "\n" + "".join(event(i) for i in range(7)) + '{"event":"tool"'
+            )
+            self.assertNotIn("task", bar.summarize([batch], 1050)["workers"][0])
+            data = bar.summarize([batch], 1050, details=True)
+            self.assertNotIn("private", json.dumps(data))
+            first, old = data["workers"]
+            self.assertEqual(
+                (first["project"], first["task"]), ("repository", "Polish the search overlay")
+            )
+            self.assertEqual(
+                (first["toolStatus"], first["used"], first["size"]), ("in_progress", 20, 80)
+            )
+            self.assertEqual([s["time"] for s in first["steps"]], [6, 5, 4, 3, 2])
+            self.assertEqual(first["steps"][0]["file"], "test.py")
+            self.assertEqual(old["task"], "Implementation · aaaaaa")
+            self.assertEqual(old["steps"], [])
+            worker["task"] = "/private/repository"
+            self.assertNotIn("private", json.dumps(bar.summarize([batch], 1050, details=True)))
+
     def test_missing_optional_data(self):
         batch = run("b", "queued", "working", "done")
         batch["workers"][1].update(tool=None, files=None)

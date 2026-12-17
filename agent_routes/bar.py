@@ -2,14 +2,13 @@
 
 import json
 import time
-from pathlib import Path
 
-from . import history
+from . import activity, history
 
 MAX_ROWS = 6
 
 
-def summarize(runs, now: float) -> dict:
+def summarize(runs, now: float, *, details=False) -> dict:
     active, recent = [], []
     failed = 0
     for index, run in enumerate(runs):
@@ -21,9 +20,9 @@ def summarize(runs, now: float) -> dict:
             if not running and len(recent) >= MAX_ROWS:
                 continue
             files = worker.get("files")
-            filename = Path(files[0].replace("\\", "/")).name if files else ""
+            filename = activity.basename(files[0]) if files else ""
             end = (
-                now if running else worker.get("finished_at", worker.get("updated", run["created"]))
+                now if running else worker.get("finished_at") or worker.get("updated") or run["created"]
             )
             # Allowlist display fields. Do not copy model IDs, paths, prompts or raw errors.
             row = {
@@ -35,9 +34,13 @@ def summarize(runs, now: float) -> dict:
                 "state": state,
                 "effort": worker["effort"],
                 "tool": worker.get("tool") or "",
-                "file": "" if filename == ".." else filename,
+                "file": filename,
                 "elapsed": max(0, int(end - run["created"])),
             }
+            if details:
+                row.update(activity.details(run, worker))
+            if row["tool"] not in activity.ACTIONS:
+                row["tool"] = "tool" if row["tool"] else ""
             (active if running else recent).append(row)
     return {
         "active": len(active),
@@ -47,7 +50,7 @@ def summarize(runs, now: float) -> dict:
     }
 
 
-def emit(watch: bool):
+def emit(watch: bool, *, details=False):
     """Reuse one process. Idle ticks only stat the runs directory."""
     previous = None
     last_stamp = None
@@ -78,7 +81,7 @@ def emit(watch: bool):
         else:
             time.sleep(1)
             continue
-        snapshot = summarize(runs, time.time())
+        snapshot = summarize(runs, time.time(), details=details)
         if snapshot != previous:
             print(json.dumps(snapshot, separators=(",", ":")), flush=True)
         if not watch:

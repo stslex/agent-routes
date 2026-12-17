@@ -1,0 +1,124 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic as C
+
+Item {
+    id: library
+    required property var app
+    readonly property int page: app.page
+    readonly property string group: app.groups[page]
+    readonly property var cfg: app.cfg
+    readonly property var catalog: cfg[group] || ({})
+    readonly property var keys: page === 4 ? ["name", "timeout_minutes", "tray"] : Object.keys(catalog)
+    readonly property var kinds: ["","route","integration","project","preferences"]
+    readonly property bool preferences: page === 4
+    function describe(item, key) {
+        if (page === 1) return (item.members || []).map(m=>cfg.targets[m]?.name ?? m).join("    →    ")
+        if (page === 2) return item.kind === "hermes" ? "Hermes    /    " + item.profile : "Antigravity"
+        if (page === 3) return key
+        return ({name:"Title in the window and tray menu",timeout_minutes:"Maximum time per worker",
+            tray:"Use a separate icon in the system tray"})[key] || ""
+    }
+    function title(item, key) {
+        if (page === 3) return key.split("/").pop()
+        if (preferences) return ({name:"Display name",timeout_minutes:"Timeout",tray:"Tray indicator"})[key]
+        return item.name
+    }
+    function value(item, key) {
+        if (page === 1) return item.enabled ? "Up to " + item.limit + " workers" : "Disabled"
+        if (page === 2) return item.model ?? ""
+        if (page === 3) return item ? "Google allowed" : "Google disabled"
+        if (preferences) return key === "name" ? cfg.name : key === "tray" ? (cfg.tray ? "On" : "Off") : cfg.timeout_minutes + " min"
+        return ""
+    }
+    onPageChanged: if (body) body.contentY = 0
+
+    Item {
+        id: header
+        x: 32; y: 29; width: parent.width - 64; height: 118
+        Type { caps: true; text: "0" + library.page + "    /    Configuration"; color: Skin.accent }
+        Type {
+            y: 22; text: library.app.pages[library.page] || ""
+            font.pixelSize: 28; font.weight: Font.DemiBold; font.letterSpacing: -.7
+        }
+        Button {
+            anchors.right: parent.right; y: 23
+            primary: true
+            text: library.preferences ? "Edit preferences" : "+   Add " + library.kinds[library.page]
+            onClicked: library.app.edit("")
+        }
+        Type {
+            y: 70; width: parent.width; color: Skin.quiet; wrapMode: Text.Wrap
+            text: ["","Call a route in Codex by its skill ID. Integrations run in the order shown.",
+                   "Each integration pairs a client with a model and two effort levels.",
+                   "External processing in Google is off by default for each repository.",
+                   "Changes apply to new runs. Active workers keep their settings."][library.page]
+        }
+    }
+    Flickable {
+        id: body
+        width: parent.width - 44; x: 22; y: header.y + header.height
+        height: parent.height-y-16; clip: true
+        contentHeight: contents.implicitHeight
+        boundsBehavior: Flickable.StopAtBounds
+        C.ScrollBar.vertical: C.ScrollBar {}
+        Column {
+            id: contents
+            width: body.width
+            Type {
+                x: 10; visible: !library.keys.length; height: 68; color: Skin.quiet
+                text: "No " + library.app.pages[library.page].toLowerCase() + " yet"
+            }
+            Repeater {
+                model: library.keys
+                delegate: C.AbstractButton {
+                    id: entry
+                    required property string modelData
+                    required property int index
+                    readonly property var dataRow: library.catalog[modelData] ?? ({})
+                    width: contents.width; height: 86
+                    text: library.title(dataRow,modelData) || ""
+                    onClicked: library.app.edit(library.preferences ? "" : modelData)
+                    background: Rectangle {
+                        radius: 11; color: entry.hovered || entry.visualFocus ? Skin.hover : "transparent"
+                        Behavior on color { ColorAnimation { duration: 150 } }
+                    }
+                    Rectangle { x: 10; width: parent.width-20; height: 1; color: Skin.hair }
+                    Type {
+                        x: 11; height: parent.height
+                        mono: true; color: entry.hovered ? Skin.accent : Skin.muted
+                        text: String(entry.index+1).padStart(2,"0")
+                    }
+                    Type {
+                        x: 46; y: 20; width: meta.x-x-12
+                        text: entry.text; font.weight: Font.DemiBold; font.pixelSize: 15
+                    }
+                    Type {
+                        x: 46; y: 48; width: meta.x-x-12
+                        color: Skin.quiet; font.pixelSize: 12; elide: Text.ElideMiddle
+                        text: library.describe(entry.dataRow,entry.modelData)
+                    }
+                    Column {
+                        id: meta
+                        width: parent.width*.36
+                        anchors.right: parent.right; anchors.rightMargin: 40; anchors.verticalCenter: parent.verticalCenter
+                        spacing: 7
+                        Type {
+                            width: parent.width; horizontalAlignment: Text.AlignRight
+                            text: library.value(entry.dataRow,entry.modelData); mono: true; color: Skin.ink
+                        }
+                        Type {
+                            width: parent.width; horizontalAlignment: Text.AlignRight
+                            visible: !!text; color: Skin.quiet; mono: true
+                            text: library.page === 1 ? "$"+entry.modelData : library.page === 2 && entry.dataRow.effort ?
+                                "Build " + entry.dataRow.effort + "   /   Review " + entry.dataRow.deep : ""
+                        }
+                    }
+                    Type { anchors.right: parent.right; anchors.rightMargin: 12; height: parent.height
+                        text: "›"; color: entry.hovered ? Skin.accent : Skin.muted; font.pixelSize: 21 }
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                }
+            }
+        }
+    }
+}

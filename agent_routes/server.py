@@ -39,7 +39,8 @@ def routes_start(
     competing: bool = False,
 ) -> dict:
     """Launch a batch in isolated snapshots. Return run id. Use an absolute registered Git root.
-    Supply a goal per integration in route order, repeating round-robin. Implementation requires
+    Supply a goal per integration in route order, repeating round-robin. Give each task a short
+    English title for the local monitor. Omit private details, paths and secrets. Implementation requires
     disjoint relative paths per task. For competing implementations supply one task. For independent
     read-only review supply one goal and a base revision, e.g. HEAD or origin/main.
     """

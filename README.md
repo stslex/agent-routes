@@ -14,7 +14,7 @@ These presets are editable. A review starts fresh sessions with a read-only file
 
 ## Run locally
 
-Target platform is Linux with Git, Bubblewrap, user namespaces, Bash, socat, xdg-dbus-proxy and a native client for each selected integration. The desktop uses Qt 6 and a StatusNotifierItem-compatible tray. The current UI is in Russian.
+Target platform is Linux with Git, Bubblewrap, user namespaces, Bash, socat, xdg-dbus-proxy and a native client for each selected integration. The desktop uses Qt 6 and a StatusNotifierItem-compatible tray. The English Qt Quick interface follows the system palette and can use local Ryoku colors.
 
 With a recent nixpkgs that contains MCP Python SDK 2.x, run the following commands in this checkout.
 
@@ -27,18 +27,20 @@ nix-build --expr 'let pkgs = import <nixpkgs> {}; in import ./default.nix { inhe
 
 Alternatively use Python 3.12+ in a virtual environment and `pip install '.[desktop]'`. Keep your ACP executables on PATH. The Linux sandbox needs binaries and their dependencies under standard system directories or the Nix store. This version was exercised on NixOS with Hermes 1.0.2 and Antigravity 1.5.33.
 
-1. In **Интеграции**, edit the Hermes target to match a named profile and its actual model ID. It needs a custom HTTPS Chat Completions provider in the profile's own configuration with a named key variable. Antigravity uses the native client login through the desktop keyring. Run the native login beforehand.
-2. In **Проекты**, add exact Git roots. Each starts with Google processing disabled. Enabling that checkbox permits sharing project material including review diffs with Antigravity. Only add repositories approved for the selected providers.
-3. In **Маршруты**, choose the participating integrations, ordering, label and concurrency limit. Add another route with a new lowercase ID. Editing and saving a route synchronizes explicit Codex skills.
+1. In **Integrations**, edit the Hermes target to match a named profile and its actual model ID. It needs a custom HTTPS Chat Completions provider in the profile's own configuration with a named key variable. Antigravity uses the native client login through the desktop keyring. Run the native login beforehand.
+2. In **Projects**, add exact Git roots. Each starts with Google processing disabled. Enabling that checkbox permits sharing project material including review diffs with Antigravity. Only add repositories approved for the selected providers.
+3. In **Routes**, choose the participating integrations, ordering, label and concurrency limit. Add another route with a new lowercase ID. Editing and saving a route synchronizes explicit Codex skills.
 4. Run `agent-routes register` using your installed binary. Optionally pass `--command /absolute/path/to/agent-routes` to register a stable launcher. This appends one server block to the user Codex configuration and installs explicit skills in `~/.agents/skills`. Reopen the Codex session to discover the new tools.
 
 Try `$work-mixed review my current changes against HEAD` on a permitted project. For a feature, specify the behavior and constraints. For competing implementations ask Codex to compare two isolated candidates with identical acceptance tests.
 
 ## Monitor and control
 
-- `agent-routes panel` opens the activity table and settings. Click a row for tool events, files, usage when reported by the client, the final report and a patch path. You can stop an individual worker. A proposed Hermes skill is a local draft until approved in the panel. Existing skills cannot be overwritten.
-- `agent-routes tray` starts the indicator without showing a window. Its fork icon changes to a live worker count. Disable the separate tray icon in **Настройки** when using a desktop bar plugin.
+- `agent-routes panel` opens the activity list and settings. Select a worker to inspect its project, task, up to 100 recent tool events per worker, context use when reported by the client, final report and patch path. You can stop an individual worker. A proposed Hermes skill is a local draft until approved in the panel. Existing skills cannot be overwritten.
+- `agent-routes tray` starts the indicator without showing a window. Its fork icon changes to a live worker count. Disable the separate tray icon in **Preferences** when using a desktop bar plugin.
 - `agent-routes bar` prints a compact JSON snapshot. Add `--watch` for line-delimited updates. The bar shows active workers first, then recent results. It includes route and integration labels and file basenames. Treat those as local data. Project paths, prompts, model IDs, full reports and raw errors stay out of this feed.
+- `agent-routes bar --watch --details` additionally includes project basenames, short task titles, context use and the five latest tool events per worker. Only use this feed with a trusted local display. MCP calls are identified when the client marks them. No tool arguments are shown.
+- Each task can include a single-line `title` of up to 80 characters. Choose a safe public-facing label. If omitted, the worker uses a phase or an assigned filename. Older entries show the phase and a short run ID. The monitor never uses the goal as a title.
 - `agent-routes panel --routes` opens route settings directly.
 - `agent-routes status [RUN_ID]` returns JSON. `agent-routes cancel RUN_ID [WORKER]` requests cancellation.
 - The MCP interface exposes `routes_list`, `routes_start`, `routes_status`, `routes_events`, `routes_result`, `routes_cancel` and `routes_propose_skill`. Start returns a run ID. Read events using the returned cursor. Tool output and generated patches require review.

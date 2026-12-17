@@ -2,18 +2,70 @@
 
 import asyncio
 import json
-import re
+import posixpath
 from contextlib import suppress
 
-REDACT = re.compile(
-    r"(?i)(?:bearer\s+\S+|(?:password|api[_-]?key|token|secret)\s*[:=]\s*\S+|(?:gh[pousr]_|sk-|AIza)[\w-]{15,})"
-)
+from .activity import clean, tool_status
+
+MAX_TOOLS = 128
+TERMINAL = frozenset({"completed", "failed", "cancelled"})
 
 
-def clean(value, cap):
-    return REDACT.sub(
-        "[redacted]", "".join(c for c in str(value)[:cap] if c in "\n\t" or c.isprintable())
-    )
+def _token(value, cap):
+    return " ".join(clean(value, cap).lower().split()) if isinstance(value, str) else ""
+
+
+def _tool_kind(msg):
+    kind = _token(msg.get("kind"), 32)
+    if kind == "mcp" or kind.startswith(("mcp_", "mcp-", "mcp:", "mcp/")):
+        return "mcp"
+    title = msg.get("title")
+    if isinstance(title, str) and title.lstrip().lower().startswith(("mcp__", "mcp:")):
+        return "mcp"
+    if kind in {
+        "read",
+        "edit",
+        "write",
+        "delete",
+        "move",
+        "search",
+        "execute",
+        "think",
+        "fetch",
+        "switch_mode",
+        "other",
+    }:
+        return kind
+    return None
+
+
+def _tool_files(raw):
+    if not isinstance(raw, list):
+        return []
+    files = []
+    for item in raw:
+        path = item.get("path") if isinstance(item, dict) else None
+        if (
+            not isinstance(path, str)
+            or not path.startswith("/project/")
+            or any(ord(c) < 32 for c in path)
+        ):
+            continue
+        norm = posixpath.normpath(path)
+        if not norm.startswith("/project/"):
+            continue
+        rel = clean(norm[9:], 160)
+        if (
+            rel
+            and rel != "."
+            and not rel.startswith("/")
+            and ".." not in rel.split("/")
+            and rel not in files
+        ):
+            files.append(rel)
+            if len(files) >= 12:
+                break
+    return files
 
 
 class ProtocolError(Exception):
@@ -30,6 +82,7 @@ class Agent:
         self.selected = {}
         self.options = []
         self.usage = {}
+        self.tools = {}
 
     async def send(self, **msg):
         self.p.stdin.write(json.dumps({"jsonrpc": "2.0", **msg}).encode() + b"\n")
@@ -42,13 +95,23 @@ class Agent:
             if data.get("type") == "text":
                 self.response.append(data["text"])
         elif kind in ("tool_call", "tool_call_update"):
-            event = {
-                "tool": clean(msg.get("kind") or "tool", 32),
-                "status": clean(msg.get("status", "running"), 28),
-            }
-            locations = [l.get("path", "") for l in msg.get("locations", [])]
-            event["files"] = [clean(p[9:], 160) for p in locations if p.startswith("/project/")][:12]
-            self.emit("tool", **event)
+            raw_id = msg.get("toolCallId")
+            call_id = raw_id if isinstance(raw_id, str) and 0 < len(raw_id) <= 512 else None
+            if call_id and kind == "tool_call_update":
+                prev_tool, prev_files = self.tools.get(call_id, (None, ()))
+            else:
+                prev_tool, prev_files = None, ()
+            parsed = _tool_kind(msg)
+            tool = "mcp" if prev_tool == "mcp" else (parsed or prev_tool or "tool")
+            status = tool_status(_token(msg.get("status"), 28)) or "running"
+            files = _tool_files(msg.get("locations")) or list(prev_files)
+            if call_id:
+                self.tools.pop(call_id, None)
+                if status not in TERMINAL:
+                    self.tools[call_id] = (tool, tuple(files))
+                    if len(self.tools) > MAX_TOOLS:
+                        self.tools.pop(next(iter(self.tools)))
+            self.emit("tool", tool=tool, status=status, files=files)
         elif kind == "config_option_update":
             self.check_selection(msg.get("configOptions", []))
         elif kind == "usage_update":
@@ -85,7 +148,9 @@ class Agent:
                     )
                     await self.send(id=frame["id"], result={"outcome": result})
                 else:
-                    await self.send(id=frame["id"], error={"code": -32601, "message": "Unsupported"})
+                    await self.send(
+                        id=frame["id"], error={"code": -32601, "message": "Unsupported"}
+                    )
             elif frame.get("id") == self.seq:
                 if "error" in frame:
                     err = frame["error"]
@@ -118,7 +183,7 @@ class Agent:
             "initialize",
             protocolVersion=1,
             clientCapabilities={},
-            clientInfo={"name": "agent-routes", "version": "0.1.0"},
+            clientInfo={"name": "agent-routes", "version": "0.2.0"},
         )
         if init.get("protocolVersion") != 1:
             raise ProtocolError("ACP protocol v1 is required")
@@ -129,7 +194,9 @@ class Agent:
         await self.choose("model", model)
         await self.choose("thought_level", level)
         if editable:
-            await self.choose("mode", "accept-edits" if target.kind == "agy" else "workspace_session")
+            await self.choose(
+                "mode", "accept-edits" if target.kind == "agy" else "workspace_session"
+            )
         self.emit("ready", model=target.model, effort=level)
 
     async def prompt(self, text):
