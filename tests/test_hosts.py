@@ -25,7 +25,7 @@ class HostsTest(unittest.TestCase):
         env["HOME"] = str(self.home)
         env["PATH"] = ""
         self.enterContext(patch.dict(os.environ, env, clear=True))
-        self.enterContext(patch.object(hosts.shutil, "which", return_value=None))
+        self.enterContext(patch.object(hosts.discovery, "which", return_value=None))
 
     def by_id(self, executable: str | None = None) -> dict[str, dict]:
         rows = hosts.detect(self.exe if executable is None else executable)
@@ -104,7 +104,7 @@ class HostsTest(unittest.TestCase):
 
     def test_detect_via_which(self):
         with patch.object(
-            hosts.shutil, "which", side_effect=lambda b: f"/usr/bin/{b}" if b == "codex" else None
+            hosts.discovery, "which", side_effect=lambda b: f"/usr/bin/{b}" if b == "codex" else None
         ):
             rows = self.by_id()
         self.assertTrue(rows["codex"]["detected"])
@@ -177,7 +177,7 @@ class HostsTest(unittest.TestCase):
             self.assertEqual(self.by_id()["opencode"]["state"], "installed")
 
     def test_install_fresh_and_idempotent(self):
-        with patch.object(hosts.shutil, "which", side_effect=lambda b: f"/usr/bin/{b}"):
+        with patch.object(hosts.discovery, "which", side_effect=lambda b: f"/usr/bin/{b}"):
             hosts.install("codex", self.exe)
             hosts.install("agy", self.exe)
             hosts.install("opencode", self.exe)

@@ -1,0 +1,59 @@
+# Nix package and releases
+
+The root [flake](../flake.nix) targets `x86_64-linux`. The package uses the `nixpkgs` revision in [flake.lock](../flake.lock). The desktop files, Python environment, Qt paths, Git and isolation helpers are assembled in [nix/package.nix](../nix/package.nix). The selected model clients must be installed separately.
+
+## Check a checkout
+
+Run from the root with Nix flakes enabled. In a Git checkout make new source files visible to Git before evaluating the flake.
+
+```sh
+nix flake check --no-update-lock-file --print-build-logs
+nix build --no-update-lock-file .#agent-routes
+nix run --no-update-lock-file . -- doctor
+./result/bin/agent-routes panel
+```
+
+The default package and `#agent-routes` select the same derivation. The default app launches the CLI. [Checks](../nix/checks.nix) run the installed CLI in an isolated home, register a test host, verify the compatibility import and execute the Python suite against the packaged modules with offscreen Qt. Tests require no model credentials. To update dependencies intentionally, use `nix flake update nixpkgs` and review the lock change before rerunning the checks.
+
+## Publish the Linux flake
+
+[The Nix workflow](../.github/workflows/nix-flake.yml) supports two events.
+
+| Event | Result |
+|---|---|
+| Run workflow in GitHub Actions | Check, build and run diagnostics. No publication. |
+| Push a tag matching `nix-vMAJOR.MINOR.PATCH` | Require the version in `pyproject.toml`, run the same checks, then publish the tested revision. |
+
+The tag makes a revision addressable by Nix as soon as it is pushed. A successful CI run adds the GitHub Release with a source archive containing the locked flake and a `SHA256SUMS` file. The build job has read-only repository access. Only the release job has write access. It rechecks the tag against the tested commit, uses `gh release create --verify-tag --latest=false` and never runs the application. This workflow publishes source. It does not host a binary cache or change a user's installed revision.
+
+When preparing a release, verify the version, commit the source and lockfile, and check the release commit locally first. Push a dedicated tag when ready. For example, if the project version is `0.4.0` and this tag is unused, the commands would be
+
+```sh
+git tag -a nix-v0.4.0 -m 'Agent Routes for Nix 0.4.0'
+git push origin refs/tags/nix-v0.4.0
+```
+
+Use a separate workflow and tag family such as `macos-v*` for macOS signing and distribution. Ordinary branch pushes and macOS tags do not trigger this workflow. A failed release job leaves the tag in place. Inspect the failed check before retrying. Use a new version for a different source revision.
+
+## Consume a published revision
+
+Replace the example tag with a published tag or a reviewed commit SHA.
+
+```sh
+nix run github:stslex/agent-routes/nix-v0.4.0 -- doctor
+nix build github:stslex/agent-routes/nix-v0.4.0#agent-routes
+```
+
+A consuming flake can pin `inputs.agent-routes.url = "github:stslex/agent-routes/nix-v0.4.0";` and select `inputs.agent-routes.packages.x86_64-linux.default`. Review and retain the consuming lockfile. Existing callers can supply their own package set via [default.nix](../default.nix).
+
+```nix
+import source {
+  inherit pkgs;
+  # Optional runtime path to a public CA bundle
+  openCodeCA = "/etc/ssl/certs/internal-ca.pem";
+}
+```
+
+The release checksum covers the compressed file. For a `fetchTarball` pin, compute the unpacked content hash from a verified archive with `nix-prefetch-url --unpack`. Keep private keys, provider credentials, local history and project grants outside the Nix store. An MCP host that records a direct store path stays on that generation. Use a stable launcher or `register --command /absolute/path/to/agent-routes` for upgrades. See [the porting guide](PORTING.md) for runtime behavior.
+
+See the [Nix flake check manual](https://nix.dev/manual/nix/stable/command-ref/new-cli/nix3-flake-check.html) and the [GitHub CLI release options](https://cli.github.com/manual/gh_release_create) for the commands used by CI.

@@ -2,12 +2,13 @@
 
 import fcntl
 import json
-import os
 import re
 import time
 from pathlib import Path
 
-STATE = Path(os.getenv("XDG_STATE_HOME", Path.home() / ".local/state")) / "agent-routes"
+from . import discovery
+
+STATE = discovery.state_home(Path.home()) / "agent-routes"
 RUNS = STATE / "runs"
 DONE = {"done", "cancelled", "failed", "interrupted"}
 

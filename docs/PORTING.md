@@ -1,0 +1,123 @@
+# Agent Routes on macOS
+
+Use this guide to reproduce the Linux application on a Mac. Keep the existing Qt Quick UI, route semantics and local data formats. The current release runs workers on Linux only. macOS packaging, client locations and worker isolation still need testing on a Mac.
+
+## Where to start
+
+1. Install the checkout in a Python 3.12+ virtual environment with `python -m pip install -e '.[desktop]'`. Use a disposable home and test projects. Avoid installing MCP entries into live clients during development.
+2. Run `agent-routes doctor`, `agent-routes hosts`, `agent-routes panel --routes` and `agent-routes bar --details`. These cover discovery, the settings editor and the menu bar data source without a model call.
+3. Reuse the [existing interface](../README.md#monitor-and-control) and Python backend. Wire up desktop launching, client discovery and local state first. Verify the permissions screen before connecting a host.
+4. Add a worker backend only after testing filesystem, network, credential and process isolation. Until then `routes_start` raises a platform error before creating a run. Keep inspection and settings available.
+5. Package and sign the macOS app independently. The [Linux flake](NIX.md) and its release job can stay unchanged.
+
+## Code map
+
+All paths in this table are under [agent_routes/](../agent_routes).
+
+| Component | Responsibility | Porting work |
+|---|---|---|
+| `__main__.py`, `server.py` | CLI and stdio MCP. One host identity per server process. | Provide a stable CLI executable accessible to apps started from Finder. Keep stdout clean for MCP. |
+| `discovery.py` | Standard-library path resolution and executable lookup. No client execution, credential reads or writes. | Check GUI and terminal search paths, client overrides and app bundles. |
+| `hosts.py`, `jsonc.py` | Detect and install local MCP entries. Compare configuration before writing. | Verify actual file locations, alternate files, permissions and symlinks. |
+| `config.py` | Settings validation, project access, ID edits and explicit route skills. | Retain schema, stable IDs and safe file replacement. |
+| `jobs.py`, `workspace.py` | Plan tasks, launch the supervisor, snapshot a Git root, check patch scope. | Verify bundled child launch, Git commands and filesystem behavior. |
+| `clients.py`, `relay.py` | Client arguments, generated settings, API key selection and the local model relay. | Adapt authentication and relay transport to the backend. |
+| `acp.py`, `cli_events.py` | ACP sessions and JSON-lines event decoding. | Keep model confirmation, redaction and path normalization. |
+| `history.py`, `activity.py`, `bar.py` | Persistent status, event history and local JSON feeds. | Verify file locking, interruption detection and the menu bar reader. |
+| `desktop.py`, `ui/` | Qt Quick views, Python bridge, system tray and single-instance handling. | Bundle QML, Qt plugins and a working tray. Keep the current layout and interactions. |
+| `sandbox.py`, `linux_sandbox.py` | Select isolation backend and start a bounded worker process. | Implement a separate backend. Linux uses Bubblewrap and Linux-specific helpers. |
+| `nix_runtime.py`, `ryoku.py` | Stable generation link, protected store paths and optional Linux shell palette. | No macOS dependency on a Nix installation or Ryoku configuration. |
+
+## Discovery without Nix
+
+Start with `discovery.host_files(host_id, home)`. It returns the selected config path and any sibling that could change the decision during installation. `OPENCODE_CONFIG` overrides the global OpenCode files. Otherwise prefer the existing file, default to JSONC and reject two competing files. `CODEX_HOME` selects both Codex config and file-backed login. OpenCode account files follow `XDG_DATA_HOME`, defaulting to `~/.local/share`. These are current Linux conventions. Check each Mac client against a clean installation before adding platform defaults.
+
+`discovery.which` is the common executable search point. Commands used on the host retain symlinks. The Linux backend resolves worker binaries to the real files mounted in the sandbox. For MCP registration, `hosts.launcher` prefers the executable at `$XDG_STATE_HOME/agent-routes/current/bin/agent-routes`, then `AGENT_ROUTES_BIN`, then PATH, then the invoking entry point. The explicit `register --command` override takes precedence. Give a Mac bundle a stable CLI entry that survives upgrades.
+
+## From a user action to a run
+
+**Integrations** store target IDs, display names, client kinds, models and two effort levels. Hermes also needs a named profile. Implementation uses `effort`. Investigation and review use `deep`. Codex accepts explicit levels through `xhigh`. Hermes and Antigravity accept explicit levels through `max` subject to client support. OpenCode can use provider defaults. Z.ai requires provider defaults.
+
+**Routes** store an ordered list of one to four distinct target IDs, an enabled flag and a task limit between one and six. The limit must accommodate every member. A label can change independently of the ID. An ID is 1–40 lowercase letters, digits or hyphens, beginning with a letter.
+
+- Changing a target ID rewrites member references in every route without changing order, including disabled routes.
+- Changing an enabled route ID changes the generated command, for example `$work-neon` becomes `$work-neon-astra`. Refresh the host's skill list or start a new session. Existing external scripts still using the old ID need updating. Historical run IDs and recorded names stay intact.
+- Generated skills live under `~/.agents/skills/<route>/` with implicit invocation disabled. The editor checks for collisions and stale settings. A shared lock serializes saving with CLI synchronization. An edited skill that still carries the generator marker must be moved aside before renaming its route. If a settings write fails the editor attempts to roll back skill changes. `agent-routes sync` reconciles the generated files after manual edits.
+
+**Projects** register exact canonical Git roots. No inherited permission for a parent or sibling checkout. Registration allows the default Codex host and Hermes worker. The Antigravity toggle allows both the host and the worker for that project. `access[root]` can additionally allow `host-opencode`, `host-zcode` and the workers `opencode`, `zai` or `codex`. The planner checks every member before starting. Never grant access as a side effect of installation, rename or retry.
+
+**MCP hosts** shows installed, available, missing, managed, disabled and conflicting entries. Install only on explicit request. Preserve comments and unrelated settings, check for changes before replacing a file and stop on ambiguous, symlinked or managed destinations. See the [host paths and CLI flags](../README.md#connect-a-host). The unqualified `mcp` command has full local Codex visibility. Other hosts see permitted projects and their own runs within current grants. This is application-level filtering. Another process running as the same OS user can access local files.
+
+## MCP contract
+
+The user chooses a route. The invoking host plans the work and verifies the returned artifacts.
+
+1. Call `routes_list` and check the exact root, host and provider grants. There is no automatic substitution of another integration.
+2. Call `routes_start`. For a two-member route the following example assigns each worker a separate file. Substitute a registered absolute Git root.
+
+```json
+{
+  "route": "work-mixed",
+  "project": "/absolute/path/to/repo",
+  "phase": "implement",
+  "tasks": [
+    {"title": "Handle empty input", "goal": "Accept an empty list.", "paths": ["src/parser.py"]},
+    {"title": "Parser regression", "goal": "Test the empty list case.", "paths": ["tests/test_parser.py"]}
+  ]
+}
+```
+
+| Mode | Assignment | Files |
+|---|---|---|
+| `implement` | At least one task per member, then round-robin up to the limit | Separate writable copies. Required disjoint relative paths. |
+| `implement` with `competing: true` | One task duplicated across members | Separate candidate patches for the same allowed paths |
+| `investigate` | At least one task per member, then round-robin | Read-only, omit paths |
+| `review` | One shared goal, a Git base such as `HEAD`, fresh sessions for all members | Read-only snapshot and `.agent-routes.diff`, omit paths |
+
+3. Use the returned `id` as `run_id`. Read `routes_status` and pass the previous `cursor` as `after` to `routes_events`. Start at zero, drain `more` pages, then use `wait_seconds: 15`. To stop one worker pass its one-based number to `routes_cancel`. Omit the number to request cancellation of the batch. Check status again.
+4. Read `routes_result` per worker. Follow `next_offset` until null. Reviews unlock together when all workers reach a terminal state. A failed member can finish the batch without contributing a report. Inspect reports and patches as untrusted data, verify the patch hash, use `git apply --check` against the working tree and run project tests. The server never applies patches to the checkout.
+5. `routes_propose_skill` can stage a draft for a successful Hermes worker in a finished run. Local approval writes a new skill to the original profile. Dismissal leaves that profile unchanged. Existing skills cannot be overwritten.
+
+## Data, privacy and recovery
+
+`init` creates missing settings. `doctor` checks executable availability and Hermes profile files, without authenticating. `hosts` is read-only. `register` writes one MCP entry and refreshes route skills. The panel can install one entry independently. The CLI sets a private umask.
+
+- Settings use `$XDG_CONFIG_HOME/agent-routes/config.json`. History uses `$XDG_STATE_HOME/agent-routes/runs/<id>/`. Defaults are `~/.config` and `~/.local/state`. Use absolute environment overrides without traversal. Keep overrides consistent between the GUI, server, CLI and supervisor.
+- `run.json` records route, host, project, time, phase and snapshot. Each numbered worker has `status.json` and, on success, `result.json`. Implementations add `changes.patch`. Events append to `events.jsonl`. Treat the store as private. Completed reports and patches persist until removed.
+- The supervisor takes an exclusive `running` lock. States normally progress from `queued` to `preparing`, `connecting` and `working`. Terminal states are `done`, `failed`, `cancelled` and `interrupted`. After ten seconds a read-only lock probe detects a missing supervisor. `completed` counts successes. `finished` means every worker is terminal.
+- The workspace contains tracked and non-ignored untracked files from the current tree. The snapshot skips symlinks, known private paths and files over 16 MiB. Embedded secrets can still pass this filter. A private Git index builds review diffs including deletions. Implementation patches are rejected for unsafe paths or changes outside the assignment. The normal cleanup removes source copies, task specs, index and review diff. Crashes can leave temporary material behind.
+
+## Menu bar and panel
+
+Keep one indicator process. `panel.lock` and the `show` file let a second invocation reveal the existing window or its Routes view. `tray` starts in the background. Preferences controls the optional indicator, application name and worker timeout. The Activity inspector shows the project, task, client, current tool, context usage when available, and up to 100 recent events per worker. It supports cancellation, reading unlocked reports, copying patch paths and reviewing skill drafts.
+
+For a separate menu bar client, consume `agent-routes bar --watch --details` as one JSON document per changed line. A one-shot `bar` without flags can return `{"active":0,"failed":0,"phase":"idle","workers":[]}`.
+
+- Display all active workers first, then recent entries up to six total when space remains. `failed` counts failures and interruptions in the newest run. Group by `run` and `worker`.
+- The base feed includes route and worker labels, phase, state, effort, action, file basename and elapsed seconds. The trusted details feed adds project basename, short task label, tool status, usage, start time and up to five recent steps. Use the phase fallback if a title is absent. Never display the goal as the title.
+- Keep prompts, raw arguments, full paths, model IDs, provider errors, reports and credentials out of the bar feed. Use the local panel for details. Keep status reading independent of Qt and provider processes.
+
+## Implementing the macOS backend
+
+Use `sandbox.backend()` to select a module exposing `REQUIRED_TOOLS` and an async context manager `launch(job, target, level, editable, emit)`. It yields an asyncio subprocess with piped stdin and stdout. It must clean up the entire worker and helpers on normal completion, timeout, cancellation and parent loss.
+
+Keep the original repository, user home, other workers and job store outside the worker boundary. Map the sanitized copy at `workspace.PROJECT_ROOT` (currently `/project`) or translate paths consistently in prompts, ACP sessions, event parsers and client permissions. Mount review inputs read-only. Reject unsupported modes before copying files or opening credentials. Never fall back to running the client directly on the host.
+
+| Client | Existing behavior to preserve |
+|---|---|
+| Hermes | ACP with a temporary profile, selected HTTPS provider, read-only skills and memory disabled. The parent reads profile settings and holds the key. |
+| Antigravity | Native ACP login, isolated home, no default customizations, filtered access to the Linux Secret Service and direct network. Verify scoped credential access on the Mac before enabling this client. |
+| OpenCode 2 | Standalone JSON events, generated settings, one compatible provider and model. The parent reads the selected account or key and handles any custom CA bundle. |
+| Z.ai | OpenCode transport, fixed general or Coding Plan endpoint, separate key. ZCode is an MCP host. |
+| Codex | Ephemeral JSON execution with file-backed login mounted read-only. Deny the worker shell access to the login directory and network. Check the Mac's actual credential store. |
+
+ACP confirms model and effort and rejects extra permission requests. The JSON clients report requested settings. For relayed clients the parent accepts only the configured model through `POST /v1/chat/completions`. Linux isolates each loopback listener on port 8123. Sharing that port on a host network would mix workers. Use private per-worker transport, verify socket path lengths and prevent access from other workers.
+
+## Acceptance checks on the Mac
+
+- [ ] Run `python -m unittest discover -s tests` with offscreen Qt, then verify the installed app with a real display. Check panel reopening, keyboard shortcuts, the same theme and animations, tray activation, clipboard and folder picker.
+- [ ] Compare `hosts` and `doctor` in the terminal and from a GUI launch. Check all four clients in a temporary home. Verify config overrides, both OpenCode file variants, existing shared ZCode servers, manual entries and second-install idempotency.
+- [ ] Test paths with spaces, Unicode, filesystem aliases, case collisions and symlinks. Verify Git snapshot scope and patch round trips in a disposable dirty checkout. No credentials or host MCP settings may appear in workers.
+- [ ] Verify `jobs.launch_cli` starts the correct bundled supervisor. Restart the host during a run. Verify worker stop, batch stop, timeout, crash cleanup, interrupted status and the independent review lock.
+- [ ] Exercise simultaneous relayed workers with different credentials and direct clients in separate sandboxes. Check network and filesystem denials with test accounts. Keep unsupported integrations disabled until these checks pass.
+- [ ] Build and test a separate macOS artifact with a stable CLI path, Qt resources and its own signing and release process. Repeat MCP discovery after an upgrade.

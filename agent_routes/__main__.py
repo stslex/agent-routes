@@ -1,7 +1,6 @@
 import argparse
 import json
 import os
-import shutil
 import sys
 from pathlib import Path
 
@@ -48,7 +47,7 @@ def main():
         except KeyboardInterrupt:
             return
 
-    from . import config, history, hosts, jobs
+    from . import config, discovery, history, hosts, jobs, sandbox
 
     if action == "mcp":
         from . import server
@@ -63,10 +62,8 @@ def main():
         from .desktop import show
 
         return show(action == "tray", routes=action == "panel" and args.routes)
-    info = config.load()
     if action == "init":
-        if not config.CONFIG.exists():
-            config.save(info)
+        config.initialize()
         print(config.CONFIG)
     elif action == "hosts":
         print(json.dumps(hosts.detect(hosts.launcher()), indent=2))
@@ -74,15 +71,21 @@ def main():
         if action == "register":
             command = str(Path(args.command).absolute()) if args.command else hosts.launcher()
             hosts.install(args.host, command)
-        config.sync_skills(info)
+        config.sync_skills()
     elif action == "doctor":
+        info = config.load()
         print("Settings", config.CONFIG, " | Projects", len(info.projects))
-        for binary in ("bwrap", "socat", "xdg-dbus-proxy", "git", "hermes", "agy", "opencode", "codex", "zcode"):
-            print(binary, "found" if shutil.which(binary) else "missing")
+        try:
+            tools = sandbox.backend().REQUIRED_TOOLS
+        except ValueError as exc:
+            tools = ()
+            print(str(exc))
+        for binary in (*tools, "git", "hermes", *(spec.binary for spec in hosts.SPECS)):
+            print(binary, "found" if discovery.which(binary) else "missing")
         for key, t in info.targets.items():
             ready = (
                 t.kind != "hermes"
-                or (Path.home() / ".hermes/profiles" / t.profile / "config.yaml").is_file()
+                or (discovery.hermes_profile(config.HOME, t.profile) / "config.yaml").is_file()
             )
             print(key, t.kind, t.effort, t.deep, "configured" if ready else "profile missing")
     else:

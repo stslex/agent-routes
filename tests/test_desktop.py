@@ -74,7 +74,7 @@ class PanelTest(unittest.TestCase):
 
         self.enterContext(patch.dict(os.environ, {"CODEX_HOME": str(self.home / ".codex"),
             "OPENCODE_CONFIG": str(self.home / "opencode.jsonc")}))
-        self.enterContext(patch.object(hosts.shutil, "which", return_value="/usr/bin/test"))
+        self.enterContext(patch.object(hosts.discovery, "which", return_value="/usr/bin/test"))
         self.enterContext(patch.object(hosts, "launcher", return_value="/bin/agent-routes"))
         self.click("nav-hosts")
         self.assertEqual(len(self.panel.mcpHosts), 4)
@@ -173,6 +173,24 @@ class PanelTest(unittest.TestCase):
         self.editor.commit(True)
         self.assertNotIn("test-route", config.load().routes)
 
+    def test_change_route_and_target_ids_in_editor(self):
+        config.sync_skills(self.panel.settings)
+        self.root.setProperty("page", 1)
+        self.root.edit("work-neon")
+        self.slug.setProperty("text", "work-neon-astra")
+        self.editor.commit(False)
+        self.assertEqual(self.editor.property("issue"), "")
+        skills = self.home / ".agents/skills"
+        self.assertFalse((skills / "work-neon").exists())
+        self.assertIn('route="work-neon-astra"', (skills / "work-neon-astra/SKILL.md").read_text())
+        self.root.setProperty("page", 2)
+        self.root.edit("neon")
+        self.slug.setProperty("text", "new-neon")
+        self.editor.commit(False)
+        self.assertEqual(self.editor.property("issue"), "")
+        self.assertEqual(config.load().routes["work-neon-astra"].members, ["new-neon"])
+        self.assertEqual(config.load().routes["work-mixed"].members, ["glm", "new-neon"])
+
     def test_duplicate_and_project_permission(self):
         self.root.setProperty("page", 1)
         self.root.edit("")
@@ -199,7 +217,7 @@ class PanelTest(unittest.TestCase):
         settings = self.panel.settings
         settings.projects[str(self.home)] = True
         config.save(settings)
-        with patch.object(jobs, "launch_cli"):
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
             run = jobs.start(
                 "work-mixed", self.home, "review", [jobs.Task(goal="private", title="Review tests")]
             )
@@ -224,6 +242,7 @@ class PanelTest(unittest.TestCase):
         (worker / "result.json").write_text("broken")
         self.assertEqual(self.panel.inspect(key, 1)["steps"], partial["steps"])
 
+    @patch("sys.platform", "linux")
     def test_shell_palette_tracks_changes(self):
         config.write_json(
             self.home / "cache/ryoku/colors.json", {"primary": "#787878", "bad": "broken"}
@@ -233,3 +252,6 @@ class PanelTest(unittest.TestCase):
         config.write_json(self.home / "ryoku/shell.json", {"themePalette": {"primary": "#929292"}})
         self.panel.refresh_colors()
         self.assertEqual(self.panel.colors, {"primary": "#929292"})
+        with patch("sys.platform", "darwin"):
+            self.panel.refresh_colors()
+            self.assertEqual(self.panel.colors, {})

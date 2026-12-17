@@ -3,10 +3,15 @@
 import asyncio
 import json
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
+
+import tomllib
 
 from agent_routes import (
     clients,
@@ -14,7 +19,7 @@ from agent_routes import (
     history,
     jobs,
     jsonc,
-    sandbox,
+    linux_sandbox,
     server,
     workspace,
 )
@@ -40,6 +45,7 @@ class ClientTest(unittest.TestCase):
         self.enterContext(patch.multiple(history, STATE=self.home, RUNS=self.home / "runs"))
         self.enterContext(patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True))
         self.enterContext(patch.object(jobs, "launch_cli"))
+        self.enterContext(patch.object(jobs.sandbox, "backend"))
         self.settings = config.defaults()
         self.settings.tray = False
         self.project = str(self.home / "public")
@@ -144,7 +150,9 @@ class ClientTest(unittest.TestCase):
         self.assertEqual((endpoint.hostname, token), ("example.test", "mock"))
         with self.assertRaisesRegex(ValueError, "OpenCode 2"):
             clients.credentials(target.model_copy(update={"model": "demo/other"}))
-        settings = clients.isolated_settings("exact", False)
+        settings = clients.isolated_settings(
+            "exact", False, base="http://127.0.0.1:8123/v1", relay_key="local-relay"
+        )
         self.assertNotIn("mock", json.dumps(settings))
         self.assertNotIn("edit", [v["action"] for v in settings["permissions"]])
         self.assertNotIn("mcp", settings)
@@ -179,6 +187,7 @@ class ClientTest(unittest.TestCase):
         config.write_json(data / "auth.json", {"zai": {"type": "api", "key": "obsolete"}})
         target = config.Target(kind="zai", model="zai/example", name="demo")
         self.assertEqual((target.effort, target.deep), ("default", "default"))
+        self.enterContext(patch.object(clients.discovery, "which", return_value="/tools/opencode"))
         with patch.object(clients.subprocess, "run") as read:
             account = {
                 "integrationID": "zai",
@@ -193,13 +202,41 @@ class ClientTest(unittest.TestCase):
             read.return_value.stdout = json.dumps([account])
             self.assertEqual(clients.credentials(target)[1], "mock")
             self.assertEqual(
-                read.call_args.args[0], ["opencode", "auth", "export", "zai", "--standalone"]
+                read.call_args.args[0], ["/tools/opencode", "auth", "export", "zai", "--standalone"]
             )
             self.assertEqual(read.call_args.kwargs["cwd"], "/")
             read.reset_mock()
             os.environ["ZAI_API_KEY"] = "direct"
             self.assertEqual(clients.credentials(target)[1], "direct")
             read.assert_not_called()
+
+    def test_worker_settings_follow_backend_paths_and_endpoint(self):
+        base = "http://127.0.0.1:31789/v1"
+        profile = clients.hermes_settings("demo", "high", base)
+        self.assertEqual(profile["providers"]["route"]["base_url"], base)
+        self.assertFalse(profile["memory"]["memory_enabled"])
+        settings = clients.isolated_settings("demo", True, base=base, relay_key="temporary")
+        provider = settings["providers"]["route"]["settings"]
+        self.assertEqual(provider, {"baseURL": base, "apiKey": "temporary"})
+        auth_dir = '/User Data/"login"'
+        project = "/Source Files"
+        args = clients.codex_args(
+            config.Target(kind="codex", name="Test", model="test"), "high", True,
+            auth_dir=auth_dir, project=project,
+        )
+        policy = next(arg for arg in args if arg.startswith("permissions.worker.filesystem="))
+        fs = tomllib.loads(policy)["permissions"]["worker"]["filesystem"]
+        self.assertEqual(fs, {":root": "read", auth_dir: "deny", project: "write"})
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux relay launcher")
+    def test_relay_passes_arguments_literally(self):
+        tools = {"bash": shutil.which("bash"), "socat": shutil.which("true"), "test": sys.executable}
+        values = ["-m", "route/model", "two words", "$HOME"]
+        with patch.object(linux_sandbox, "binary", side_effect=tools.__getitem__):
+            cmd = linux_sandbox.relayed_command(
+                "test", ["-c", "import json,sys; print(json.dumps(sys.argv[1:]))", *values]
+            )
+        self.assertEqual(json.loads(subprocess.check_output(cmd, timeout=5)), values)
 
     def test_sandbox_does_not_inherit_config(self):
         for path in (
@@ -213,10 +250,10 @@ class ClientTest(unittest.TestCase):
             self.assertFalse(workspace.safe(path))
         target = config.Target(kind="codex", name="Test", model="test", deep="xhigh")
         with self.assertRaisesRegex(ValueError, "Sign in"):
-            sandbox.codex(target, "high", True)
+            linux_sandbox.codex(target, "high", True)
         config.write_json(clients.codex_home() / "auth.json", {})
-        with patch.object(sandbox, "binary", return_value="/bin/codex"):
-            mount, command = sandbox.codex(target, "xhigh", False)
+        with patch.object(linux_sandbox, "binary", return_value="/bin/codex"):
+            mount, command = linux_sandbox.codex(target, "xhigh", False)
             self.assertIn("--ignore-user-config", command)
             self.assertIn('model_reasoning_effort="xhigh"', command)
             self.assertIn('"/project"="read"', " ".join(command))

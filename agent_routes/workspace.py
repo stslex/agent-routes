@@ -7,6 +7,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import discovery
+
+# Virtual path inside worker isolation, independent of the host checkout.
+PROJECT_ROOT = "/project"
+
 PRIVATE = {
     ".agent-routes.diff",
     ".git",
@@ -72,7 +77,7 @@ def git(cwd, *args, env=None, data=None):
         **(env or {}),
     }
     p = subprocess.run(
-        ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
+        [discovery.command("git"), "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
         input=data,
         capture_output=True,
         timeout=120,

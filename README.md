@@ -12,16 +12,22 @@ Agent Routes lets Codex, Antigravity, OpenCode 2 and ZCode coordinate local work
 
 These presets are editable. A review starts fresh sessions with a read-only filesystem. The coordinator receives their reports after both sessions finish. ACP clients confirm model and effort. JSON workers display the requested values. A gateway may have different routing or limits.
 
+## Platform guides
+
+- [Application behavior and macOS porting guide](docs/PORTING.md) covers the UI, worker isolation, discovery, run lifecycle, MCP calls, menu bar JSON and acceptance checks. Worker execution currently requires Linux.
+- [Nix package and release workflow](docs/NIX.md) covers the locked flake, existing Home Manager imports and publishing a Linux source release independently of macOS.
+
 ## Run locally
 
 Target platform is Linux with Git, Bubblewrap, user namespaces, Bash, socat, xdg-dbus-proxy and a native client for each selected integration. The desktop uses Qt 6 and a StatusNotifierItem-compatible tray. The English Qt Quick interface follows the system palette and can use local Ryoku colors.
 
-With a recent nixpkgs that contains MCP Python SDK 2.x, run the following commands in this checkout.
+On x86_64 Linux with flakes enabled, use the locked checkout.
 
 ```sh
-nix-build --expr 'let pkgs = import <nixpkgs> {}; in import ./default.nix { inherit pkgs; }'
+nix build .#agent-routes
 ./result/bin/agent-routes init
 ./result/bin/agent-routes doctor
+./result/bin/agent-routes sync
 ./result/bin/agent-routes panel
 ```
 
@@ -29,8 +35,12 @@ Alternatively use Python 3.12+ in a virtual environment and `pip install '.[desk
 
 1. In **Integrations**, edit the Hermes target to match a named profile and its actual model ID. It needs a custom HTTPS Chat Completions provider in the profile's own configuration with a named key variable. Antigravity uses the native client login through the desktop keyring. Run the native login beforehand.
 2. In **Projects**, select an exact Git root. Codex can coordinate and Hermes can run there. The Antigravity switch permits sending project files and review diffs to Google and starting routes from Antigravity. OpenCode and ZCode have separate host switches. Additional workers require their own grants. Enabling OpenCode workers trusts the selected global provider, including later changes to its endpoint.
-3. In **Routes**, choose the integrations, order, label and parallelism. Saving a route synchronizes explicit skills in `~/.agents/skills`.
+3. In **Routes**, choose the integrations, order, label and parallelism. Active routes use explicit skills in `~/.agents/skills`. The `sync` step above creates or refreshes these commands.
 4. Open **MCP hosts** and click **Install MCP** beside a detected app. Reopen the chat. Installation alone grants no new project rights. The list shows local configuration status. Check live connections in your client.
+
+### Rename a route or integration
+
+Open **Routes** or **Integrations** and edit the existing entry. **Display name** changes the label. **Route ID** changes the command, for example from `$work-neon` to `$work-neon-astra`. Save and refresh the host's skills. Update any scripts that refer to the old ID. **Integration ID** updates all route memberships, including disabled routes. Existing runs retain their recorded names. Neither change grants additional project access.
 
 ## Connect a host
 

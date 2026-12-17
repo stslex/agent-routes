@@ -4,8 +4,8 @@ import posixpath
 
 from . import activity, workspace
 from .acp import ProtocolError
+from .workspace import PROJECT_ROOT
 
-PROJECT_ROOT = "/project"
 REPORT_CAP = 128000
 MAX_FILES = 12
 MAX_PATH = 4096

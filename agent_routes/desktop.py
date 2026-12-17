@@ -1,8 +1,7 @@
 """Native Qt Quick monitor. The panel reads local history and never calls providers."""
 
 import fcntl
-import json
-import os
+import sys
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -20,25 +19,13 @@ from PySide6.QtWidgets import (
 from . import activity, clients, config, history, hosts, jobs
 
 
-def _read(path):
-    try:
-        if not path.is_file() or path.stat().st_size > 2 * 1024**2:
-            return {}
-        data = json.loads(path.read_bytes())
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
 def system_colors():
     """Follow a local shell palette when available, otherwise delegate to Qt."""
-    settings = Path(os.getenv("XDG_CONFIG_HOME") or config.HOME / ".config") / "ryoku"
-    cache = Path(os.getenv("XDG_CACHE_HOME") or config.HOME / ".cache") / "ryoku"
-    palette = _read(settings / "shell.json").get("themePalette")
-    if not palette and _read(settings / "theme.json").get("followWallpaper", True):
-        palette = _read(cache / "colors.json")
-    if not isinstance(palette, dict):
+    if sys.platform != "linux":
         return {}
+    from . import ryoku
+
+    palette = ryoku.palette(config.HOME)
     return {k: v for k, v in palette.items() if isinstance(v, str) and QColor.isValidColorName(v)}
 
 
@@ -172,38 +159,21 @@ class Panel(QMainWindow):
         return str(Path(value).resolve()) if value else ""
 
     @Slot(str, str, str, "QVariantMap", result=str)
-    def saveEntry(self, group, key, operation, data):
-        values = self.settings.model_dump()
+    @Slot(str, str, str, "QVariantMap", str, result=str)
+    def saveEntry(self, group, key, operation, data, original=None):
         try:
-            if group == "preferences":
-                for field in ("tray", "name", "timeout_minutes"):
-                    values[field] = data[field]
+            key = key.strip()
+            if original is None:
+                original = key
+            if operation == "remove":
+                key = original
+            if operation == "edit" and group in ("routes", "targets"):
+                checked = config.edit_entry(self.settings, group, original, key, data)
             else:
-                entries = values[group]
-                key = key.strip()
-                if operation == "add" and key in entries:
-                    return "This ID is already in use."
-                if operation != "add" and key not in entries:
-                    return "This item no longer exists."
-                if operation == "remove":
-                    del entries[key]
-                    if group == "projects":
-                        values["access"].pop(key, None)
-                elif group == "projects":
-                    if not (Path(key) / ".git").exists() or str(Path(key).resolve()) != key:
-                        return "Choose the root of a Git repository."
-                    entries[key] = data["allow"]
-                    if data.get("access"):
-                        values["access"][key] = data["access"]
-                    else:
-                        values["access"].pop(key, None)
-                else:
-                    entries[key] = data
-            checked = config.Settings.model_validate(values)
-            if config.load() != self.settings:
-                return "Settings changed in another process. Reopen this panel before saving."
-            config.sync_skills(checked)
-            config.save(checked)
+                values = self.settings.model_dump()
+                self._update_entry(values, group, key, operation, data)
+                checked = config.Settings.model_validate(values)
+            config.save_catalog(checked, self.settings)
         except ValidationError as exc:
             issue = exc.errors()[0]
             field = str(issue["loc"][-1]).replace("_", " ") if issue["loc"] else ""
@@ -217,6 +187,32 @@ class Panel(QMainWindow):
         self._icon = None
         self.refresh()
         return ""
+
+    @staticmethod
+    def _update_entry(values, group, key, operation, data):
+        if group == "preferences":
+            for field in ("tray", "name", "timeout_minutes"):
+                values[field] = data[field]
+            return
+        entries = values[group]
+        if operation == "add" and key in entries:
+            raise ValueError("This ID is already in use.")
+        if operation != "add" and key not in entries:
+            raise ValueError("This item no longer exists.")
+        if operation == "remove":
+            del entries[key]
+            if group == "projects":
+                values["access"].pop(key, None)
+        elif group == "projects":
+            if not (Path(key) / ".git").exists() or str(Path(key).resolve()) != key:
+                raise ValueError("Choose the root of a Git repository.")
+            entries[key] = data["allow"]
+            if data.get("access"):
+                values["access"][key] = data["access"]
+            else:
+                values["access"].pop(key, None)
+        else:
+            entries[key] = data
 
     @Slot(str, int, result="QVariantMap")
     def inspect(self, run_id, number):

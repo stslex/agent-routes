@@ -30,7 +30,7 @@ class ActivityTest(unittest.TestCase):
         config.save(s)
 
     def start(self, route, phase, tasks):
-        with patch.object(jobs, "launch_cli"):
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
             return jobs.start(route, self.repo, phase, tasks)
 
     def status_raw(self, run, worker=1):

@@ -1,0 +1,71 @@
+name: Nix flake
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['nix-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nix-flake-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      revision: ${{ steps.source.outputs.revision }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: source
+        name: Check release tag and source revision
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+            [[ "$GITHUB_REF_NAME" =~ ^nix-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            [[ "$GITHUB_REF_NAME" == "nix-v$version" ]]
+          fi
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Test the locked Linux package
+        run: |
+          nix flake check --no-update-lock-file --print-build-logs
+          nix build --no-update-lock-file --no-link .#agent-routes
+          nix run --no-update-lock-file . -- doctor
+
+  publish:
+    needs: check
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/nix-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.check.outputs.revision }}
+          persist-credentials: false
+      - name: Archive the checked source
+        shell: bash
+        run: |
+          name="agent-routes-$GITHUB_REF_NAME"
+          git archive --prefix="$name/" --format=tar.gz -o "$name.tar.gz" HEAD
+          sha256sum "$name.tar.gz" > SHA256SUMS
+      - name: Publish Nix release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          revision=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+          [[ "$revision" == "$(git rev-parse HEAD)" ]]
+          reference="github:$GITHUB_REPOSITORY/$GITHUB_REF_NAME"
+          gh release create "$GITHUB_REF_NAME" "agent-routes-$GITHUB_REF_NAME.tar.gz" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+            --title "Agent Routes · $GITHUB_REF_NAME" \
+            --notes "Linux x86_64 flake at $revision. Run \`nix run $reference -- doctor\`."

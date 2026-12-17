@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import tomllib
 
-from . import config, jsonc
+from . import config, discovery, jsonc
 from .acp import ProtocolError
 
 ZAI = {
@@ -20,17 +20,14 @@ COMPATIBLE = "@opencode/ai/providers/openai-compatible"
 
 
 def opencode_path():
-    root = (config.env_path("XDG_CONFIG_HOME") or config.HOME / ".config") / "opencode"
-    if override := config.env_path("OPENCODE_CONFIG"):
-        return override
-    paths = [root / name for name in ("opencode.jsonc", "opencode.json")]
-    if all(p.exists() for p in paths):
+    path, sibling = discovery.host_files("opencode", config.HOME)
+    if sibling and os.path.lexists(sibling):
         raise ValueError("Choose one global OpenCode configuration")
-    return paths[1] if paths[1].exists() else paths[0]
+    return path
 
 
 def codex_home():
-    return config.env_path("CODEX_HOME") or config.HOME / ".codex"
+    return discovery.codex_home(config.HOME)
 
 
 def suggestion(kind):
@@ -60,17 +57,17 @@ def _mapping(value):
 
 
 def _key(provider):
-    data = config.env_path("XDG_DATA_HOME") or config.HOME / ".local/share"
+    data = discovery.data_home(config.HOME)
     # OpenCode 2 stores sign-ins in its database. Ask the CLI for precisely one
     # integration, in a neutral cwd, and keep the result in the parent process.
     if (data / "opencode/opencode.db").is_file() and re.fullmatch(r"[a-zA-Z0-9][\w.-]*", provider):
         env = os.environ.copy()
         for name in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "OPENCODE_CONFIG"):
-            if not config.env_path(name):
+            if not discovery.env_path(name):
                 env.pop(name, None)
         try:
             result = subprocess.run(
-                ["opencode", "auth", "export", provider, "--standalone"],
+                [discovery.command("opencode"), "auth", "export", provider, "--standalone"],
                 cwd="/",
                 env=env,
                 timeout=15,
@@ -149,7 +146,74 @@ def credentials(target):
     return endpoint, token, tls
 
 
-def isolated_settings(model, editable):
+def hermes_settings(model_id, level, base):
+    model = {"provider": "route", "default": model_id, "base_url": base}
+    source = {
+        "name": "route",
+        "model": model_id,
+        "base_url": base,
+        "key_env": "ROUTE_KEY",
+        "api_mode": "chat_completions",
+        "discover_models": False,
+    }
+    return {
+        "model": model,
+        "providers": {"route": source},
+        "agent": {"reasoning_effort": level},
+        "platform_toolsets": {"acp": ["file", "skills", "no_mcp"]},
+        "memory": {"memory_enabled": False, "user_profile_enabled": False},
+    }
+
+
+def codex_args(target, level, editable, *, auth_dir, project):
+    # Codex itself can authenticate. Its shell gets a smaller filesystem and no network.
+    access = "write" if editable else "read"
+    permissions = (
+        'permissions.worker.filesystem={":root"="read",'
+        f'{json.dumps(auth_dir, ensure_ascii=False)}="deny",'
+        f'{json.dumps(project, ensure_ascii=False)}="{access}"}}'
+    )
+    return [
+        "exec",
+        "--json",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--skip-git-repo-check",
+        "-m",
+        target.model,
+        "-c",
+        f'model_reasoning_effort="{level}"',
+        "-c",
+        'default_permissions="worker"',
+        "-c",
+        permissions,
+        "-c",
+        'approval_policy="never"',
+        "-c",
+        'web_search="disabled"',
+        "--disable",
+        "multi_agent",
+        "--disable",
+        "shell_snapshot",
+        "--disable",
+        "apps",
+        "--disable",
+        "plugins",
+        "--disable",
+        "browser_use",
+        "-",
+    ]
+
+
+def opencode_args(model):
+    return ["run", "--standalone", "-m", "route/" + model, "--format", "json"]
+
+
+HERMES_ARGS = ("-p", "work", "acp")
+ANTIGRAVITY_ARGS = ("acp", "--include-default-customizations=false", "--disable-telemetry")
+
+
+def isolated_settings(model, editable, *, base, relay_key):
     actions = ["read", "glob", "grep"]
     if editable:
         actions.append("edit")
@@ -161,7 +225,7 @@ def isolated_settings(model, editable):
                 "package": COMPATIBLE,
                 "name": "Route",
                 "models": {model: {"name": model}},
-                "settings": {"baseURL": "http://127.0.0.1:8123/v1", "apiKey": "local-relay"},
+                "settings": {"baseURL": base, "apiKey": relay_key},
             }
         },
         "permissions": [{"action": "*", "resource": "*", "effect": "deny"}]

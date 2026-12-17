@@ -79,7 +79,8 @@ FocusScope {
             {name: label.text,enabled: enabledRoute.checked,members: members,limit: limit.value} :
             {name: label.text,kind: kind, model:model.text,
              profile:profile.text,effort:build.value,deep:review.value}
-        issue = app.bridge.saveEntry(group,slug.text,remove ? "remove" : adding ? "add" : "edit",data)
+        const operation = remove ? "remove" : adding ? "add" : "edit"
+        issue = app.bridge.saveEntry(group, remove ? key : slug.text, operation, data, key)
         if (!issue) {
             shown = false
             app.notify(remove ? "Removed" : "Changes saved")
@@ -199,11 +200,19 @@ FocusScope {
                 id: fields
                 width: form.width - 15; spacing: 15
                 Field {
-                    id: slug; objectName: "slug"; title: "ID"; hint: "lowercase-id"
-                    visible: editor.adding && !editor.project
+                    id: slug; objectName: "slug"; hint: "lowercase-id"
+                    title: editor.routes ? "Route ID" : "Integration ID"
+                    visible: editor.routes || editor.targets
                 }
                 Type {
-                    visible: editor.project || (!editor.adding && !editor.prefs)
+                    visible: !editor.adding && (editor.routes || editor.targets) && slug.text.trim() !== editor.key
+                    text: editor.targets ? "All routes using this integration will be updated."
+                        : enabledRoute.checked ? "The new command will be $" + slug.text.trim() + "."
+                        : "The route will remain disabled."
+                    width: parent.width; color: Skin.quiet; font.pixelSize: 12; wrapMode: Text.Wrap
+                }
+                Type {
+                    visible: editor.project
                     text: slug.text; width: parent.width; mono: true; wrapMode: Text.Wrap
                 }
                 Field { id: label; objectName: "label"; title: "Display name"; visible: !editor.project }
@@ -304,7 +313,7 @@ FocusScope {
         Type {
             id: warning
             x: 25; y: parent.height-height-77; width: parent.width-50; wrapMode: Text.Wrap
-            text: editor.issue || (editor.removing ? "Remove this item from your settings?" : "")
+            text: editor.issue || (editor.removing ? "Remove " + editor.key + " from your settings?" : "")
             color: Skin.error; font.pixelSize: 12
         }
         Button {

@@ -3,24 +3,21 @@
 import json
 import math
 import os
-import shutil
 import stat
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 import tomllib
 
-from . import config, jsonc
+from . import config, discovery, jsonc, nix_runtime
+from .discovery import HostId
 
-HostId = Literal["codex", "agy", "opencode", "zcode"]
 State = Literal["installed", "available", "conflict", "missing", "disabled", "managed"]
 Issue = tuple[State, str]
 
 SERVER = "agent-routes"
 MAX_BYTES = 2 * 1024**2
-MANAGED_ROOTS = (Path("/nix/store"), Path("/gnu/store"))
 
 
 @dataclass(frozen=True)
@@ -65,12 +62,8 @@ BY_ID: dict[str, _Spec] = {spec.id: spec for spec in SPECS}
 
 
 def launcher() -> str:
-    state = config.env_path("XDG_STATE_HOME") or config.HOME / ".local/state"
-    stable = state / "agent-routes/current/bin/agent-routes"
-    if stable.is_absolute() and stable.is_file() and os.access(stable, os.X_OK):
-        return str(stable)
-    command = os.getenv("AGENT_ROUTES_BIN") or shutil.which(SERVER) or sys.argv[0]
-    return str(Path(command).absolute())
+    stable = nix_runtime.stable_launcher(discovery.state_home(config.HOME))
+    return discovery.launcher(stable)
 
 
 def _has_bad_chars(value: str) -> bool:
@@ -99,7 +92,7 @@ def _home() -> Path:
 
 def _check_directory(directory: Path, home: Path, name: str) -> Issue | None:
     managed = ("managed", f"{name} configuration is managed or read-only.")
-    if any(directory.is_relative_to(root) for root in MANAGED_ROOTS):
+    if any(directory.is_relative_to(root) for root in nix_runtime.MANAGED_ROOTS):
         return managed
     nearest = home if directory.is_relative_to(home) else Path("/")
     for part in directory.relative_to(nearest).parts:
@@ -155,27 +148,9 @@ def _read_snapshot(path: Path, name: str) -> tuple[Issue | None, _Snapshot | Non
 
 
 def _resolve_target(spec: _Spec, home: Path) -> tuple[Path, Path | None, bool, Issue | None]:
-    sibling = None
-    if spec.id == "codex":
-        path = (config.env_path("CODEX_HOME") or home / ".codex") / "config.toml"
-    elif spec.id == "agy":
-        path = home / ".gemini/config/mcp_config.json"
-    elif spec.id == "zcode":
-        path = home / ".zcode/cli/config.json"
-    elif override := config.env_path("OPENCODE_CONFIG"):
-        path = override
-    else:
-        base = (config.env_path("XDG_CONFIG_HOME") or home / ".config") / "opencode"
-        path, sibling = base / "opencode.jsonc", base / "opencode.json"
-        if os.path.lexists(sibling):
-            if os.path.lexists(path):
-                return (
-                    path,
-                    sibling,
-                    True,
-                    ("conflict", "Both opencode.jsonc and opencode.json exist."),
-                )
-            path, sibling = sibling, path
+    path, sibling = discovery.host_files(spec.id, home)
+    if sibling and os.path.lexists(sibling):
+        return path, sibling, True, ("conflict", "Both opencode.jsonc and opencode.json exist.")
     return path, sibling, os.path.lexists(path), _check_directory(path.parent, home, spec.name)
 
 
@@ -309,7 +284,7 @@ def _verify_before_write(
 
 
 def _inspect(spec: _Spec, executable: object, home: Path) -> _Inspection:
-    which = bool(shutil.which(spec.binary))
+    which = bool(discovery.which(spec.binary))
     path, sibling, file_exists, pre_issue = _resolve_target(spec, home)
 
     def make(state: State, message: str, detected: bool) -> dict:
@@ -336,7 +311,7 @@ def _inspect(spec: _Spec, executable: object, home: Path) -> _Inspection:
     state, message = _entry_state(spec, data, executable)
     if spec.id == "zcode" and state == "available" and not data.get("mcp", {}).get("servers"):
         # A first native server shadows every shared server, even on a later edit.
-        sibling = home / ".agents/mcp.json"
+        sibling = discovery.shared_servers(home)
         if os.path.lexists(sibling):
             return _Inspection(
                 make(
@@ -381,7 +356,7 @@ def install(host: str, executable: str) -> None:
     if state not in ("available", "missing"):
         raise ValueError(info.row["message"])
     if state == "missing" and host == "zcode":
-        info = _Inspection(info.row, sibling=home / ".agents/mcp.json")
+        info = _Inspection(info.row, sibling=discovery.shared_servers(home))
     path = Path(info.row["path"])
     original = info.snap.text if info.snap else ""
     try:

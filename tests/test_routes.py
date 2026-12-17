@@ -46,7 +46,7 @@ class Case(unittest.TestCase):
 
     def test_mixed_review_is_blind(self):
         self.assertEqual([j["level"] for j in self.plan("work-mixed")], ["max", "xhigh"])
-        with patch.object(jobs, "launch_cli"):
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
             run = jobs.start("work-mixed", self.repo, "review", [Task(goal="Review the changes")])
         worker = jobs.directory(run["id"], 1)
         jobs.event(worker, "state", state="done")
@@ -167,7 +167,7 @@ class Case(unittest.TestCase):
 
     def test_cancel_one_worker(self):
         self.fixture()
-        with patch.object(jobs, "launch_cli"):
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
             run = jobs.start("work-mixed", self.repo, "review", [Task(goal="independent reviews")])
 
         async def fake(job, info):
@@ -189,7 +189,7 @@ class Case(unittest.TestCase):
     def test_proposal_needs_human_and_never_overwrites(self):
         profile = self.home / ".hermes/profiles/work"
         profile.mkdir(parents=True)
-        with patch.object(jobs, "launch_cli"):
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
             run = jobs.start("work-glm", self.repo, "review", [Task(goal="review")])["id"]
         jobs.event(jobs.directory(run, 1), "state", state="done")
         dest = profile / "skills/check-tests/SKILL.md"
