@@ -204,13 +204,18 @@ asyncio.run(run())
                         os.killpg(pid, 0)
                     except ProcessLookupError:
                         return
+                    except PermissionError:
+                        # Darwin can report EPERM while the last member is exiting.
+                        # Keep polling: only ESRCH proves the group is gone.
+                        pass
                     time.sleep(0.05)
                 self.fail("Orphan worker group")
-            finally:
+            except BaseException:
                 try:
                     os.killpg(pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+                raise
 
     def test_task_local_root(self):
         async def check(path):
