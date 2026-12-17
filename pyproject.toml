@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=70"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-routes"
+version = "0.1.0"
+description = "Local ACP workers and independent reviews for MCP hosts"
+requires-python = ">=3.12"
+dependencies = ["mcp>=2.3,<3", "pydantic>=2.10,<3", "PyYAML>=6", "python-dotenv>=1"]
+
+[project.optional-dependencies]
+desktop = ["PySide6>=6.8"]
+
+[project.scripts]
+agent-routes = "agent_routes.__main__:main"
+
+[tool.setuptools]
+packages = ["agent_routes"]

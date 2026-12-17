@@ -1,0 +1,12 @@
+<evaluation>
+  <qa_pair><question>On a fresh installation which route combines all configured clients in one review, and how many slots are allowed? Return ID and count.</question><answer>work-mixed 2</answer></qa_pair>
+  <qa_pair><question>Among routes with only Hermes workers, which has the highest configured parallelism? Return the count.</question><answer>3</answer></qa_pair>
+  <qa_pair><question>Which integration is first on the mixed route and raises effort for review? Give its identifier.</question><answer>glm</answer></qa_pair>
+  <qa_pair><question>What effort will the second mixed reviewer use according to its integration?</question><answer>xhigh</answer></qa_pair>
+  <qa_pair><question>For a single-client route using Antigravity, which model ID is selected when reviewing?</question><answer>gemini-4-neon</answer></qa_pair>
+  <qa_pair><question>Which configured route can schedule three independent implementation tasks at once?</question><answer>work-glm</answer></qa_pair>
+  <qa_pair><question>How many enabled routes contain a target that requires Google processing permission?</question><answer>2</answer></qa_pair>
+  <qa_pair><question>How many projects can run both single-client routes immediately on a fresh install?</question><answer>0</answer></qa_pair>
+  <qa_pair><question>Which effort does the first mixed worker request during implementation compared with review? Give both values in order.</question><answer>high max</answer></qa_pair>
+  <qa_pair><question>Compare the empty run history with the route list. How many enabled routes have no runs?</question><answer>3</answer></qa_pair>
+</evaluation>
