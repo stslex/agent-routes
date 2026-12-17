@@ -1,20 +1,21 @@
 import argparse
-import asyncio
 import json
 import os
 import shutil
 import sys
 from pathlib import Path
 
-from . import config, jobs
-
 
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog="agent-routes")
     sub = parser.add_subparsers(dest="action", required=True)
-    sub.add_parser("register").add_argument("--command", help="Stable absolute launcher path for Codex")
-    for name in ("mcp", "panel", "tray", "doctor", "sync", "init"):
+    sub.add_parser("register").add_argument(
+        "--command", help="Stable absolute launcher path for Codex"
+    )
+    sub.add_parser("bar").add_argument("--watch", action="store_true")
+    sub.add_parser("panel").add_argument("--routes", action="store_true")
+    for name in ("mcp", "tray", "doctor", "sync", "init"):
         sub.add_parser(name)
     for name in ("status", "cancel", "_worker"):
         p = sub.add_parser(name)
@@ -26,16 +27,33 @@ def main():
             p.add_argument("worker", type=int, nargs="?")
     args = parser.parse_args()
     action = args.action
+    if action == "bar":
+        from . import bar
+
+        try:
+            return bar.emit(args.watch)
+        except BrokenPipeError:
+            # CPython retries the buffered write on shutdown unless redirected.
+            with open(os.devnull, "w") as sink:
+                os.dup2(sink.fileno(), sys.stdout.fileno())
+            return
+        except KeyboardInterrupt:
+            return
+
+    from . import config, history, jobs
+
     if action == "mcp":
         from .server import server
 
         return server.run()
     if action == "_worker":
+        import asyncio
+
         return asyncio.run(jobs.work(args.run_id))
     if action in ("panel", "tray"):
         from .desktop import show
 
-        return show(action == "tray")
+        return show(action == "tray", routes=action == "panel" and args.routes)
     info = config.load()
     if action == "init":
         if not config.CONFIG.exists():
@@ -65,7 +83,7 @@ def main():
         response = (
             jobs.cancel(args.run_id, args.worker)
             if action == "cancel"
-            else (jobs.status(args.run_id) if args.run_id else jobs.recent())
+            else (jobs.status(args.run_id) if args.run_id else history.recent())
         )
         print(json.dumps(response, ensure_ascii=False, indent=2))
 

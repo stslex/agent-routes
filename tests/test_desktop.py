@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_routes import config, jobs
+from agent_routes import config, history
 
 
 @unittest.skipUnless(importlib.util.find_spec("PySide6"), "desktop extra required")
@@ -26,9 +26,9 @@ class PanelTest(unittest.TestCase):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(tmp)
         self.enterContext(
-            patch.multiple(config, HOME=root, STATE=root / "state", CONFIG=root / "config.json")
+            patch.multiple(config, HOME=root, CONFIG=root / "config.json")
         )
-        self.enterContext(patch.object(jobs, "RUNS", root / "runs"))
+        self.enterContext(patch.multiple(history, STATE=root / "state", RUNS=root / "runs"))
         self.enterContext(patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen"}))
         s = config.defaults()
         s.tray = False
@@ -36,6 +36,10 @@ class PanelTest(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         p = Panel()
         p.show()
+        config.atomic(history.STATE / "show", "routes")
+        p.refresh()
+        self.assertEqual(p.tabs.currentIndex(), 1)
+        self.assertFalse((history.STATE / "show").exists())
 
         def fill_dialog():
             dialog = app.activeModalWidget()

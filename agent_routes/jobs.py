@@ -15,12 +15,12 @@ from typing import Literal
 
 from pydantic import Field
 
-from . import config, sandbox, workspace
+from . import config, history, sandbox, workspace
 from .acp import Agent, ProtocolError, clean
-from .config import RUNS, Schema, Target, read_json, write_json
+from .config import Schema, Target, write_json
+from .history import DONE, directory, read_json, status
 
 Phase = Literal["implement", "investigate", "review"]
-DONE = {"done", "cancelled", "failed", "interrupted"}
 
 
 class Task(Schema):
@@ -72,17 +72,6 @@ def plan(settings, project, route, phase, tasks, competing=False):
     return planned
 
 
-def directory(run_id, number=None):
-    if not re.fullmatch(r"[a-f0-9]{16}", run_id) or not (RUNS / run_id / "run.json").is_file():
-        raise ValueError("Unknown run. Call routes_status.")
-    root = RUNS / run_id
-    if number is not None:
-        if type(number) is not int or not (root / str(number) / "status.json").is_file():
-            raise ValueError("Unknown worker")
-        root /= str(number)
-    return root
-
-
 def launch_cli(*args):
     proc = subprocess.Popen(
         [sys.executable, "-m", "agent_routes", *args],
@@ -104,7 +93,7 @@ def start(route, project, phase, tasks, base="HEAD", competing=False):
     project = Path(project).resolve(strict=True)
     jobs = plan(settings, project, route, phase, tasks, competing)
     run_id = uuid.uuid4().hex[:16]
-    batch = RUNS / run_id
+    batch = history.RUNS / run_id
     batch.mkdir(mode=0o700, parents=True)
     now = time.time()
     for i, spec in enumerate(jobs, 1):
@@ -143,33 +132,6 @@ def start(route, project, phase, tasks, base="HEAD", competing=False):
     if settings.tray:
         launch_cli("tray")
     return status(run_id)
-
-
-def status(run_id):
-    batch = directory(run_id)
-    info = read_json(batch / "run.json")
-    jobs = [read_json(batch / str(i) / "status.json") for i in range(1, info["count"] + 1)]
-    if any(w["state"] not in DONE for w in jobs) and time.time() - info["created"] > 10:
-        with (batch / "running").open("a") as f:
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                pass
-            else:
-                for w in jobs:
-                    if w["state"] not in DONE:
-                        w["state"] = "interrupted"
-    info["workers"] = jobs
-    info["finished"] = all(w["state"] in DONE for w in jobs)
-    info["completed"] = sum(w["state"] == "done" for w in jobs)
-    return info
-
-
-def recent(limit=25):
-    if not RUNS.exists():
-        return []
-    paths = sorted(RUNS.glob("*/run.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    return [status(p.parent.name) for p in paths[:limit]]
 
 
 def cancel(run_id, worker=None):
@@ -255,6 +217,11 @@ def event(job, kind, **data):
     now = time.time()
     current = read_json(job / "status.json")
     if kind == "state":
+        if current["state"] in DONE:
+            # A later skill decision can also update a legacy terminal job.
+            current.setdefault("finished_at", current["updated"])
+        elif data.get("state") in DONE:
+            current["finished_at"] = now
         current.update(data)
     elif kind == "ready":
         current.update(confirmed=True, state="working")

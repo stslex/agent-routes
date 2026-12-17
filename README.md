@@ -2,7 +2,7 @@
 
 Agent Routes gives Codex three explicit ways to delegate work to local [Hermes](https://hermesagent.com/docs/user-guide/features/acp) and [Antigravity](https://antigravity.google/docs/ide/extensions/acp/) clients over ACP. Codex plans, integrates patches and verifies the result. A local stdio MCP server runs the workers. The optional Qt panel and status tray show progress even while the coordinator is busy.
 
-![Agent Routes showing a synthetic two-worker review](docs/monitor.png)
+![Agent Routes showing a synthetic two-worker run](docs/monitor.png)
 
 | Skill | Implementation | Review |
 |---|---|---|
@@ -37,7 +37,9 @@ Try `$work-mixed review my current changes against HEAD` on a permitted project.
 ## Monitor and control
 
 - `agent-routes panel` opens the activity table and settings. Click a row for tool events, files, usage when reported by the client, the final report and a patch path. You can stop an individual worker. A proposed Hermes skill is a local draft until approved in the panel. Existing skills cannot be overwritten.
-- `agent-routes tray` starts the indicator without showing a window. The number is the live worker count. Mint denotes implementation, amber review, blue investigation and coral an error. Click to open the panel.
+- `agent-routes tray` starts the indicator without showing a window. Its fork icon changes to a live worker count. Disable the separate tray icon in **Настройки** when using a desktop bar plugin.
+- `agent-routes bar` prints a compact JSON snapshot. Add `--watch` for line-delimited updates. The bar shows active workers first, then recent results. It includes route and integration labels and file basenames. Treat those as local data. Project paths, prompts, model IDs, full reports and raw errors stay out of this feed.
+- `agent-routes panel --routes` opens route settings directly.
 - `agent-routes status [RUN_ID]` returns JSON. `agent-routes cancel RUN_ID [WORKER]` requests cancellation.
 - The MCP interface exposes `routes_list`, `routes_start`, `routes_status`, `routes_events`, `routes_result`, `routes_cancel` and `routes_propose_skill`. Start returns a run ID. Read events using the returned cursor. Tool output and generated patches require review.
 

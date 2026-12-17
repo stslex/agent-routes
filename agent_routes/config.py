@@ -12,8 +12,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 HOME = Path.home()
 CONFIG = Path(os.getenv("XDG_CONFIG_HOME", HOME / ".config")) / "agent-routes" / "config.json"
-STATE = Path(os.getenv("XDG_STATE_HOME", HOME / ".local/state")) / "agent-routes"
-RUNS = STATE / "runs"
 SLUG = r"^[a-z][a-z0-9-]{0,39}$"
 Slug = Annotated[str, Field(pattern=SLUG)]
 Name = Annotated[str, Field(min_length=1, max_length=65, pattern=r"^[^\x00-\x1f]+$")]
@@ -93,10 +91,6 @@ def atomic(path: Path, text: str):
 
 def write_json(path, data):
     atomic(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-
-
-def read_json(path):
-    return json.loads(path.read_bytes())
 
 
 def save(settings):

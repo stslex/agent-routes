@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -37,31 +37,47 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import config, jobs
+from . import config, history, jobs
 
 STYLE = """
-QWidget {background:#15181e; color:#e4e9f1; font:14px "Inter","DejaVu Sans";}
+QWidget {background:#191715;color:#ece6dc;font:14px "Geologica","Inter","DejaVu Sans";}
+QLabel {background:transparent;}
 QLabel#title {font-size:23px;font-weight:650;}
-QLabel#muted {color:#9ba9bd;font-size:13px;}
-QLabel#counter {font-size:14px;color:#84e4cf;font-weight:600;}
-QPushButton, QComboBox, QLineEdit, QSpinBox {border:1px solid #3b4352; border-radius:7px; background:#242a33; padding:7px 12px;}
-QPushButton:hover {background:#333c49;}
-QPushButton:disabled {color:#798395;}
-QPushButton#primary {color:#112725; background:#87e2cc; border:none; font-weight:600;}
-QPushButton#danger:enabled {color:#ffa496;}
-QLabel#section {font-size:16px; font-weight:600; color:#e4e9f1;}
-QLabel#counter {background:#223834; border-radius:12px; padding:6px 12px;}
-QTableWidget::item {padding:0 6px;}
-QTableWidget::item:selected {background:#293c48;}
-QProgressBar {background:#343e4a;border-radius:3px;border:none;}
-QProgressBar::chunk {background:#87e2cc;border-radius:3px;}
-QTableWidget,QListWidget,QPlainTextEdit {border:1px solid #303743; border-radius:8px; background:#1b2028;selection-background-color:#294740;selection-color:white;}
+QLabel#muted {color:#b4aaa0;font-size:13px;}
+QLabel#counter {font-size:13px;color:#c7bbb0;}
+QLabel#section {font-size:16px;font-weight:600;}
+QPushButton, QComboBox, QLineEdit, QSpinBox {
+    border:1px solid #49433e;border-radius:8px;background:#282521;padding:7px 12px;
+}
+QLineEdit:focus,QComboBox:focus,QSpinBox:focus,QPushButton:focus {border-color:#dc793e;}
+QPushButton:hover {background:#39342f;}
+QPushButton:pressed {background:#433930;}
+QPushButton:disabled {color:#887f76;border-color:#39342f;}
+QPushButton#primary {color:#241508;background:#ef925c;border:none;font-weight:600;}
+QPushButton#primary:hover {background:#ffad7d;}
+QPushButton#danger:enabled {color:#ff998b;}
+QTableWidget::item {padding:0 6px;border-bottom:1px solid #2d2a27;}
+QTableWidget::item:selected, QListWidget::item:selected {background:#402b20;color:#fff4ea;}
+QTableWidget::item:hover:!selected {background:#272420;}
+QProgressBar {background:#423c36;border-radius:3px;border:none;}
+QProgressBar::chunk {background:#f18246;border-radius:3px;}
+QTableWidget,QListWidget,QPlainTextEdit {
+    border:1px solid #38332e;border-radius:9px;background:#141311;
+    selection-background-color:#593822;selection-color:#fff4ea;
+}
 QPlainTextEdit {padding:10px;font:13px "JetBrains Mono","monospace";}
-QHeaderView::section {padding:8px; background:#232b35; color:#acbbcc;border:none; font-size:12px;}
+QHeaderView::section {padding:9px 6px;background:#24211e;color:#b9afa5;border:none;font-size:12px;}
+QScrollBar:vertical {width:9px;background:transparent;margin:3px 1px;}
+QScrollBar:horizontal {height:9px;background:transparent;margin:1px 3px;}
+QScrollBar::handle {border-radius:3px;background:#584f46;min-height:22px;min-width:22px;}
+QScrollBar::handle:hover {background:#817367;}
+QScrollBar::add-line,QScrollBar::sub-line {width:0;height:0;}
+QScrollBar::add-page,QScrollBar::sub-page {background:transparent;}
 QTabWidget::pane {border:none;}
-QTabBar::tab {padding:12px 14px; color:#9ba9bd; margin-bottom:8px;border-bottom:2px solid #2b333d;}
-QTabBar::tab:selected {color:#8ce5d2; border-bottom:2px solid #8ce5d2;}
-QMenu::item {padding:7px 20px;} QMenu::item:selected {background:#294740;}
+QTabBar::tab {padding:10px 15px;color:#bcb2a8;margin-bottom:8px;border-bottom:1px solid #3d3834;}
+QTabBar::tab:hover {color:#fff7ef;}
+QTabBar::tab:selected {color:#ff985d;border-bottom:2px solid #f47e3c;}
+QMenu::item {padding:7px 20px;} QMenu::item:selected {background:#402b20;}
 """
 LEVELS = ["low", "medium", "high", "xhigh", "max"]
 STATES = {
@@ -108,6 +124,9 @@ def number(value, high):
 def table(headings):
     w = QTableWidget(0, len(headings))
     w.setHorizontalHeaderLabels(headings)
+    w.horizontalHeader().setDefaultAlignment(
+        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+    )
     w.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
     w.verticalHeader().hide()
     w.verticalHeader().setDefaultSectionSize(40)
@@ -124,8 +143,8 @@ def fill(view, rows):
         for j, value in enumerate(row):
             item = QTableWidgetItem(str(value))
             item.setToolTip(str(value))
-            if value in ("Готово", "Работает", "Разрешён"):
-                item.setForeground(QColor("#87e2cc"))
+            if value == "Работает":
+                item.setForeground(QColor("#ff985d"))
             if value in ("Ошибка", "Прервано"):
                 item.setForeground(QColor("#ffa496"))
             view.setItem(i, j, item)
@@ -143,26 +162,26 @@ def action(key):
     }.get(key, key or "—")
 
 
-def badge(count, failure=False, complete=False, phase=""):
-
+def badge(count, failure=False):
+    """Match the fork in the bar. Keep an idle icon legible at tray sizes."""
     image = QPixmap(64, 64)
     image.fill(Qt.GlobalColor.transparent)
     p = QPainter(image)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(Qt.PenStyle.NoPen)
-    color = {"review": "#ffcf88", "investigate": "#93b8ff"}.get(phase, "#83ecd4")
-    p.setBrush(QColor("#ff998c" if failure else color if count or complete else "#a5b6d2"))
-    p.drawRoundedRect(2, 2, 60, 60, 18, 18)
-    p.setPen(QColor("#101b22"))
-    font = QFont("DejaVu Sans")
-    font.setBold(True)
-    font.setPixelSize(41 if count < 10 else 30)
-    p.setFont(font)
-    p.drawText(
-        image.rect(),
-        Qt.AlignmentFlag.AlignCenter,
-        str(count) if count else "!" if failure else "✓" if complete else "R",
-    )
+    p.setPen(QPen(QColor("#ff998b" if failure else "#ff9153" if count else "#cec6bb"), 6))
+    if count:
+        font = QFont("Geologica")
+        font.setBold(True)
+        font.setPixelSize(50 if count < 10 else 36)
+        p.setFont(font)
+        p.drawText(image.rect(), Qt.AlignmentFlag.AlignCenter, str(count))
+    else:
+        p.drawLine(32, 44, 32, 30)
+        p.drawLine(12, 30, 52, 30)
+        for x in (12, 52):
+            p.drawLine(x, 19, x, 33)
+            p.drawEllipse(x - 7, 5, 14, 14)
+        p.drawEllipse(25, 44, 14, 14)
     p.end()
     return QIcon(image)
 
@@ -194,7 +213,9 @@ class Panel(QMainWindow):
         work = self.page("Задачи")
         self.tasks = table(["Старт", "Маршрут", "Этап", "Исполнитель", "Режим", "Статус", "Файл"])
         for col, width in [(0, 91), (1, 108), (2, 90), (3, 150), (4, 84), (5, 130)]:
-            self.tasks.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+            self.tasks.horizontalHeader().setSectionResizeMode(
+                col, QHeaderView.ResizeMode.Interactive
+            )
             self.tasks.setColumnWidth(col, width)
         self.welcome = QWidget()
         empty = QVBoxLayout(self.welcome)
@@ -257,7 +278,9 @@ class Panel(QMainWindow):
             page.addWidget(label(tip))
             view = table(columns)
             if group == "projects":
-                view.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+                view.horizontalHeader().setSectionResizeMode(
+                    1, QHeaderView.ResizeMode.ResizeToContents
+                )
             view.doubleClicked.connect(lambda _, g=group: self.edit(g))
             page.addWidget(view)
             self.tables[group] = view
@@ -271,14 +294,16 @@ class Panel(QMainWindow):
         form = QFormLayout()
         self.appname = QLineEdit(self.settings.name)
         self.timeout = number(self.settings.timeout_minutes, 180)
-        self.tray_enabled = QCheckBox("Показывать число активных задач в трее")
+        self.tray_enabled = QCheckBox("Отдельный значок в системном трее")
         self.tray_enabled.setChecked(self.settings.tray)
         form.addRow("Название", self.appname)
         form.addRow("Лимит задачи в минутах", self.timeout)
         form.addRow(self.tray_enabled)
         page.addLayout(form)
         page.addWidget(
-            label("Изменения применяются к новым запускам. Действующие задачи сохранят свои параметры.")
+            label(
+                "Изменения применяются к новым запускам. Действующие задачи сохранят свои параметры."
+            )
         )
         page.addWidget(label(str(config.CONFIG)))
         page.addStretch()
@@ -477,11 +502,13 @@ class Panel(QMainWindow):
         dialog.exec()
 
     def refresh(self):
-        flag = config.STATE / "show"
+        flag = history.STATE / "show"
         if flag.exists():
+            if flag.read_text() == "routes":
+                self.tabs.setCurrentIndex(1)
             flag.unlink(missing_ok=True)
             self.reveal()
-        runs = jobs.recent()
+        runs = history.recent()
         if runs == self.snapshot and self.last_icon is not None:
             return
         self.snapshot = runs
@@ -508,7 +535,9 @@ class Panel(QMainWindow):
                     ]
                 )
         self.welcome.setVisible(not rows)
-        self.intro.setText("   ·   ".join("$" + k for k, r in self.settings.routes.items() if r.enabled))
+        self.intro.setText(
+            "   ·   ".join("$" + k for k, r in self.settings.routes.items() if r.enabled)
+        )
         self.intro.setWordWrap(True)
         for widget in (
             self.tasks,
@@ -527,7 +556,9 @@ class Panel(QMainWindow):
             self.tasks.selectRow(self.keys.index(current) if current in self.keys else 0)
         self.tasks.blockSignals(False)
         self.detail()
-        failed = bool(runs and any(w["state"] in {"failed", "interrupted"} for w in runs[0]["workers"]))
+        failed = bool(
+            runs and any(w["state"] in {"failed", "interrupted"} for w in runs[0]["workers"])
+        )
         state = (
             f"{PHASES[phase]}   ·   {count} в работе"
             if count
@@ -536,10 +567,8 @@ class Panel(QMainWindow):
             else "Нет активных задач"
         )
         self.counter.setText(state)
-        self.counter.setStyleSheet("color:#ffa496;background:#472b30" if failed else "")
-        self.last_icon = badge(
-            count, failed, bool(runs and runs[0]["completed"] == runs[0]["count"]), phase
-        )
+        self.counter.setStyleSheet("color:#ff998b" if failed else "")
+        self.last_icon = badge(count, failed)
         self.tray.setIcon(self.last_icon)
         self.tray.setToolTip(f"{self.settings.name} · {self.counter.text()}")
         self.tray.setVisible(self.settings.tray)
@@ -602,7 +631,7 @@ class Panel(QMainWindow):
                         + ", ".join(e["files"])
                     )
         if worker["state"] == "done" and (run["finished"] or run["phase"] != "review"):
-            result = config.read_json(jobs.directory(run_id, index) / "result.json")
+            result = history.read_json(jobs.directory(run_id, index) / "result.json")
             self.copy.setEnabled(bool(result.get("files")))
             text.extend(["", *result["files"], result["report"]])
         if not text:
@@ -614,7 +643,7 @@ class Panel(QMainWindow):
 
     def review_skill(self):
         picked = self.active()
-        draft = config.read_json(jobs.directory(*picked) / "proposal.json")
+        draft = history.read_json(jobs.directory(*picked) / "proposal.json")
         window = QDialog(self)
         window.setWindowTitle("Новый навык Hermes")
         window.resize(650, 460)
@@ -647,21 +676,24 @@ class Panel(QMainWindow):
             QApplication.clipboard().setText(jobs.result(*picked)["patch"])
 
 
-def show(background):
-    config.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (config.STATE / "panel.lock").open("a") as f:
+def show(background, routes=False):
+    history.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (history.STATE / "panel.lock").open("a") as f:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             if not background:
-                (config.STATE / "show").touch()
+                config.atomic(history.STATE / "show", "routes" if routes else "panel")
             return
         app = QApplication(["agent-routes"])
+        app.setDesktopFileName("agent-routes")
         app.setQuitOnLastWindowClosed(False)
         app.setStyle("Fusion")
         app.setStyleSheet(STYLE)
         panel = Panel()
         if not background:
+            if routes:
+                panel.tabs.setCurrentIndex(1)
             panel.show()
         elif not panel.settings.tray or not QSystemTrayIcon.isSystemTrayAvailable():
             return

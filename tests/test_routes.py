@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_routes import config, jobs, workspace
+from agent_routes import config, history, jobs, workspace
 from agent_routes.acp import Agent, ProtocolError
 from agent_routes.jobs import Task
 
@@ -23,9 +23,9 @@ class Case(unittest.TestCase):
         self.batch = home / "batch"
         self.batch.mkdir()
         self.enterContext(
-            patch.multiple(config, HOME=home, STATE=home / "state", CONFIG=home / "config.json")
+            patch.multiple(config, HOME=home, CONFIG=home / "config.json")
         )
-        self.enterContext(patch.object(jobs, "RUNS", home / "runs"))
+        self.enterContext(patch.multiple(history, STATE=home / "state", RUNS=home / "runs"))
         self.enterContext(patch.dict(os.environ, {"CODEX_HOME": str(home / ".codex")}))
         self.settings = config.defaults()
         self.settings.tray = False

@@ -7,7 +7,7 @@ from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from . import config, jobs
+from . import config, history, jobs
 
 server = MCPServer(
     "agent-routes",
@@ -49,7 +49,7 @@ def routes_start(
 @server.tool(annotations=read)
 def routes_status(run_id: RunID | None = None, limit: Annotated[int, Field(ge=1, le=50)] = 10) -> dict:
     """Inspect one run or the latest batches, including workers, active tools, errors and completion counts."""
-    return jobs.status(run_id) if run_id else {"runs": jobs.recent(limit)}
+    return jobs.status(run_id) if run_id else {"runs": history.recent(limit)}
 
 
 @server.tool(annotations=read)
