@@ -1,0 +1,235 @@
+"""Mac boundary tests use local probes and never consume a real provider login."""
+
+import asyncio
+import http.client
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from agent_routes import config, history, jobs, mac_sandbox, panel, relay, workspace
+
+
+class SessionTest(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(
+            patch.multiple(config, HOME=self.home, CONFIG=self.home / "config.json")
+        )
+        self.enterContext(patch.object(history, "RUNS", self.home / "runs"))
+        self.session = panel.Session()
+        self.catalog = self.session.handle({"action": "load"})
+
+    def test_stale_catalog_and_rename(self):
+        previous = panel.Session()
+        previous.handle({"action": "load"})
+        edit = {
+            "group": "targets",
+            "operation": "edit",
+            "key": "other",
+            "original": "glm",
+            "data": self.catalog["targets"]["glm"],
+        }
+        result = self.session.handle({"action": "save", "edit": edit})
+        self.assertEqual(result["routes"]["work-mixed"]["members"], ["other", "neon"])
+        with self.assertRaisesRegex(ValueError, "changed"):
+            previous.handle({"action": "save", "edit": edit})
+
+    def test_inspection_is_locked_and_cancellation_does_not_read_goals(self):
+        settings = config.defaults()
+        settings.projects[str(self.home)] = True
+        config.save(settings)
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
+            run = jobs.start(
+                "work-mixed",
+                self.home,
+                "review",
+                [jobs.Task(goal="private")],
+                host="agy",
+            )
+        key = run["id"]
+        worker = jobs.directory(key, 1)
+        jobs.event(worker, "state", state="done")
+        config.write_json(worker / "result.json", {"report": "Private findings"})
+        rows = self.session.handle({"action": "activity"})["workers"]
+        self.assertEqual(rows[0]["worker"], 2)
+        self.assertEqual(rows[0]["host"], "Antigravity")
+        self.assertNotIn("private", json.dumps(rows).lower())
+        self.assertNotIn("report", panel.inspect(key, 1))
+        self.session.handle({"action": "stopRun", "run": key, "worker": 2})
+        self.assertTrue((jobs.directory(key, 2) / "cancel").exists())
+        jobs.event(jobs.directory(key, 2), "state", state="cancelled")
+        self.assertEqual(panel.inspect(key, 1)["report"], "Private findings")
+
+    def test_separate_relay_tokens_and_model(self):
+        with (
+            relay.local(None, "one", "default", "A") as a,
+            relay.local(None, "two", "high", "B") as b,
+        ):
+            self.assertNotEqual(a, b)
+            for port, token, model in (
+                (a, "B", "one"),
+                (b, "A", "two"),
+                (a, "A", "two"),
+            ):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                conn.request(
+                    "POST",
+                    "/v1/chat/completions",
+                    json.dumps({"model": model}),
+                    {"Authorization": f"Bearer {token}"},
+                )
+                self.assertEqual(conn.getresponse().status, 403)
+                conn.close()
+
+
+@unittest.skipUnless(sys.platform == "darwin", "Requires macOS Seatbelt")
+class IsolationTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(
+            self.enterContext(tempfile.TemporaryDirectory(dir="/private/tmp"))
+        ).resolve()
+        self.home = self.root / "isolated"
+        self.tree = self.root / "проект with spaces"
+        self.home.mkdir()
+        self.tree.mkdir()
+        (self.tree / "input").write_text("ok")
+        (self.root / "login").write_text("deny")
+        (self.tree / "link").symlink_to(self.root / "login")
+
+    def test_seatbelt(self):
+        good = self.enterContext(socket.socket())
+        bad = self.enterContext(socket.socket())
+        for s in (good, bad):
+            s.bind(("127.0.0.1", 0))
+            s.listen()
+        probe = self.root / "probe"
+        code = r"""
+#include <fcntl.h>
+#include <stdlib.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <stdio.h>
+int connect_to(int port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htons(port),
+                                .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    return connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+}
+int main(int argc, char **argv) {
+    if (open("input", O_RDONLY) < 0) return 1;
+    if (open("../login", O_RDONLY) >= 0 || open("link", O_RDONLY) >= 0) return 2;
+    if (open("../login", O_WRONLY) >= 0) return 3;
+    if ((open("input", O_WRONLY) >= 0) != atoi(argv[1])) return 4;
+    if (getenv("PRIVATE_TEST_KEY")) return 5;
+    if (connect_to(atoi(argv[2])) != 0) return 6;
+    if (connect_to(atoi(argv[3])) == 0) return 7;
+    if (execl("/bin/echo", "echo", "bad", NULL) == 0) return 8;
+    puts("isolated");
+    return 0;
+}
+"""
+        subprocess.run(
+            ["cc", "-x", "c", "-", "-o", str(probe)], input=code.encode(), check=True
+        )
+
+        async def run(editable):
+            port = good.getsockname()[1]
+            policy = mac_sandbox.profile(
+                self.home, self.tree, probe, editable, port=port
+            )
+            args = [
+                *policy,
+                str(probe),
+                str(int(editable)),
+                str(port),
+                str(bad.getsockname()[1]),
+            ]
+            async with mac_sandbox.guarded(
+                args, {"HOME": str(self.home)}, self.tree
+            ) as proc:
+                output, _ = await asyncio.wait_for(proc.communicate(), timeout=6)
+                self.assertEqual(proc.returncode, 0)
+                self.assertEqual(output, b"isolated\n")
+
+        with patch.dict(os.environ, {"PRIVATE_TEST_KEY": "hidden"}):
+            asyncio.run(run(False))
+            asyncio.run(run(True))
+
+    def test_preflight_happens_before_run_creation(self):
+        settings = config.defaults()
+        settings.projects[str(self.tree)] = True
+        with (
+            patch.object(config, "load", return_value=settings),
+            patch.object(history, "RUNS", self.root / "runs"),
+            patch.dict(os.environ, {"PATH": ""}, clear=True),
+            self.assertRaisesRegex(ValueError, "agy not found"),
+        ):
+            jobs.start(
+                "work-neon", str(self.tree), "investigate", [jobs.Task(goal="inspect")]
+            )
+        self.assertFalse((self.root / "runs").exists())
+
+    def test_guard_dies_with_supervisor(self):
+        script = """
+import asyncio,sys
+from agent_routes.mac_sandbox import guarded, profile
+async def run():
+    path=sys.argv[1]
+    opts=profile(path,path,"/bin/sleep",False,port=12345)
+    async with guarded([*opts,"/bin/sleep","30"],{"HOME":path},path) as p:
+        print(p.pid,flush=True)
+        await p.wait()
+asyncio.run(run())
+"""
+        import signal
+        import time
+
+        with subprocess.Popen(
+            [sys.executable, "-c", script, str(self.home)], stdout=subprocess.PIPE
+        ) as parent:
+            pid = int(parent.stdout.readline())
+            try:
+                time.sleep(0.5)
+                os.killpg(pid, 0)
+                parent.kill()
+                parent.wait()
+                for _ in range(50):
+                    try:
+                        os.killpg(pid, 0)
+                    except ProcessLookupError:
+                        return
+                    time.sleep(0.05)
+                self.fail("Orphan worker group")
+            finally:
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+    def test_task_local_root(self):
+        async def check(path):
+            token = workspace.worker_root.set(path)
+            try:
+                await asyncio.sleep(0)
+                text = jobs.prompt(
+                    {"phase": "review"},
+                    {
+                        "task": {"goal": "test", "paths": []},
+                        "target": {"kind": "hermes"},
+                    },
+                )
+                self.assertIn(path + "/.agent-routes.diff", text)
+            finally:
+                workspace.worker_root.reset(token)
+
+        async def run():
+            await asyncio.gather(check("/first"), check("/second"))
+
+        asyncio.run(run())
+        self.assertEqual(workspace.worker_root.get(), "/project")

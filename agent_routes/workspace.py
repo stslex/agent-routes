@@ -1,5 +1,6 @@
 """Sanitized workspaces. Git object stores never enter a worker mount."""
 
+import contextvars
 import hashlib
 import os
 import re
@@ -11,6 +12,7 @@ from . import discovery
 
 # Virtual path inside worker isolation, independent of the host checkout.
 PROJECT_ROOT = "/project"
+worker_root = contextvars.ContextVar("worker_root", default=PROJECT_ROOT)
 
 PRIVATE = {
     ".agent-routes.diff",

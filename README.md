@@ -1,6 +1,6 @@
 # Agent Routes
 
-Agent Routes lets Codex, Antigravity, OpenCode 2 and ZCode coordinate local workers through one stdio MCP server. The host plans tasks, reviews patches and verifies results. Workers can run [Hermes](https://hermesagent.com/docs/user-guide/features/acp), [Antigravity](https://antigravity.google/docs/ide/extensions/acp/), Codex or OpenCode 2, including Z.ai GLM models. The optional Qt panel and status tray show progress even while the coordinator is busy.
+Agent Routes lets Codex, Antigravity, OpenCode 2 and ZCode coordinate local workers through one stdio MCP server. The host plans tasks, reviews patches and verifies results. Workers can run [Hermes](https://hermesagent.com/docs/user-guide/features/acp), [Antigravity](https://antigravity.google/docs/ide/extensions/acp/), Codex or OpenCode 2, including Z.ai GLM models. The native macOS app and Linux Qt panel show activity, project access and host connections while the coordinator is busy.
 
 ![Agent Routes showing a synthetic two-worker run](docs/monitor.png)
 
@@ -14,10 +14,11 @@ These presets are editable. A review starts fresh sessions with a read-only file
 
 ## Platform guides
 
-- [Application behavior and macOS porting guide](docs/PORTING.md) covers the UI, worker isolation, discovery, run lifecycle, MCP calls, menu bar JSON and acceptance checks. Worker execution currently requires Linux.
+- [macOS app](docs/MACOS.md) covers installation, native monitoring and settings, the menu bar, worker requirements and in-app updates from [GitHub Releases](https://github.com/stslex/agent-routes/releases).
+- [Routing and porting notes](docs/PORTING.md) cover shared behavior, host permissions, MCP calls, activity data and platform checks.
 - [Nix package and release workflow](docs/NIX.md) covers the locked flake, existing Home Manager imports and publishing a Linux source release independently of macOS.
 
-## Run locally
+## Run locally on Linux
 
 Target platform is Linux with Git, Bubblewrap, user namespaces, Bash, socat, xdg-dbus-proxy and a native client for each selected integration. The desktop uses Qt 6 and a StatusNotifierItem-compatible tray. The English Qt Quick interface follows the system palette and can use local Ryoku colors.
 

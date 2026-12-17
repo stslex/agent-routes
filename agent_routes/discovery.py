@@ -62,7 +62,28 @@ def host_files(host: HostId, home: Path) -> tuple[Path, Path | None]:
 
 
 def which(name: str) -> str | None:
-    return shutil.which(name)
+    found = shutil.which(name)
+    if found or sys.platform != "darwin" or not getattr(sys, "frozen", False):
+        return found
+    if name == "codex":
+        for path in (
+            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+            "/Applications/Codex.app/Contents/Resources/codex",
+        ):
+            if os.access(path, os.X_OK):
+                return path
+    return None
+
+
+def installed(name: str) -> bool:
+    if which(name):
+        return True
+    if sys.platform != "darwin" or not getattr(sys, "frozen", False):
+        return False
+    bundle = {"agy": "Antigravity", "opencode": "OpenCode", "zcode": "ZCode"}.get(name)
+    return bool(bundle and any((p / f"{bundle}.app").is_dir() for p in (
+        Path("/Applications"), Path.home() / "Applications"
+    )))
 
 
 def command(name: str) -> str:

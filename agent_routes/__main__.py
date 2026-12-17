@@ -7,6 +7,14 @@ from pathlib import Path
 
 def main():
     os.umask(0o077)
+    if sys.platform == "darwin" and sys.argv[1:2] == ["_guard"]:
+        from .mac_guard import watch
+
+        sys.exit(watch())
+    if sys.platform == "darwin" and sys.argv[1:] == ["_files"]:
+        from .mac_files import serve
+
+        return serve()
     parser = argparse.ArgumentParser(prog="agent-routes")
     sub = parser.add_subparsers(dest="action", required=True)
     register = sub.add_parser("register")
@@ -22,7 +30,7 @@ def main():
         help="Include local task labels, project names and recent actions",
     )
     sub.add_parser("panel").add_argument("--routes", action="store_true")
-    for name in ("hosts", "tray", "doctor", "sync", "init"):
+    for name in ("_panel", "hosts", "tray", "doctor", "sync", "init"):
         sub.add_parser(name)
     for name in ("status", "cancel", "_worker"):
         p = sub.add_parser(name)
@@ -34,6 +42,10 @@ def main():
             p.add_argument("worker", type=int, nargs="?")
     args = parser.parse_args()
     action = args.action
+    if action == "_panel":
+        from . import panel
+
+        return panel.serve()
     if action == "bar":
         from . import bar
 
@@ -59,6 +71,29 @@ def main():
 
         return asyncio.run(jobs.work(args.run_id))
     if action in ("panel", "tray"):
+        if sys.platform == "darwin" and getattr(sys, "frozen", False):
+            import subprocess
+
+            app = Path(sys.executable).parents[3]
+            command = ["/usr/bin/open"]
+            for name in ("HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                         "CODEX_HOME", "OPENCODE_CONFIG"):
+                if value := discovery.env_path(name):
+                    command += ["--env", f"{name}={value}"]
+            if action == "tray":
+                import fcntl
+
+                try:
+                    with (history.STATE / "panel.lock").open("rb") as lock:
+                        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return
+                except FileNotFoundError:
+                    pass
+                return subprocess.run([*command, "-gj", str(app), "--args", "--tray"], check=True)
+            history.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+            config.atomic(history.STATE / "show", "routes" if args.routes else "panel")
+            return subprocess.run([*command, str(app)], check=True)
         from .desktop import show
 
         return show(action == "tray", routes=action == "panel" and args.routes)

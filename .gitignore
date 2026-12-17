@@ -16,3 +16,6 @@ runs/
 
 /docs/qa/
 /design-qa.md
+.DS_Store
+.build/
+.swiftpm/

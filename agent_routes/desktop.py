@@ -16,7 +16,8 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
 )
 
-from . import activity, clients, config, history, hosts, jobs
+from . import clients, config, history, hosts, jobs
+from . import panel as operations
 
 
 def system_colors():
@@ -51,28 +52,11 @@ def badge(count, failure, ink):
     return QIcon(image)
 
 
-def worker_row(run, worker):
-    live = worker["state"] not in history.DONE
-    end = worker.get("finished_at") or worker["updated"]
-    return {
-        **worker,
-        **activity.details(run, worker),
-        "run": run["id"],
-        "key": f"{run['id']}/{worker['worker']}",
-        "route": run["name"],
-        "host": {"agy": "Antigravity", "opencode": "OpenCode", "zcode": "ZCode"}.get(
-            run.get("host"), "Codex"
-        ),
-        "phase": run["phase"],
-        "live": live,
-        "duration": max(0, int(end - run["created"])),
-        "completed": run["completed"],
-        "count": run["count"],
-        "locked": run["phase"] == "review" and not run["finished"],
-    }
+worker_row = operations.worker_row
 
 
 class Panel(QMainWindow):
+    _update_entry = staticmethod(operations.update_entry)
     catalogChanged = Signal()
     historyChanged = Signal()
     colorsChanged = Signal()
@@ -162,18 +146,7 @@ class Panel(QMainWindow):
     @Slot(str, str, str, "QVariantMap", str, result=str)
     def saveEntry(self, group, key, operation, data, original=None):
         try:
-            key = key.strip()
-            if original is None:
-                original = key
-            if operation == "remove":
-                key = original
-            if operation == "edit" and group in ("routes", "targets"):
-                checked = config.edit_entry(self.settings, group, original, key, data)
-            else:
-                values = self.settings.model_dump()
-                self._update_entry(values, group, key, operation, data)
-                checked = config.Settings.model_validate(values)
-            config.save_catalog(checked, self.settings)
+            checked = operations.save(self.settings, group, key, operation, data, original)
         except ValidationError as exc:
             issue = exc.errors()[0]
             field = str(issue["loc"][-1]).replace("_", " ") if issue["loc"] else ""
@@ -188,55 +161,9 @@ class Panel(QMainWindow):
         self.refresh()
         return ""
 
-    @staticmethod
-    def _update_entry(values, group, key, operation, data):
-        if group == "preferences":
-            for field in ("tray", "name", "timeout_minutes"):
-                values[field] = data[field]
-            return
-        entries = values[group]
-        if operation == "add" and key in entries:
-            raise ValueError("This ID is already in use.")
-        if operation != "add" and key not in entries:
-            raise ValueError("This item no longer exists.")
-        if operation == "remove":
-            del entries[key]
-            if group == "projects":
-                values["access"].pop(key, None)
-        elif group == "projects":
-            if not (Path(key) / ".git").exists() or str(Path(key).resolve()) != key:
-                raise ValueError("Choose the root of a Git repository.")
-            entries[key] = data["allow"]
-            if data.get("access"):
-                values["access"][key] = data["access"]
-            else:
-                values["access"].pop(key, None)
-        else:
-            entries[key] = data
-
     @Slot(str, int, result="QVariantMap")
     def inspect(self, run_id, number):
-        try:
-            path = jobs.directory(run_id, number)
-            run = history.status(run_id)
-            worker = run["workers"][number - 1]
-        except (OSError, ValueError, KeyError, IndexError):
-            return {"issue": "The run is no longer available."}
-        steps, total = activity.event_window(run_id, number)
-        data = {"steps": steps, "total": total}
-        if worker["state"] != "done" or (run["phase"] == "review" and not run["finished"]):
-            return data
-        try:
-            result = history.read_json(path / "result.json")
-            data.update(report=result["report"], changed=result.get("files", []))
-        except (OSError, ValueError, KeyError, TypeError):
-            data["issue"] = "Report unavailable"
-        if worker.get("proposal") == "pending":
-            try:
-                data["draft"] = history.read_json(path / "proposal.json")["content"]
-            except (OSError, ValueError, KeyError, TypeError):
-                data["issue"] = "Skill draft unavailable"
-        return data
+        return operations.inspect(run_id, number)
 
     @Slot(str, int, str, result=str)
     def perform(self, run_id, number, action):

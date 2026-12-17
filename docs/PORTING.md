@@ -1,8 +1,8 @@
-# Agent Routes on macOS
+# Agent Routes platform contract and original porting checklist
 
-Use this guide to reproduce the Linux application on a Mac. Keep the existing Qt Quick UI, route semantics and local data formats. The current release runs workers on Linux only. macOS packaging, client locations and worker isolation still need testing on a Mac.
+For the shipped SwiftUI and AppKit interface, worker differences, and build instructions see [macOS](MACOS.md). This document records the original porting plan and the shared contract. Qt is the Linux interface. The Mac app uses the same operations through `panel.py` and a dedicated `mac_sandbox.py` backend.
 
-## Where to start
+## Original porting plan
 
 1. Install the checkout in a Python 3.12+ virtual environment with `python -m pip install -e '.[desktop]'`. Use a disposable home and test projects. Avoid installing MCP entries into live clients during development.
 2. Run `agent-routes doctor`, `agent-routes hosts`, `agent-routes panel --routes` and `agent-routes bar --details`. These cover discovery, the settings editor and the menu bar data source without a model call.
@@ -97,7 +97,7 @@ For a separate menu bar client, consume `agent-routes bar --watch --details` as 
 - The base feed includes route and worker labels, phase, state, effort, action, file basename and elapsed seconds. The trusted details feed adds project basename, short task label, tool status, usage, start time and up to five recent steps. Use the phase fallback if a title is absent. Never display the goal as the title.
 - Keep prompts, raw arguments, full paths, model IDs, provider errors, reports and credentials out of the bar feed. Use the local panel for details. Keep status reading independent of Qt and provider processes.
 
-## Implementing the macOS backend
+## Backend design requirements
 
 Use `sandbox.backend()` to select a module exposing `REQUIRED_TOOLS` and an async context manager `launch(job, target, level, editable, emit)`. It yields an asyncio subprocess with piped stdin and stdout. It must clean up the entire worker and helpers on normal completion, timeout, cancellation and parent loss.
 

@@ -4,11 +4,10 @@ import json
 import math
 import os
 import stat
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-
-import tomllib
 
 from . import config, discovery, jsonc, nix_runtime
 from .discovery import HostId
@@ -284,7 +283,7 @@ def _verify_before_write(
 
 
 def _inspect(spec: _Spec, executable: object, home: Path) -> _Inspection:
-    which = bool(discovery.which(spec.binary))
+    which = discovery.installed(spec.binary)
     path, sibling, file_exists, pre_issue = _resolve_target(spec, home)
 
     def make(state: State, message: str, detected: bool) -> dict:

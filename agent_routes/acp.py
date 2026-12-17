@@ -6,7 +6,7 @@ import posixpath
 from contextlib import suppress
 
 from .activity import clean, tool_status
-from .workspace import PROJECT_ROOT
+from .workspace import worker_root
 
 MAX_TOOLS = 128
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
@@ -48,14 +48,14 @@ def _tool_files(raw):
         path = item.get("path") if isinstance(item, dict) else None
         if (
             not isinstance(path, str)
-            or not path.startswith(PROJECT_ROOT + "/")
+            or not path.startswith(worker_root.get() + "/")
             or any(ord(c) < 32 for c in path)
         ):
             continue
         norm = posixpath.normpath(path)
-        if not norm.startswith(PROJECT_ROOT + "/"):
+        if not norm.startswith(worker_root.get() + "/"):
             continue
-        rel = clean(norm.removeprefix(PROJECT_ROOT + "/"), 160)
+        rel = clean(norm.removeprefix(worker_root.get() + "/"), 160)
         if (
             rel
             and rel != "."
@@ -188,7 +188,7 @@ class Agent:
         )
         if init.get("protocolVersion") != 1:
             raise ProtocolError("ACP protocol v1 is required")
-        s = await self.call("session/new", cwd=PROJECT_ROOT, mcpServers=[])
+        s = await self.call("session/new", cwd=worker_root.get(), mcpServers=[])
         self.sid = s["sessionId"]
         self.options = s.get("configOptions", [])
         model = target.model if target.kind == "agy" else "custom:route:" + target.model

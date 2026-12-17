@@ -4,10 +4,14 @@ import sys
 
 
 def backend():
+    if sys.platform == "darwin":
+        from . import mac_sandbox
+
+        return mac_sandbox
     if sys.platform != "linux":
         raise ValueError(
             f"Worker isolation is unavailable on {sys.platform}. "
-            "Only Linux workers are supported. No worker was started."
+            "Linux or macOS is required. No worker was started."
         )
     from . import linux_sandbox
 

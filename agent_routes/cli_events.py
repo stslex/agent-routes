@@ -4,7 +4,7 @@ import posixpath
 
 from . import activity, workspace
 from .acp import ProtocolError
-from .workspace import PROJECT_ROOT
+from .workspace import worker_root
 
 REPORT_CAP = 128000
 MAX_FILES = 12
@@ -93,7 +93,7 @@ def _opencode_tool(raw) -> str | None:
 
 def _safe_files(raw_paths) -> list[str]:
     files: list[str] = []
-    prefix = PROJECT_ROOT + "/"
+    prefix = worker_root.get() + "/"
     for path in raw_paths:
         if (
             not isinstance(path, str)
@@ -116,7 +116,7 @@ def _safe_files(raw_paths) -> list[str]:
                 continue
             norm = posixpath.normpath(path)
         else:
-            norm = posixpath.normpath(posixpath.join(PROJECT_ROOT, path))
+            norm = posixpath.normpath(posixpath.join(worker_root.get(), path))
         if not norm.startswith(prefix):
             continue
         rel = norm[len(prefix) :]

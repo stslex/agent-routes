@@ -5,9 +5,8 @@ import os
 import re
 import ssl
 import subprocess
-from urllib.parse import urlsplit
-
 import tomllib
+from urllib.parse import urlsplit
 
 from . import config, discovery, jsonc
 from .acp import ProtocolError

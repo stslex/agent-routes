@@ -1,5 +1,6 @@
 """A job-scoped, one-endpoint Unix socket. The real provider key stays outside."""
 
+import hmac
 import http.client
 import json
 import os
@@ -52,6 +53,9 @@ class Completions(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        key = getattr(self.server, "key", None)
+        if key and not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + key):
+            return self.send_error(403)
         size = int(self.headers.get("Content-Length", 0))
         if self.path != "/v1/chat/completions" or not 0 < size <= 32 * 1024**2:
             return self.send_error(403)
@@ -86,7 +90,26 @@ class Completions(BaseHTTPRequestHandler):
 
 @contextmanager
 def serve(path, credentials, model, level):
-    with Relay(str(path), Completions) as server:
+    with _serve(Relay(str(path), Completions), credentials, model, level):
+        yield
+
+
+class Loopback(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    daemon_threads = True
+    handle_error = Relay.handle_error
+
+
+@contextmanager
+def local(credentials, model, level, key):
+    server = Loopback(("127.0.0.1", 0), Completions)
+    server.key = key
+    with _serve(server, credentials, model, level):
+        yield server.server_address[1]
+
+
+@contextmanager
+def _serve(server, credentials, model, level):
+    with server:
         server.credentials = credentials
         server.model = model
         server.level = level

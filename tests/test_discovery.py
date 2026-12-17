@@ -95,7 +95,7 @@ class DiscoveryTest(unittest.TestCase):
         settings.projects[str(self.home)] = False
         config.save(settings)
         with (
-            patch.object(sys, "platform", "darwin"),
+            patch.object(sys, "platform", "unsupported"),
             patch.object(jobs, "launch_cli") as launch,
         ):
             with (
@@ -103,7 +103,7 @@ class DiscoveryTest(unittest.TestCase):
                 redirect_stdout(io.StringIO()) as out,
             ):
                 __main__.main()
-            self.assertIn("Worker isolation is unavailable on darwin", out.getvalue())
+            self.assertIn("Worker isolation is unavailable on unsupported", out.getvalue())
             self.assertNotIn("bwrap", out.getvalue())
             self.assertEqual(len(hosts.detect("/app")), 4)
             self.assertEqual(history.recent(), [])

@@ -7,11 +7,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
-
-import tomllib
 
 from agent_routes import (
     clients,

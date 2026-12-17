@@ -1,0 +1,273 @@
+import AppKit
+import SwiftUI
+
+struct Integration: Codable, Equatable {
+    var name = ""
+    var kind = "hermes"
+    var model = ""
+    var profile = "work"
+    var effort = "high"
+    var deep = "max"
+
+    static let kinds = ["hermes", "agy", "codex", "opencode", "zai"]
+    static func label(_ id: String) -> String {
+        ["hermes": "Hermes", "agy": "Antigravity", "codex": "Codex", "opencode": "OpenCode 2",
+         "zai": "Z.ai", "host-opencode": "OpenCode 2", "host-zcode": "ZCode"][id] ?? id
+    }
+    var levels: [String] {
+        let options = ["low", "medium", "high", "xhigh"]
+        switch kind {
+        case "codex": return options
+        case "opencode": return ["default"] + options + ["max"]
+        case "zai": return ["default"]
+        default: return options + ["max"]
+        }
+    }
+}
+
+struct Route: Codable, Equatable {
+    var name = ""
+    var members: [String] = []
+    var limit = 2
+    var enabled = true
+}
+
+struct Catalog: Codable, Equatable {
+    var name = "Agent Routes"
+    var targets: [String: Integration] = [:]
+    var routes: [String: Route] = [:]
+    var projects: [String: Bool] = [:]
+    var access: [String: [String]] = [:]
+    var timeout_minutes = 30
+    var tray = true
+}
+
+struct Host: Decodable, Identifiable {
+    let id, name, path, state, message: String
+}
+
+struct Step: Decodable {
+    let time: Double
+    let tool, file, state: String
+}
+
+struct Details: Decodable {
+    let root, report, draft, patch, sha256, issue: String?
+    let steps: [Step]?
+    let changed: [String]?
+    let total: Int?
+}
+
+struct Worker: Decodable, Identifiable {
+    let key, run, name, host, project, route, task, phase, state, effort: String
+    let model, tool, error, proposal: String?
+    let worker, count, completed, used, size, duration: Int
+    let live, locked: Bool
+    let started: Double
+    let steps: [Step]
+    var id: String { key }
+    var origin: String { "\(host)  →  \(project)  ·  \(route)" }
+    var color: Color {
+        switch state {
+        case "done": return .green
+        case "failed", "interrupted": return .red
+        case "cancelled": return .secondary
+        default: return .accentColor
+        }
+    }
+    var symbol: String {
+        switch state {
+        case "done": return "checkmark.circle.fill"
+        case "failed", "interrupted": return "exclamationmark.triangle.fill"
+        case "cancelled": return "stop.circle"
+        default: return "waveform.circle.fill"
+        }
+    }
+    var elapsed: String {
+        let seconds = live ? max(0, Int(Date().timeIntervalSince1970 - started)) : duration
+        return seconds >= 3600 ? String(format: "%d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)
+                               : String(format: "%d:%02d", seconds/60, seconds%60)
+    }
+}
+
+struct Snapshot: Decodable {
+    var workers: [Worker] = []
+    var failed = false
+    var active: Int { workers.filter(\.live).count }
+    var menu: [Worker] { Array(workers.prefix(max(6, active))) }
+}
+
+struct Problem: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+private struct Reply<T: Decodable>: Decodable {
+    let value: T?
+    let error: String?
+}
+
+// One serialized request at a time. Never retry a write when a reply is lost.
+actor Engine {
+    private var process: Process?
+    private var input: FileHandle?
+    private var output: FileHandle?
+    private var buffer = Data()
+    static let cli = Bundle.main.resourceURL!.appendingPathComponent("engine/agent-routes")
+    let executable: URL
+    let environment: [String: String]?
+    init(executable: URL = Engine.cli, environment: [String: String]? = nil) {
+        self.executable = executable
+        self.environment = environment
+    }
+
+    private func start() throws {
+        let child = Process(), requests = Pipe(), replies = Pipe()
+        child.executableURL = executable
+        child.environment = environment ?? ProcessInfo.processInfo.environment
+        child.arguments = ["_panel"]
+        child.currentDirectoryURL = URL(fileURLWithPath: "/")
+        child.standardInput = requests
+        child.standardOutput = replies
+        child.standardError = FileHandle.nullDevice
+        try child.run()
+        process = child
+        input = requests.fileHandleForWriting
+        output = replies.fileHandleForReading
+        buffer.removeAll()
+    }
+
+    func call<T: Decodable>(_ action: String, _ args: [String: Any] = [:]) throws -> T {
+        if process?.isRunning != true { try start() }
+        var body = args
+        body["action"] = action
+        let request = try JSONSerialization.data(withJSONObject: body)
+        try input?.write(contentsOf: request + Data([10]))
+        while !buffer.contains(10) {
+            guard let output else { throw Problem("Missing engine output.") }
+            var descriptor = pollfd(fd: output.fileDescriptor, events: Int16(POLLIN), revents: 0)
+            guard poll(&descriptor, 1, 15000) > 0 else {
+                process?.terminate()
+                process = nil
+                throw Problem("The local engine timed out. Reload to reconnect.")
+            }
+            let part = output.availableData
+            guard !part.isEmpty else {
+                process = nil
+                throw Problem("The local engine stopped. Reload and check the settings.")
+            }
+            buffer.append(part)
+        }
+        let end = buffer.firstIndex(of: 10)!
+        let line = buffer[..<end]
+        buffer.removeSubrange(...end)
+        let reply = try JSONDecoder().decode(Reply<T>.self, from: line)
+        guard let value = reply.value else { throw Problem(reply.error ?? "Missing reply.") }
+        return value
+    }
+}
+
+enum Page: String, CaseIterable, Identifiable {
+    case activity = "Activity", routes = "Routes", targets = "Integrations"
+    case projects = "Projects", hosts = "MCP Hosts", preferences = "Settings"
+    var id: Self { self }
+    var symbol: String {
+        switch self {
+        case .activity: return "waveform.path.ecg"
+        case .routes: return "point.3.connected.trianglepath.dotted"
+        case .targets: return "cpu"
+        case .projects: return "folder"
+        case .hosts: return "cable.connector"
+        case .preferences: return "gearshape"
+        }
+    }
+}
+
+@MainActor
+final class Store: ObservableObject {
+    let engine = Engine()
+    @Published var catalog = Catalog()
+    @Published var loaded = false
+    @Published var hosts: [Host] = []
+    @Published var snapshot = Snapshot()
+    @Published var selection: String?
+    @Published var details: Details?
+    @Published var page: Page = .activity
+    @Published var issue: String?
+    @Published var notice: String?
+    var selected: Worker? { snapshot.workers.first { $0.key == selection } }
+    var reveal: (Page) -> Void = { _ in }
+
+    func load() async {
+        do {
+            catalog = try await engine.call("load")
+            loaded = true
+            hosts = try await engine.call("hosts")
+            issue = nil
+        } catch { issue = error.localizedDescription }
+    }
+
+    func refresh() async {
+        do {
+            snapshot = try await engine.call("activity")
+            if selected == nil {
+                selection = snapshot.workers.first?.id
+                details = nil
+            }
+            if page == .activity, let worker = selected,
+               worker.live || details == nil || worker.state != lastState ||
+                worker.locked != lastLocked || worker.proposal != lastProposal {
+                await inspect(worker)
+            }
+        } catch { issue = error.localizedDescription }
+    }
+
+    private var lastState = ""
+    private var lastLocked = false
+    private var lastProposal: String?
+    func inspect(_ worker: Worker) async {
+        do {
+            let info: Details = try await engine.call("inspect", worker.args)
+            if worker.id == selection {
+                details = info
+                lastState = worker.state
+                lastLocked = worker.locked
+                lastProposal = worker.proposal
+            }
+        } catch { issue = error.localizedDescription }
+    }
+
+    func select(_ worker: Worker) {
+        selection = worker.id
+        details = nil
+        Task { await inspect(worker) }
+    }
+
+    func perform(_ action: String, _ args: [String: Any] = [:]) {
+        Task {
+            do {
+                if action == "install" {
+                    hosts = try await engine.call(action, args)
+                    notice = "MCP installed. Start a new session in the host."
+                } else {
+                    let _: Bool = try await engine.call(action, args)
+                    if action == "sync" { notice = "Route skills are up to date." }
+                    details = nil
+                    await refresh()
+                }
+            } catch { issue = error.localizedDescription }
+        }
+    }
+
+    func save<T: Encodable>(_ group: String, original: String?, key: String, value: T, remove: Bool = false) async throws {
+        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
+        let edit: [String: Any] = ["group": group, "operation": remove ? "remove" : original == nil ? "add" : "edit",
+                                   "original": original ?? key, "key": key, "data": object]
+        catalog = try await engine.call("save", ["edit": edit])
+    }
+}
+
+extension Worker {
+    var args: [String: Any] { ["run": run, "worker": worker] }
+}
