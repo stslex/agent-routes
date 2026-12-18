@@ -51,15 +51,26 @@ Choose **Test connection** beside a saved Antigravity integration. Select a host
 
 The login relay reads the current access token and account ID in the supervisor at job start. It never writes to the login file or copies the login to Hermes. Only a temporary per-job key reaches the client. The relay accepts the selected model at one loopback endpoint, pins reasoning effort and forwards Responses requests to ChatGPT over HTTPS. Refresh expired credentials in Codex CLI before retrying. This mode uses no named profile, saved skills or skill drafts.
 
+For paid Hermes API use, leave **Use Codex CLI login** off and select the profile configured for OpenAI Responses, such as `default`. Check the integration and its route preview before launching. A paid default profile can coexist with a separate integration that uses ChatGPT. On macOS, setting `AGENT_ROUTES_NO_PROFILE_SKILLS=1` on the MCP server excludes personal profile skills and removes the skills toolset for isolated comparisons.
+
 ## Antigravity with Google sign-in
 
-Install the [standalone CLI](https://formulae.brew.sh/cask/antigravity-cli) with `brew install --cask antigravity-cli`. Run `agy login --status` and, if needed, `agy login` in Terminal. In **Integrations** edit Antigravity, select **Use agy Google login** and save. Enable the route and grant Antigravity access only to the intended projects. This uses the [CLI's Google account](https://antigravity.google/docs/install/) and its model quota.
+Both login modes use the standalone command `agy acp`. ACP is the protocol. **Login** determines the account, available models and quota. To compare local prerequisites without editing the saved integration or opening a network session, run the following checks.
+
+```sh
+"$cli" doctor --host codex --integration neon --project "$PWD" --agy-login google
+"$cli" doctor --host codex --integration neon --project "$PWD" --agy-login gemini
+```
+
+Omit `--agy-login` to check the saved mode. The override applies only to the local check, including its project grant evaluation. It never switches the worker used by a route.
+
+Install the [standalone CLI](https://formulae.brew.sh/cask/antigravity-cli) with `brew install --cask antigravity-cli`. Run `agy login --status` and, if needed, `agy login` in Terminal. In **Integrations** edit Antigravity, choose **Login → Google login (agy)**, select a model ID for that account and save. Enable the route and grant Antigravity access only to the intended projects. This uses the [CLI's Google account](https://antigravity.google/docs/install/) and its model quota.
 
 Google login is opt-in. The app verifies the Google signature of the native CLI before launching it. The CLI can run Apple's `/usr/bin/security` to use the login keychain. Inside the worker sandbox only this tool can read the entire encrypted `login.keychain-db` file. macOS controls access to individual items. The sandbox cannot restrict the tool to a single Google entry. Only use this mode with a trusted CLI. Agent Routes passes no API key in this mode and does not copy the keychain. If login fails, check `agy login --status` and unlock the login keychain.
 
 The CLI login marker and keychain file cannot establish which Google account is active. Agent Routes therefore refuses to pin that login for restricted projects or reuse it for a worker retry. Keep existing project restrictions in place. A fresh request requires a new review of the account and its quota.
 
-With the switch off, existing integrations continue to use Gemini API mode. Provide `GEMINI_API_KEY` to the MCP server through the host environment. API charges may apply. This mode does not enable the Keychain helper. The worker never switches authentication modes automatically.
+Existing integrations without Google login retain **Gemini API key** mode. Provide `GEMINI_API_KEY` to the MCP server through the host environment. API charges may apply. This mode does not enable the Keychain helper. The worker never switches authentication modes automatically.
 
 ## Worker boundary
 

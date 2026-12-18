@@ -1,6 +1,8 @@
 import asyncio
 import hashlib
 import json
+import os
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -67,6 +69,14 @@ class WorkerIdentityTest(unittest.TestCase):
             "review_role": route.role("glm") if phase == "review" else None,
         }
         return identity.record(info, spec, recipient or self.recipient, self.settings, batch)
+
+    def test_mac_hermes_retry_rejects_reenabled_profile_skills(self):
+        batch, _ = self.prepare()
+        with patch.object(sys, "platform", "darwin"), patch.dict(os.environ, AGENT_ROUTES_NO_PROFILE_SKILLS="1"):
+            isolated = self.record(batch)
+            self.assertEqual(identity.reason(isolated, self.record(batch)), "")
+            del os.environ["AGENT_ROUTES_NO_PROFILE_SKILLS"]
+            self.assertIn("settings", identity.reason(isolated, self.record(batch)))
 
     def test_git_normalized_bytes_and_executable_bit(self):
         (self.project / ".gitattributes").write_text("*.txt text\n")

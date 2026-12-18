@@ -20,14 +20,34 @@ final class AppTests: XCTestCase {
         let legacy = Data("""
         {"name":"Antigravity","kind":"agy","profile":"work","model":"gemini-4-neon","effort":"high","deep":"xhigh"}
         """.utf8)
-        var target = try JSONDecoder().decode(Integration.self, from: legacy)
-        XCTAssertNil(target.google_login)
-        XCTAssertEqual(target.levels.last, "max")
-        let advertised = ModelChoice(id: target.model, name: "Fixture", source: .listing, levels: ["max"])
-        XCTAssertEqual(ModelRules.allowedLevels(for: target, choice: advertised), ["max"])
-        target.google_login = true
-        let saved = try JSONEncoder().encode(target)
-        XCTAssertEqual(try JSONDecoder().decode(Integration.self, from: saved).google_login, true)
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        let saved = try decoder.decode(Integration.self, from: legacy)
+        var draft = saved
+        XCTAssertNil(saved.google_login)
+        XCTAssertEqual(saved.antigravityLogin, .geminiAPIKey)
+        XCTAssertEqual(saved.antigravityLogin.rawValue, "Gemini API key")
+        XCTAssertEqual(saved.antigravityLogin.quotaSource, "Gemini API quota and billing")
+        XCTAssertEqual(saved.levels.last, "max")
+        let advertised = ModelChoice(id: saved.model, name: "Fixture", source: .listing, levels: ["max"])
+        XCTAssertEqual(ModelRules.allowedLevels(for: saved, choice: advertised), ["max"])
+
+        draft.name = "Renamed"
+        let renamed = try decoder.decode(Integration.self, from: encoder.encode(draft))
+        XCTAssertNil(renamed.google_login)
+
+        draft.antigravityLogin = .google
+        let google = try decoder.decode(Integration.self, from: encoder.encode(draft))
+        XCTAssertEqual(google.google_login, true)
+        XCTAssertEqual(google.antigravityLogin, .google)
+        XCTAssertEqual(google.antigravityLogin.rawValue, "Google login (agy)")
+        XCTAssertEqual(google.antigravityLogin.quotaSource, "Google account quota")
+        XCTAssertNil(saved.google_login)
+
+        draft.antigravityLogin = .geminiAPIKey
+        let gemini = try decoder.decode(Integration.self, from: encoder.encode(draft))
+        XCTAssertEqual(gemini.google_login, false)
+        XCTAssertEqual(gemini.antigravityLogin, .geminiAPIKey)
     }
 
     func testLegacyRouteDefaultsToIndependentReviewAfterImplementation() throws {

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from urllib.parse import urlsplit
 
@@ -161,6 +162,10 @@ def credentials(target):
     return endpoint, token, tls
 
 
+def hermes_profile_skills():
+    return sys.platform != "darwin" or os.getenv("AGENT_ROUTES_NO_PROFILE_SKILLS") != "1"
+
+
 def hermes_settings(model_id, level, base, *, responses=False):
     model = {"provider": "route", "default": model_id, "base_url": base}
     source = {
@@ -177,7 +182,9 @@ def hermes_settings(model_id, level, base, *, responses=False):
         "agent": {"reasoning_effort": level},
         # A disposable ACP session needs no paid title request after its final answer.
         "auxiliary": {"title_generation": {"enabled": False}},
-        "platform_toolsets": {"acp": ["file", "skills", "no_mcp"]},
+        "platform_toolsets": {
+            "acp": ["file", "skills", "no_mcp"] if hermes_profile_skills() else ["file", "no_mcp"]
+        },
         "memory": {"memory_enabled": False, "user_profile_enabled": False},
     }
 

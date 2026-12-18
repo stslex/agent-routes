@@ -134,7 +134,10 @@ def resolve(key, target, *, prepare=False):
                 recipient.auth = "Gemini API key"
                 recipient.budget = "Gemini API"
                 if not os.getenv("GEMINI_API_KEY"):
-                    recipient.issue = "GEMINI_API_KEY missing in this environment. Set it in the MCP host and restart."
+                    recipient.issue = (
+                        "Gemini API mode needs GEMINI_API_KEY in the MCP host. "
+                        "Only unrestricted projects can use Google login in Integrations for agy acp."
+                    )
             else:
                 recipient.auth = "Antigravity sign-in (system keyring)"
         else:

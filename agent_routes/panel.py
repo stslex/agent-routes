@@ -309,7 +309,13 @@ class Session:
             host = request.get("host", "agy")
             if host not in hosts.BY_ID:
                 raise ValueError("Choose a supported host.")
-            return diagnostics.test_connection(request["integration"], request.get("project"), host=host)
+            saved = None
+            if self.catalog is not None:
+                saved = config.load()
+                if self.catalog != saved:
+                    raise ValueError("Reload settings before checking the saved login and project grants.")
+            return diagnostics.test_connection(request["integration"], request.get("project"),
+                                               host=host, settings=saved)
         if action == "preview":
             return preview(request["project"], request["route"], request["host"], request["phase"],
                            catalog=self.catalog)

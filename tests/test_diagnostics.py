@@ -127,6 +127,7 @@ class DiagnosticsTest(unittest.TestCase):
             patch.object(mac_sandbox, "SANDBOX", str(sandbox)),
             patch.dict(os.environ, {"GEMINI_API_KEY": "fixture-api-key"}),
             patch.object(diagnostics, "_probe", return_value=b"") as probe,
+            patch.object(mac_sandbox, "verify_antigravity") as signature,
         ):
             rows = self.result()
             self.assertEqual(rows["auth"]["status"], "ok")
@@ -139,8 +140,13 @@ class DiagnosticsTest(unittest.TestCase):
             for call in probe.call_args_list[1:]:
                 self.assertEqual(call.args[0][-2], str(native))
                 self.assertNotIn("network", call.args[0][-3])
+            signature.assert_not_called()
             self.settings.targets["neon"].google_login = True
-            self.assertEqual(self.result()["auth"]["status"], "missing")
+            rows = self.result()
+            self.assertEqual(rows["auth"]["status"], "missing")
+            self.assertEqual(rows["google_signature"]["status"], "ok")
+            signature.assert_called_once_with(str(native))
+            signature.side_effect = ValueError("private-signature-error")
             for path in (
                 self.home / "Library/Application Support/Antigravity/credential-user-scope",
                 self.home / "Library/Keychains/login.keychain-db",
@@ -148,13 +154,55 @@ class DiagnosticsTest(unittest.TestCase):
                 path.parent.mkdir(parents=True)
                 path.touch()
             with patch.dict(os.environ, {"PATH": str(self.home)}, clear=True):
-                self.assertEqual(self.result()["auth"]["status"], "ok")
+                rows = self.result()
+                self.assertEqual(rows["auth"]["status"], "ok")
+                self.assertEqual(rows["google_signature"]["status"], "failed")
+                self.assertNotIn("private-signature-error", str(rows))
             native.unlink()
             probe.reset_mock()
             rows = self.result()
             self.assertEqual(rows["mac_wrapper"]["status"], "failed")
+            self.assertEqual(rows["google_signature"]["status"], "unchecked")
             self.assertEqual(rows["version"]["status"], "unchecked")
             probe.assert_called_once()
+
+    def test_login_override_checks_effective_grant_without_editing_catalog(self):
+        with (
+            patch.object(sys, "platform", "darwin"),
+            patch.object(diagnostics, "_mac_prefix", return_value=None),
+            patch.object(mac_sandbox, "google_paths", return_value=()) as login,
+        ):
+            target = self.settings.targets["neon"]
+            pin = permissions.resolve("neon", target).fingerprint
+            self.settings.policies[self.project] = config.ProjectPolicy(workers={"neon": pin})
+            saved = self.settings.model_dump()
+            report = diagnostics.test_connection("neon", self.project, settings=self.settings, agy_login="google")
+            rows = {row["id"]: row for row in report["checks"]}
+            self.assertIn("saved login mode is Gemini API key", rows["login"]["detail"])
+            self.assertIn("Checking Google login", rows["login"]["detail"])
+            self.assertEqual(rows["auth"]["status"], "ok")
+            self.assertEqual(rows["recipient_grant"]["status"], "failed")
+            login.assert_called_once()
+            self.assertEqual(self.settings.model_dump(), saved)
+            self.assertEqual(self.result(self.project)["auth"]["status"], "missing")
+
+    def test_doctor_gemini_override_is_local_only(self):
+        self.settings.targets["neon"].google_login = True
+        config.save(self.settings)
+        saved = config.CONFIG.read_bytes()
+        argv = ["agent-routes", "doctor", "--integration", "neon", "--agy-login", "gemini"]
+        with (
+            patch.object(sys, "platform", "darwin"),
+            patch.object(diagnostics, "_mac_prefix", return_value=None),
+            patch.object(mac_sandbox, "google_paths") as login,
+        ):
+            for options in ([], ["--json"]):
+                with patch.object(sys, "argv", argv + options), redirect_stdout(io.StringIO()) as output:
+                    __main__.main()
+                self.assertIn("Checking Gemini API key", output.getvalue())
+                self.assertIn("GEMINI_API_KEY", output.getvalue())
+            login.assert_not_called()
+        self.assertEqual(config.CONFIG.read_bytes(), saved)
 
     def test_macos_never_runs_the_client_when_sandbox_fails(self):
         sandbox = self.home / "sandbox-exec"
@@ -207,6 +255,15 @@ class DiagnosticsTest(unittest.TestCase):
             invalid = session.handle({**request, "integration": str(self.home)})
             self.assertEqual(invalid["checks"][0]["id"], "integration")
             self.assertNotIn(str(self.home), json.dumps(invalid))
+
+    def test_panel_rejects_changed_saved_login_before_displaying_local_checks(self):
+        config.save(self.settings)
+        session = panel.Session()
+        session.handle({"action": "load"})
+        self.settings.targets["neon"].google_login = True
+        config.save(self.settings)
+        with self.assertRaisesRegex(ValueError, "Reload settings"):
+            session.handle({"action": "test_connection", "integration": "neon"})
 
     def test_invalid_settings_and_indeterminate_help_do_not_leak_details(self):
         config.CONFIG.write_text('{"targets": "fixture-secret"}')

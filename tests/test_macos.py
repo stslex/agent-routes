@@ -10,9 +10,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from unittest.mock import patch
+
+import yaml
 
 from agent_routes import (
     __main__,
@@ -215,6 +217,49 @@ int main(int argc, char **argv) {
         with patch.dict(os.environ, {"PRIVATE_TEST_KEY": "hidden"}):
             asyncio.run(run(False))
             asyncio.run(run(True))
+
+    def test_synthetic_hermes_review_excludes_personal_skills(self):
+        skills = self.home / ".hermes/skills"
+        skills.mkdir(parents=True)
+        job = self.root / "job"
+        (job / "workspace").mkdir(parents=True)
+        target = config.Target(name="Hermes", kind="hermes", model="fixture", profile="default")
+
+        @asynccontextmanager
+        async def capture(args, env, cwd):
+            profile = Path(env["HOME"]) / ".hermes/profiles/work"
+            settings = yaml.safe_load((profile / "config.yaml").read_text())
+            yield (
+                "skills" in settings["platform_toolsets"]["acp"],
+                (profile / "skills").is_symlink(),
+                any(str(skills) in arg for arg in args),
+            )
+
+        async def check():
+            async with mac_sandbox.launch(job, target, "xhigh", False, None) as flags:
+                return flags
+
+        with (
+            patch.object(config, "HOME", self.home),
+            patch.object(mac_sandbox.discovery, "binary", return_value="/example/hermes"),
+            patch.object(mac_sandbox, "guarded", capture),
+            patch.object(relay, "local", return_value=nullcontext(1234)),
+            patch.dict(os.environ, {}, clear=True),
+        ):
+            self.assertEqual(asyncio.run(check()), (True, True, True))
+            os.environ["AGENT_ROUTES_NO_PROFILE_SKILLS"] = "1"
+            self.assertEqual(asyncio.run(check()), (False, False, False))
+            # A console script in a venv rooted at the profile would put
+            # personal files inside the sandbox's recursive runtime grant.
+            runtime = skills.parent
+            (runtime / "bin").mkdir()
+            (runtime / "bin/python").touch()
+            (runtime / "pyvenv.cfg").touch()
+            with (
+                patch.object(mac_sandbox.discovery, "binary", return_value=str(runtime / "bin/hermes")),
+                self.assertRaisesRegex(ValueError, "separate from its profile"),
+            ):
+                asyncio.run(check())
 
     def test_google_and_api_modes_never_fall_back(self):
         user = self.root / "user"

@@ -44,6 +44,8 @@ def main():
     models.add_argument("--refresh", action="store_true", help="May contact your provider and consume quota")
     doctor = sub.add_parser("doctor")
     doctor.add_argument("--integration", help="Saved Antigravity integration ID")
+    doctor.add_argument("--agy-login", choices=("google", "gemini"),
+                        help="Check an agy acp login mode on macOS without changing saved settings")
     doctor.add_argument("--host", choices=["agy", "codex", "opencode", "zcode"], default="agy",
                         help="Coordinating host to check (default: agy)")
     doctor.add_argument("--project", help="Saved project root for grant checks")
@@ -161,7 +163,8 @@ def main():
         from . import diagnostics
 
         if args.json:
-            result = diagnostics.test_connection(args.integration, args.project, select_default=True, host=args.host)
+            result = diagnostics.test_connection(args.integration, args.project, select_default=True,
+                                                 host=args.host, agy_login=args.agy_login)
             print(json.dumps(result, indent=2))
             return
         try:
@@ -194,7 +197,8 @@ def main():
             else [key for key, target in info.targets.items() if target.kind == "agy"]
         )
         for integration in integrations:
-            result = diagnostics.test_connection(integration, args.project, settings=info, host=args.host)
+            result = diagnostics.test_connection(integration, args.project, settings=info, host=args.host,
+                                                 agy_login=args.agy_login)
             label = integration if integration in info.targets else "Antigravity"
             print(f"\n{label} · {result['environment']['platform']} · local checks")
             for check in result["checks"]:

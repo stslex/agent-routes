@@ -100,8 +100,9 @@ def _auth(add, target, platform):
         elif os.getenv("GEMINI_API_KEY"):
             add("auth", "ok", "GEMINI_API_KEY is set in this environment.")
         else:
-            add("auth", "missing", "GEMINI_API_KEY is absent from this environment.",
-                "Set GEMINI_API_KEY in the environment that launches Agent Routes.")
+            add("auth", "missing", "Gemini API mode requires GEMINI_API_KEY in this environment.",
+                "Set GEMINI_API_KEY in the MCP host environment. Only unrestricted projects "
+                "can use Google login in Integrations instead.")
     elif platform == "linux":
         if target.google_login:
             add("auth", "failed", "This Google login option requires macOS.",
@@ -224,7 +225,24 @@ def _linux_prefix(executable):
     return [*command, "--", executable]
 
 
-def test_connection(integration, project=None, *, settings=None, select_default=False, host="agy", source="local"):
+def _google_signature(add, prefix):
+    from . import mac_sandbox
+
+    if not prefix:
+        add("google_signature", "unchecked", "No usable isolated CLI for the Google signature check.",
+            "Check the CLI installation and worker isolation.")
+        return
+    try:
+        mac_sandbox.verify_antigravity(prefix[-1])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        add("google_signature", "failed", "Could not verify the required Google signature.",
+            "Use the Google-signed Antigravity CLI and check the installation.")
+    else:
+        add("google_signature", "ok", "The CLI meets the Google signature requirement.")
+
+
+def test_connection(integration, project=None, *, settings=None, select_default=False, host="agy",
+                    source="local", agy_login=None):
     """Inspect saved local readiness without starting an ACP session."""
     platform = {"darwin": "macos", "linux": "linux"}.get(sys.platform, "unsupported")
     checks = []
@@ -250,6 +268,18 @@ def test_connection(integration, project=None, *, settings=None, select_default=
             "Select an Antigravity integration in the saved catalog.")
         return result
 
+    if agy_login is not None and (platform != "macos" or agy_login not in ("google", "gemini")):
+        add("login", "failed", "The login override requires macOS and a supported mode.")
+        return result
+    if platform == "macos":
+        saved = "Google login" if target.google_login else "Gemini API key"
+        detail = f"agy acp · saved login mode is {saved}."
+        if agy_login is not None:
+            target = target.model_copy(update={"google_login": agy_login == "google"})
+            settings = settings.model_copy(update={"targets": {**settings.targets, integration: target}})
+            mode = "Google login" if target.google_login else "Gemini API key"
+            detail += f" Checking {mode} for this invocation only."
+        add("login", "ok", detail)
     _host_registration(add, host)
     try:
         executable = discovery.command("agy")
@@ -263,6 +293,8 @@ def test_connection(integration, project=None, *, settings=None, select_default=
     prefix = None
     if platform == "macos":
         prefix = _mac_prefix(add, executable)
+        if target.google_login:
+            _google_signature(add, prefix)
     elif platform == "linux" and executable:
         prefix = _linux_prefix(executable)
     if prefix is None:

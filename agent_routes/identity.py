@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-from . import workspace
+from . import clients, workspace
 from .history import read_json
 from .permissions import digest
 
@@ -36,6 +36,13 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _TREE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
+def target_inputs(target):
+    """Include process-level restrictions in preview and retry comparisons."""
+    if target["kind"] == "hermes" and not clients.hermes_profile_skills():
+        return {**target, "profile_skills": False}
+    return target
+
+
 def record(info, spec, recipient, settings, batch: Path) -> dict:
     """Build an identity from canonical run info, a validated worker and its prepared batch."""
     project = info["project"]  # The launch resolves the project before storing run.json.
@@ -50,7 +57,7 @@ def record(info, spec, recipient, settings, batch: Path) -> dict:
         grants = {"hosts": sorted(set(policy.hosts)), "workers": policy.workers}
     settings_digest = digest({
         "route": route.model_dump(exclude={"public_instructions"}),
-        "target": spec["target"],
+        "target": target_inputs(spec["target"]),
         "grants": grants,
         "timeout": info["timeout"],
     })

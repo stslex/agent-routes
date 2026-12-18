@@ -148,11 +148,11 @@ def _evaluate(settings, project, route, phase, tasks, base, competing, host, *, 
         [host, project, route, phase, competing, base if phase == "review" else None,
          [spec["task"] for spec in specs]],
         [settings.routes[route].model_dump(exclude={"public_instructions"}),
-         [[spec["integration"], spec["target"], spec["level"]] for spec in specs]],
+         [[spec["integration"], identity.target_inputs(spec["target"]), spec["level"]] for spec in specs]],
         [policy.model_dump() if policy else None, {k: item.fingerprint for k, item in recipients.items()}],
     )
-    identity = ".".join(permissions.digest(section)[:32] for section in sections)
-    return specs, recipients, identity
+    plan_id = ".".join(permissions.digest(section)[:32] for section in sections)
+    return specs, recipients, plan_id
 
 
 def _root(project):

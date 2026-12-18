@@ -2,6 +2,33 @@ import AppKit
 import ServiceManagement
 import SwiftUI
 
+extension Integration {
+    var clientDescription: String {
+        switch kind {
+        case "agy": return "Antigravity · ACP · " + antigravityLogin.rawValue
+        case "hermes": return usesCodex ? "Hermes · Codex login" : "Hermes · Profile " + profile
+        default: return Self.label(kind)
+        }
+    }
+
+    enum AntigravityLogin: String {
+        case google = "Google login (agy)"
+        case geminiAPIKey = "Gemini API key"
+
+        var quotaSource: String {
+            switch self {
+            case .google: return "Google account quota"
+            case .geminiAPIKey: return "Gemini API quota and billing"
+            }
+        }
+    }
+
+    var antigravityLogin: AntigravityLogin {
+        get { google_login == true ? .google : .geminiAPIKey }
+        set { google_login = newValue == .google }
+    }
+}
+
 private struct Edit: Identifiable {
     let id = UUID()
     let original: String?
@@ -51,7 +78,7 @@ struct Library: View {
                 Section("Worker clients") {
                     ForEach(store.catalog.targets.keys.sorted(), id: \.self) { key in
                         if let target = store.catalog.targets[key] {
-                            let label = target.codex_login == true ? "Hermes via Codex" : Integration.label(target.kind)
+                            let label = target.clientDescription
                             let effort = Integration.Phase.allCases.map { phase in
                                 "\(phase.label): \(target.effectiveEffort(for: phase))"
                             }.joined(separator: "  ·  ")
@@ -413,14 +440,24 @@ private struct Editor: View {
                     ForEach(Integration.kinds, id: \.self) { Text(Integration.label($0)).tag($0) }
                 }
                 if target.kind == "agy" {
-                    Toggle("Use agy Google login", isOn: Binding(
-                        get: { target.google_login == true },
-                        set: { enabled in
-                            guard enabled != (target.google_login == true) else { return }
-                            target.google_login = enabled
+                    editorNote("Antigravity runs through the standalone CLI using agy acp.")
+                    Picker("Login", selection: Binding(
+                        get: { target.antigravityLogin },
+                        set: { login in
+                            guard login != target.antigravityLogin else { return }
+                            target.antigravityLogin = login
                             invalidateModels(clearID: true)
                         }
-                    ))
+                    )) {
+                        Text(Integration.AntigravityLogin.google.rawValue).tag(Integration.AntigravityLogin.google)
+                        Text(Integration.AntigravityLogin.geminiAPIKey.rawValue).tag(Integration.AntigravityLogin.geminiAPIKey)
+                    }
+                    if target.antigravityLogin == .google {
+                        editorNote("Local sign-in files establish credential presence only. Google login is unavailable for restricted projects and worker retries.")
+                        editorNote("Run agy login in Terminal. Apple’s security tool can read the encrypted login keychain and request other items subject to macOS access controls.")
+                    } else {
+                        editorNote("Set GEMINI_API_KEY in the MCP server environment. API charges may apply.")
+                    }
                 }
                 if target.kind == "hermes" {
                     Toggle("Use Codex CLI login", isOn: Binding(get: { target.usesCodex }, set: { enabled in
@@ -452,14 +489,6 @@ private struct Editor: View {
                         refresh: refreshModels)
             if let problem = ModelRules.modelIssue(target) { editorNote(problem) }
             reasoningFields(levels: levels)
-            if target.kind == "agy" {
-                if target.google_login == true {
-                    editorNote("The login files cannot verify which Google account is active. This mode is unavailable for restricted projects and worker retries.")
-                    Text("Run agy login in Terminal. Apple’s security tool can read the encrypted login keychain and request other items subject to macOS access controls.")
-                } else {
-                    Text("Gemini API mode requires GEMINI_API_KEY in the MCP server environment. API charges may apply.")
-                }
-            }
             if target.kind == "codex" { Text("Codex needs a file-backed login. The worker shell is disabled on Mac.") }
             if target.codex_login == true {
                 Text("Hermes uses a temporary profile. Agent Routes sends model requests to OpenAI using your Codex CLI login. Enable Codex workers in Projects.")
@@ -518,7 +547,7 @@ private struct Editor: View {
     private var savedModelID: String? {
         guard let original, let saved = baseline?.targets[original], saved.kind == target.kind,
               saved.profile == target.profile, saved.usesCodex == target.usesCodex,
-              (saved.google_login == true) == (target.google_login == true) else { return nil }
+              saved.antigravityLogin == target.antigravityLogin else { return nil }
         return saved.model
     }
 

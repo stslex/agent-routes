@@ -27,7 +27,12 @@ Item {
                 return role ? name + " (" + role + ")" : name
             }).join("    →    ")
         }
-        if (page === 2) return item.kind === "hermes" ? "Hermes    /    " + item.profile : ({agy:"Antigravity",opencode:"OpenCode",codex:"Codex",zai:"Z.ai    /    OpenCode"})[item.kind] || ""
+        if (page === 2) {
+            if (item.kind === "hermes") return item.codex_login ? "Hermes · Codex login" : "Hermes · Profile " + item.profile
+            if (item.kind === "agy") return "Antigravity · ACP · " + (item.google_login
+                ? "Google login (agy)" : Qt.platform.os === "linux" ? "System keyring" : "Gemini API key")
+            return ({opencode:"OpenCode",codex:"Codex",zai:"Z.ai    /    OpenCode"})[item.kind] || ""
+        }
         if (page === 3) return key
         return ({name:"Title in the window and tray menu",timeout_minutes:"Maximum time per worker",
             tray:"Use a separate icon in the system tray"})[key] || ""

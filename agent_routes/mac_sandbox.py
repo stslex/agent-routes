@@ -412,6 +412,13 @@ async def launch(job, target, level, editable, emit, *, credentials=None):
                 original = discovery.hermes_profile(config.HOME, target.profile)
                 model = target.model
                 exe, args, reads, helpers = hermes_command(exe, home, env)
+                # A venv rooted in the profile would also grant access to its
+                # credentials and skills through the recursive runtime allowance.
+                profile_root = original.resolve()
+                runtimes = [Path(p).resolve() for p in reads]
+                if any(profile_root.is_relative_to(p) or p.is_relative_to(profile_root / "skills")
+                       for p in runtimes):
+                    raise ValueError("Keep the Hermes runtime separate from its profile directory.")
             else:
                 model = target.model.split("/", 1)[1]
             key = secrets.token_urlsafe(32)
@@ -439,7 +446,8 @@ async def launch(job, target, level, editable, emit, *, credentials=None):
                 config.atomic(settings, yaml.safe_dump(generated))
                 skills = original / "skills"
                 if (
-                    not target.codex_login
+                    clients.hermes_profile_skills()
+                    and not target.codex_login
                     and skills.is_dir()
                     and not skills.is_symlink()
                 ):

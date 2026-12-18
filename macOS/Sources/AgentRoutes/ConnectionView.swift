@@ -22,6 +22,14 @@ struct ConnectionView: View {
         VStack {
             Text("Antigravity · " + key).font(.title2.bold())
             Form {
+                if report != nil, let target = store.catalog.targets[key], target.kind == "agy" {
+                    let login = target.antigravityLogin
+                    Section("Saved connection") {
+                        LabeledContent("Protocol", value: "ACP (agy acp)")
+                        LabeledContent("Saved login", value: login.rawValue)
+                        LabeledContent("Quota source", value: login.quotaSource)
+                    }
+                }
                 Section("Local checks · desktop app environment") {
                     Picker("Coordinating host", selection: $host) {
                         ForEach(["codex", "agy", "opencode", "zcode"], id: \.self) {
@@ -41,11 +49,12 @@ struct ConnectionView: View {
                         }.fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                if let target = store.catalog.targets[key] {
+                if report != nil, let target = store.catalog.targets[key], target.kind == "agy" {
                     Section("Optional account check") {
-                        Text(target.model + " · " + target.effectiveEffort(for: .implement) + " · " +
-                             (target.google_login == true ? "Google account quota" : "Gemini API billing"))
-                        Text("Checks the integration’s implementation effort. Routes can override it.")
+                        LabeledContent("Model", value: target.model)
+                        LabeledContent("Implementation effort", value: target.effectiveEffort(for: .implement))
+                        Text("Routes can override this effort. Verification may use quota or incur charges.")
+                            .foregroundStyle(.secondary)
                         Button("Verify model with Google…") { confirm = true }
                             .confirmationDialog("Contact Google using the saved login?", isPresented: $confirm) {
                                 Button("Verify model and effort") { Task { await checkAccount() } }
@@ -53,9 +62,9 @@ struct ConnectionView: View {
                             } message: {
                                 Text("This may use quota or incur charges. The client opens an empty workspace and sends no project files or task prompt.")
                             }
-                        if !message.isEmpty { Text(message).textSelection(.enabled) }
                     }
                 }
+                if !message.isEmpty { Text(message).textSelection(.enabled) }
             }.formStyle(.grouped).disabled(busy)
             HStack {
                 if busy { ProgressView().controlSize(.small) }
@@ -63,9 +72,10 @@ struct ConnectionView: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }.padding().frame(width: 520, height: 515)
-        .task(id: [host, project]) {
+        .task(id: [host, project, store.session?.uuidString ?? ""]) {
             busy = true
             report = nil
+            message = ""
             var args = ["host": host, "integration": key]
             if !project.isEmpty { args["project"] = project }
             let value: ConnectionReport? = try? await store.engine.call("test_connection", args, session: store.session)

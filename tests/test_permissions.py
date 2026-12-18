@@ -106,6 +106,18 @@ providers:
         self.assertIn("GLM", desktop["summary"])
         self.assertIn("private.example", desktop["summary"])
 
+    def test_mac_preview_rejects_changed_hermes_skill_access(self):
+        with patch.object(sys, "platform", "darwin"):
+            self.settings.policies.clear()
+            config.save(self.settings)
+            args = ("work-glm", self.root, "review", [jobs.Task(goal="check")])
+            os.environ["AGENT_ROUTES_NO_PROFILE_SKILLS"] = "1"
+            isolated = server.routes_preview(*args)
+            self.assertTrue(isolated["allowed"], isolated)
+            del os.environ["AGENT_ROUTES_NO_PROFILE_SKILLS"]
+            with self.assertRaisesRegex(permissions.PlanError, "Plan changed"):
+                jobs.start(*args, preview_id=isolated["preview_id"])
+
     def test_assignments_and_plan_changes(self):
         task = jobs.Task(goal="fix", paths=["src"])
         args = ("work-mixed", self.root, "implement")
@@ -311,6 +323,32 @@ providers:
                 choice["fingerprint"],
                 permissions.recipients(self.settings)["neon"]["fingerprint"],
             )
+
+    def test_mac_acp_google_preview_does_not_require_or_select_an_api_key(self):
+        args = ("work-neon", self.root, "investigate", [jobs.Task(goal="Local check")])
+        self.settings.policies.clear()
+        config.save(self.settings)
+        with (
+            patch.object(sys, "platform", "darwin"),
+            patch.dict(os.environ, {}, clear=True),
+            patch("agent_routes.mac_sandbox.google_paths"),
+        ):
+            api = server.routes_preview(*args)
+            self.assertFalse(api["allowed"])
+            self.assertIn("Google login", str(api["blockers"]))
+            self.assertFalse(config.load().targets["neon"].google_login)
+            self.settings.targets["neon"].google_login = True
+            config.save(self.settings)
+            google = server.routes_preview(*args)
+            self.assertTrue(google["allowed"], google["blockers"])
+            self.assertEqual(google["workers"][0]["auth"], "Antigravity Google login")
+            self.assertEqual(google["workers"][0]["budget"], "Google account")
+            os.environ["GEMINI_API_KEY"] = "unused-fixture"
+            self.assertEqual(server.routes_preview(*args), google)
+            self.settings.targets["neon"].google_login = False
+            config.save(self.settings)
+            with self.assertRaises(permissions.PlanError):
+                jobs.start(*args, preview_id=google["preview_id"])
 
     def test_editor_can_pin_known_endpoint_without_host_credentials(self):
         (self.profile / ".env").write_text("ENDPOINT=https://private.example/v1\n")
