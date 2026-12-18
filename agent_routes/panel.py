@@ -31,12 +31,17 @@ def preview(project, route, host, phase, *, catalog=None):
     lines = [f"{host} · {phase} · {count} {'worker' if count == 1 else 'workers'}"]
     for row in result["workers"]:
         label = f"{row['integration']} · {row['model']} · {row['effort']}"
+        if row.get("review_role"):
+            label += " · " + row["review_role"]
         if row["profile"]:
             label += " · " + row["profile"]
         if row["destination"]:
             label += " · " + row["destination"]
         lines.extend(["", label, f"{row['auth']} · Source {row['budget']}"])
-    lines.extend(["", result["read_scope"], result["write_scope"], result["review"], "Remaining quota unknown"])
+    lines.extend(["", result["read_scope"], result["write_scope"], result["review"]])
+    for reviewer in result.get("reviewers", []):
+        lines.append(f"{reviewer['integration']} · {reviewer['review_role'] or 'general'} · {reviewer['effort']}")
+    lines.append("Remaining quota unknown")
     lines.extend("Blocked · " + problem for problem in result["blockers"])
     return {"allowed": result["allowed"], "summary": "\n".join(lines)}
 

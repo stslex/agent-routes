@@ -17,8 +17,15 @@ struct Library: View {
                 Section("Explicit route commands") {
                     ForEach(store.catalog.routes.keys.sorted(), id: \.self) { key in
                         if let route = store.catalog.routes[key] {
-                            card(key, route.name, "$" + key,
-                                 route.members.map { store.catalog.targets[$0]?.name ?? $0 }.joined(separator: "  →  "),
+                            let members = route.members.map { id in
+                                let name = store.catalog.targets[id]?.name ?? id
+                                if route.review_mode == "specialized", let role = route.review_roles[id] {
+                                    return "\(name) (\(role.capitalized))"
+                                }
+                                return name
+                            }.joined(separator: "  →  ")
+                            let review = "Review: \(route.review_policy.capitalized)  ·  \(route.review_mode.capitalized)"
+                            card(key, route.name, "$" + key, members + "\n" + review,
                                  route.enabled ? "Up to \(route.limit)" : "Disabled")
                         }
                     }
@@ -30,12 +37,14 @@ struct Library: View {
                     ForEach(store.catalog.targets.keys.sorted(), id: \.self) { key in
                         if let target = store.catalog.targets[key] {
                             let label = target.codex_login == true ? "Hermes via Codex" : Integration.label(target.kind)
-                            card(key, target.name, key, label + "  ·  " + target.model,
-                                 target.effort + " / " + target.deep)
+                            let effort = Integration.Phase.allCases.map { phase in
+                                "\(phase.label): \(target.effectiveEffort(for: phase))"
+                            }.joined(separator: "  ·  ")
+                            card(key, target.name, key, label + "  ·  " + target.model + "\n" + effort)
                         }
                     }
                 }
-                Text("Install the client CLI separately. Effort is shown for implementation, then for investigation and review.").foregroundStyle(.secondary)
+                Text("Install the client CLI separately.").foregroundStyle(.secondary)
             case .projects:
                 Section("Permitted repositories") {
                     if store.catalog.projects.isEmpty {
@@ -99,7 +108,7 @@ struct Library: View {
         }
     }
 
-    func card(_ key: String, _ title: String, _ caption: String, _ detail: String, _ status: String) -> some View {
+    func card(_ key: String, _ title: String, _ caption: String, _ detail: String, _ status: String? = nil) -> some View {
         HStack(spacing: 14) {
             Image(systemName: store.page.symbol).foregroundStyle(Color.accentColor).font(.title2).frame(width: 26)
             VStack(alignment: .leading, spacing: 5) {
@@ -110,7 +119,7 @@ struct Library: View {
                 Text(detail).foregroundStyle(.secondary).textSelection(.enabled)
             }
             Spacer()
-            Text(status).font(.callout).foregroundStyle(.secondary)
+            if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
             Button("Edit…") { edit = Edit(original: key) }
         }.padding(.vertical, 6)
     }
@@ -254,15 +263,47 @@ private struct Editor: View {
                 Toggle("Enabled", isOn: $route.enabled)
                 Stepper("Task limit  ·  \(route.limit)", value: $route.limit, in: max(1,route.members.count)...6)
             }
+            Section("Review") {
+                Picker("Policy", selection: $route.review_policy) {
+                    Text("Always").tag("always")
+                    Text("Manual").tag("manual")
+                }
+                Text(route.review_policy == "manual"
+                     ? "Review runs only when explicitly requested."
+                     : "The host launches a separate review after implementation.")
+                    .foregroundStyle(.secondary)
+                Picker("Mode", selection: $route.review_mode) {
+                    Text("Independent").tag("independent")
+                    Text("Specialized").tag("specialized")
+                }
+                Text(route.review_mode == "specialized"
+                     ? "Everyone sees the same full diff. Roles add focus without filtering files."
+                     : "Everyone reviews the full diff against the same goal.")
+                    .foregroundStyle(.secondary)
+            }
             Section("Integrations in assignment order") {
                 ForEach(Array(route.members.enumerated()), id: \.element) { index, id in
-                    HStack {
-                        Text("\(index+1).  \(store.catalog.targets[id]?.name ?? id)")
-                        Spacer()
-                        Button("Move Up", systemImage: "arrow.up") { route.members.swapAt(index, index-1) }.disabled(index == 0)
-                        Button("Move Down", systemImage: "arrow.down") { route.members.swapAt(index, index+1) }.disabled(index+1 == route.members.count)
-                        Button("Remove", systemImage: "minus.circle") { route.members.removeAll { $0 == id } }
-                    }.labelStyle(.iconOnly)
+                    let name = store.catalog.targets[id]?.name ?? id
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("\(index+1).  \(name)")
+                            Spacer()
+                            Button("Move Up", systemImage: "arrow.up") { route.members.swapAt(index, index-1) }.disabled(index == 0)
+                            Button("Move Down", systemImage: "arrow.down") { route.members.swapAt(index, index+1) }.disabled(index+1 == route.members.count)
+                            Button("Remove", systemImage: "minus.circle") { route.removeMember(id) }
+                        }.labelStyle(.iconOnly)
+                        if route.review_mode == "specialized" {
+                            Picker("Review focus", selection: Binding(
+                                get: { route.review_roles[id] ?? "" },
+                                set: { route.review_roles[id] = $0.isEmpty ? nil : $0 }
+                            )) {
+                                Text("General").tag("")
+                                ForEach(Route.reviewRoleOptions, id: \.self) { role in
+                                    Text(role.capitalized).tag(role)
+                                }
+                            }.accessibilityLabel("Review focus for \(name)")
+                        }
+                    }
                 }
                 Menu("Add Integration") {
                     ForEach(store.catalog.targets.keys.sorted().filter { !route.members.contains($0) }, id: \.self) { id in
@@ -280,21 +321,20 @@ private struct Editor: View {
         Group {
             Section {
                 TextField("Display name", text: $target.name)
-                Picker("Client", selection: $target.kind) {
-                    ForEach(Integration.kinds, id: \.self) { Text(Integration.label($0)) }
-                }.onChange(of: target.kind) { _, kind in
-                    if let original, target == store.catalog.targets[original] { return }
+                Picker("Client", selection: Binding(get: { target.kind }, set: { kind in
+                    guard target.kind != kind else { return }
+                    target.kind = kind
                     target.codex_login = false
                     target.model = ""
-                    target.effort = target.levels.first == "default" ? "default" : "high"
-                    target.deep = target.effort == "default" ? "default" : target.levels.last!
+                    target.resetUnsupportedEffort()
                     suggest(kind)
+                })) {
+                    ForEach(Integration.kinds, id: \.self) { Text(Integration.label($0)).tag($0) }
                 }
                 if target.kind == "hermes" {
                     Toggle("Use Codex CLI login", isOn: Binding(get: { target.usesCodex }, set: { enabled in
                         target.codex_login = enabled
-                        if !target.levels.contains(target.deep) { target.deep = "xhigh" }
-                        if !target.levels.contains(target.effort) { target.effort = "high" }
+                        target.resetUnsupportedEffort()
                         target.model = ""
                         if enabled { suggest("hermes") }
                     }))
@@ -306,11 +346,13 @@ private struct Editor: View {
                 }
             }
             Section("Reasoning effort") {
-                Picker("Implementation", selection: $target.effort) {
-                    ForEach(target.levels, id: \.self) { Text($0) }
-                }
-                Picker("Investigation and review", selection: $target.deep) {
-                    ForEach(target.levels, id: \.self) { Text($0) }
+                ForEach(Integration.Phase.allCases, id: \.self) { phase in
+                    Picker(phase.label, selection: Binding(
+                        get: { target.effectiveEffort(for: phase) },
+                        set: { target.phase_effort[phase.rawValue] = $0 }
+                    )) {
+                        ForEach(target.levels, id: \.self) { Text($0).tag($0) }
+                    }
                 }
             }
             if target.kind == "agy" { Text("On Mac, agy needs GEMINI_API_KEY in the MCP server environment.") }

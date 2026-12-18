@@ -181,6 +181,10 @@ struct Inspector: View {
                     field("Origin", worker.origin)
                     field("Worker", "\(worker.name)  ·  \(worker.model ?? "—")  ·  \(worker.effort)")
                     field("Run", "\(worker.phase.capitalized)  ·  \(completed)/\(count) done  ·  \(worker.run)")
+                    if worker.phase == "review" {
+                        field("Review role", worker.review_role?.capitalized ?? "General")
+                        field("Review scope", worker.diff_bytes.map { "Full diff · \($0.formatted()) bytes" } ?? "Not recorded")
+                    }
                     field("Started", Date(timeIntervalSince1970: worker.started).formatted())
                     field("Tokens", store.details?.tokenSummary ?? worker.tokenSummary ?? "—")
                     if let root = store.details?.root { field("Project", root) }

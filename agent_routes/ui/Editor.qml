@@ -12,6 +12,11 @@ FocusScope {
     property bool removing: false
     property var members: []
     property var choices: []
+    property alias reviewPolicy: policyControl.value
+    property alias reviewMode: modeControl.value
+    property var reviewRoles: ({})
+    property bool codexLogin: false
+    property bool effortsTouched: false
     readonly property bool prefs: group === "preferences"
     readonly property bool routes: group === "routes"
     readonly property bool targets: group === "targets"
@@ -19,8 +24,11 @@ FocusScope {
     readonly property bool adding: !key && !prefs
     readonly property var clients: ({"Hermes":"hermes","Antigravity":"agy","OpenCode":"opencode","Z.ai":"zai","Codex":"codex"})
     readonly property string kind: clients[client.value] || "hermes"
-    readonly property var levels: kind === "opencode" ? ["default","low","medium","high","xhigh","max"] :
-        kind === "codex" ? ["low","medium","high","xhigh"] : ["low","medium","high","xhigh","max"]
+    readonly property var levels: kind === "zai" ? ["default"] :
+        kind === "opencode" ? ["default","low","medium","high","xhigh","max"] :
+        (kind === "codex" || (kind === "hermes" && codexLogin)) ? ["low","medium","high","xhigh"] :
+        ["low","medium","high","xhigh","max"]
+    readonly property var roleChoices: ["", "correctness", "architecture", "security", "testing", "performance"]
     property var access: []
     readonly property bool strict: strictMode.checked
     readonly property var hostChoices: [
@@ -47,20 +55,36 @@ FocusScope {
     onPreviewRouteChanged: clearPreview()
     onPreviewHostChanged: clearPreview()
     onPreviewPhaseChanged: clearPreview()
+    function defaultLevel(k, phase, useCodex) {
+        if (k === "opencode" || k === "zai") return "default"
+        if (k === "agy") return "xhigh"
+        if (k === "codex" || (k === "hermes" && useCodex)) return phase === "implement" ? "high" : "xhigh"
+        return phase === "implement" ? "high" : "max"
+    }
+    function effectiveLevel(src, phase, k, useCodex) {
+        const pe = src?.phase_effort
+        if (pe && typeof pe === "object" && pe[phase]) return pe[phase]
+        if (phase === "implement" && src?.effort) return src.effort
+        if (phase !== "implement" && src?.deep) return src.deep
+        return defaultLevel(k, phase, useCodex)
+    }
     function pick(name, previous) {
+        if (kind !== "hermes") codexLogin = false
         const suggested = app.bridge.suggestModel(kind)
         if (adding && (!slug.text || slug.text === clients[previous])) {
             slug.text = choices.includes(kind) ? "" : kind
         }
         if (!label.text || label.text === previous) label.text = name
         model.text = suggested
-        if (kind === "opencode" || kind === "zai") {
-            build.value = "default"
-            review.value = "default"
-        } else {
-            build.value = kind === "agy" ? "xhigh" : "high"
-            review.value = kind === "hermes" ? "max" : "xhigh"
+        const allowed = levels
+        const apply = (ctrl, phase) => {
+            if (((adding || kind === "opencode") && !effortsTouched) || !allowed.includes(ctrl.value)) {
+                ctrl.value = defaultLevel(kind, phase, codexLogin)
+            }
         }
+        apply(build, "implement")
+        apply(investigate, "investigate")
+        apply(review, "review")
     }
     readonly property var cfg: app.cfg
     property real reveal: shown ? 1 : 0
@@ -82,9 +106,13 @@ FocusScope {
         label.text = src.name ?? ""
         model.text = src.model ?? ""
         profile.text = src.profile ?? "work"
-        client.value = Object.keys(clients).find(name => clients[name] === src.kind) || "Hermes"
-        build.value = src.effort ?? "high"
-        review.value = src.deep ?? "max"
+        const targetKind = src.kind || "hermes"
+        codexLogin = targetKind === "hermes" && !!src.codex_login
+        effortsTouched = false
+        client.value = Object.keys(clients).find(name => clients[name] === targetKind) || "Hermes"
+        build.value = effectiveLevel(src, "implement", targetKind, codexLogin)
+        investigate.value = effectiveLevel(src, "investigate", targetKind, codexLogin)
+        review.value = effectiveLevel(src, "review", targetKind, codexLogin)
         timeout.value = cfg.timeout_minutes
         tray.checked = cfg.tray
         google.checked = project && !!cfg.projects[path]
@@ -101,6 +129,9 @@ FocusScope {
         enabledRoute.checked = src.enabled ?? true
         limit.value = src.limit ?? 2
         members = (src.members || []).slice()
+        reviewPolicy = src.review_policy === "manual" ? "manual" : "always"
+        reviewMode = src.review_mode === "specialized" ? "specialized" : "independent"
+        reviewRoles = Object.assign({}, src.review_roles || {})
         choices = Object.keys(cfg.targets)
         form.contentY = 0
         shown = true
@@ -108,15 +139,42 @@ FocusScope {
     }
     function commit(remove) {
         if (remove && !removing) { removing = true; return }
+        const previous = targets ? cfg.targets[key] : null
+        const sameClient = previous && previous.kind === kind && !!previous.codex_login === codexLogin
+        const overrides = {}
+        if (targets && kind !== "zai") {
+            const values = {implement: build.value, investigate: investigate.value, review: review.value}
+            for (const phase of Object.keys(values)) {
+                if (!sameClient || previous.phase_effort?.[phase] ||
+                        values[phase] !== effectiveLevel(previous, phase, kind, codexLogin))
+                    overrides[phase] = values[phase]
+            }
+        }
+        const targetData = {
+            name: label.text,
+            kind: kind,
+            model: model.text,
+            profile: profile.text,
+            effort: sameClient ? previous.effort : build.value,
+            deep: sameClient ? previous.deep : review.value,
+            phase_effort: overrides
+        }
+        if (kind === "hermes" && codexLogin) targetData.codex_login = true
         const data = project ? {
             allow: google.checked,
             access: access,
             policy: strict ? {hosts: policyHosts.slice(), workers: Object.assign({}, policyWorkers)} : null
         } : prefs ?
             {name: label.text,timeout_minutes: timeout.value,tray: tray.checked} : routes ?
-            {name: label.text,enabled: enabledRoute.checked,members: members,limit: limit.value} :
-            {name: label.text,kind: kind, model:model.text,
-             profile:profile.text,effort:build.value,deep:review.value}
+            {
+                name: label.text,
+                enabled: enabledRoute.checked,
+                members: members,
+                limit: limit.value,
+                review_policy: reviewPolicy,
+                review_mode: reviewMode,
+                review_roles: reviewRoles
+            } : targetData
         const operation = remove ? "remove" : adding ? "add" : "edit"
         issue = app.bridge.saveEntry(group, remove ? key : slug.text, operation, data, key)
         if (!issue) {
@@ -147,7 +205,18 @@ FocusScope {
         policyWorkers = next
     }
     function toggle(member) {
-        members = members.includes(member) ? members.filter(v=>v!==member) : members.concat([member])
+        if (members.includes(member)) {
+            members = members.filter(v => v !== member)
+            setRole(member, "")
+        } else {
+            members = members.concat([member])
+        }
+    }
+    function setRole(member, role) {
+        const next = Object.assign({}, reviewRoles)
+        if (!role) delete next[member]
+        else next[member] = role
+        reviewRoles = next
     }
     function move(index, delta) {
         const order = members.slice()
@@ -209,6 +278,8 @@ FocusScope {
     }
     component Options: Column {
         id: choose
+        property string note: ""
+        property bool capitalize: false
         property string title
         property string value
         property var options
@@ -221,21 +292,27 @@ FocusScope {
                 model: choose.options
                 delegate: Button {
                     required property string modelData
-                    text: modelData; padding: 2; primary: choose.value === text
+                    text: choose.capitalize ? Skin.roleLabel(modelData) : modelData
+                    padding: 2; primary: choose.value === modelData
                     objectName: choose.objectName + "-" + modelData
                     width: (choose.width+3)/choose.options.length - 3 +
                         (choose === client ? (modelData === "Antigravity" ? 16 : modelData === "Z.ai" ? -16 : 0) : 0)
                     onClicked: {
-                        if (choose.value === text) return
+                        if (choose.value === modelData) return
                         const old = choose.value
-                        choose.value = text
-                        choose.picked(text, old)
+                        choose.value = modelData
+                        choose.picked(modelData, old)
                     }
                 }
             }
         }
+        Type {
+            visible: !!choose.note
+            width: parent.width; wrapMode: Text.Wrap
+            color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
+            text: choose.note
+        }
     }
-
     Rectangle {
         anchors.fill: parent; opacity: editor.reveal*.56; color: Skin.paper
         MouseArea { width: drawer.x; height: parent.height; onClicked: editor.shown = false }
@@ -260,6 +337,7 @@ FocusScope {
             C.ScrollBar.vertical: C.ScrollBar {}
             Column {
                 id: fields
+                objectName: "editor-fields"
                 width: form.width - 15; spacing: 15
                 Field {
                     id: slug; objectName: "slug"; hint: "lowercase-id"
@@ -299,8 +377,21 @@ FocusScope {
                         codex: "Uses your local Codex login and the selected OpenAI model. Start with a model your account supports."
                     })[editor.kind] || ""
                 }
-                Options { id: build; title: "Implementation effort"; options: editor.levels; visible: editor.targets && editor.kind !== "zai" }
-                Options { id: review; title: "Review and analysis effort"; options: editor.levels; visible: editor.targets && editor.kind !== "zai" }
+                Options {
+                    id: build; objectName: "effort-implement"; title: "Implementation effort"
+                    options: editor.levels; visible: editor.targets && editor.kind !== "zai"
+                    onPicked: editor.effortsTouched = true
+                }
+                Options {
+                    id: investigate; objectName: "effort-investigate"; title: "Investigation effort"
+                    options: editor.levels; visible: editor.targets && editor.kind !== "zai"
+                    onPicked: editor.effortsTouched = true
+                }
+                Options {
+                    id: review; objectName: "effort-review"; title: "Review effort"
+                    options: editor.levels; visible: editor.targets && editor.kind !== "zai"
+                    onPicked: editor.effortsTouched = true
+                }
                 NumberField { id: timeout; title: "Timeout in minutes"; high: 180; visible: editor.prefs }
                 Toggle { id: tray; text: "Show tray indicator"; visible: editor.prefs }
                 Column {
@@ -528,18 +619,88 @@ FocusScope {
                             readonly property bool chosen: editor.members.includes(modelData)
                             width: fields.width; spacing: 5
                             Button {
+                                objectName: "member-toggle-" + member.modelData
                                 width: parent.width-70
                                 text: (member.chosen ? (member.index+1) + "   " : "+   ") +
                                     (editor.cfg.targets[member.modelData]?.name || member.modelData)
                                 primary: member.chosen
                                 onClicked: editor.toggle(member.modelData)
                             }
-                            Button { text: "↑"; hint: "Move up"; padding: 4; width: 30
+                            Button {
+                                objectName: "member-up-" + member.modelData
+                                text: "↑"; hint: "Move up"; padding: 4; width: 30
                                 visible: member.chosen; enabled: member.index > 0
-                                onClicked: editor.move(member.index,-1) }
-                            Button { text: "↓"; hint: "Move down"; padding: 4; width: 30
+                                onClicked: editor.move(member.index,-1)
+                            }
+                            Button {
+                                objectName: "member-down-" + member.modelData
+                                text: "↓"; hint: "Move down"; padding: 4; width: 30
                                 visible: member.chosen; enabled: member.index+1 < editor.members.length
-                                onClicked: editor.move(member.index,1) }
+                                onClicked: editor.move(member.index,1)
+                            }
+                        }
+                    }
+                }
+                Options {
+                    id: policyControl; objectName: "review-policy"
+                    title: "Review policy"
+                    capitalize: true; options: ["always", "manual"]
+                    visible: editor.routes
+                    note: editor.reviewPolicy === "manual"
+                        ? "Review runs only when requested explicitly."
+                        : "The host starts a separate review after implementation."
+                }
+                Options {
+                    id: modeControl; objectName: "review-mode"
+                    title: "Review mode"
+                    capitalize: true; options: ["independent", "specialized"]
+                    visible: editor.routes
+                    note: editor.reviewMode === "specialized"
+                        ? "Every reviewer inspects the full diff with an optional focus role."
+                        : "Every reviewer inspects the full diff with the same goal."
+                }
+                Column {
+                    visible: editor.routes && editor.reviewMode === "specialized"
+                    width: parent.width; spacing: 10
+                    Type { text: "Member review roles"; color: Skin.quiet; font.pixelSize: 12 }
+                    Type {
+                        visible: !editor.members.length
+                        width: parent.width; wrapMode: Text.Wrap
+                        color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
+                        text: "Choose at least one integration above to assign review roles."
+                    }
+                    Repeater {
+                        model: editor.members
+                        delegate: Column {
+                            id: roleEntry
+                            required property int index
+                            required property string modelData
+                            readonly property string currentRole: typeof editor.reviewRoles[roleEntry.modelData] === "string" ? editor.reviewRoles[roleEntry.modelData] : ""
+                            width: fields.width; spacing: 6
+                            Type {
+                                width: parent.width; font.pixelSize: 12; font.weight: Font.Medium
+                                text: (roleEntry.index + 1) + "   " +
+                                    (editor.cfg.targets[roleEntry.modelData]?.name || roleEntry.modelData)
+                            }
+                            Grid {
+                                id: roleGrid
+                                width: parent.width; columns: 3; columnSpacing: 4; rowSpacing: 4
+                                Repeater {
+                                    model: editor.roleChoices
+                                    delegate: Button {
+                                        id: roleButton
+                                        required property var modelData
+                                        readonly property string roleKey: roleButton.modelData
+                                        objectName: "member-role-" + roleEntry.modelData + "-" + (roleButton.roleKey || "general")
+                                        width: (roleGrid.width - 8) / 3
+                                        implicitHeight: 28
+                                        padding: 4
+                                        text: Skin.roleLabel(roleButton.roleKey) || "General"
+                                        primary: roleEntry.currentRole === roleButton.roleKey
+                                        onClicked: editor.setRole(roleEntry.modelData, roleButton.roleKey)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

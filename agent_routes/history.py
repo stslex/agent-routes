@@ -66,6 +66,9 @@ def status(run_id):
     info["finished"] = all(w["state"] in DONE for w in jobs)
     info["completed"] = sum(w["state"] == "done" for w in jobs)
     if info.get("phase") == "review":
+        if "diff_bytes" in info:
+            for worker in jobs:
+                worker["diff_bytes"] = info["diff_bytes"]
         info["review_incomplete"] = info["finished"] and info["completed"] < info["count"]
     return info
 

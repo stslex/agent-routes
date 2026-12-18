@@ -54,22 +54,51 @@ class PanelTest(unittest.TestCase):
         self.panel.deleteLater()
         self.app.processEvents()
 
+    def find_item(self, name, root=None):
+        items = [self.root if root is None else root]
+        while items:
+            item = items.pop()
+            if item.objectName() == name:
+                return item
+            items.extend(item.childItems())
+        return None
+
+    def qml_value(self, obj, name):
+        value = obj.property(name)
+        return value.toVariant() if hasattr(value, "toVariant") else value
+
     def click(self, name):
         from PySide6.QtCore import QPointF, Qt
         from PySide6.QtTest import QTest
 
         QTest.qWait(260)
-        items = [self.root]
-        while items:
-            item = items.pop()
-            if item.objectName() == name:
-                self.assertTrue(item.isVisible() and item.isEnabled(), name)
-                center = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
-                QTest.mouseClick(self.panel.view, Qt.LeftButton, Qt.NoModifier, center.toPoint())
-                self.app.processEvents()
-                return
-            items.extend(item.childItems())
+        item = self.find_item(name)
+        if item is not None:
+            self.assertTrue(item.isVisible() and item.isEnabled(), name)
+            center = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
+            QTest.mouseClick(self.panel.view, Qt.LeftButton, Qt.NoModifier, center.toPoint())
+            self.app.processEvents()
+            return
         self.fail(f"Button missing: {name}")
+
+    def click_in_form(self, name):
+        from PySide6.QtCore import QObject, QPointF
+        from PySide6.QtTest import QTest
+
+        QTest.qWait(60)
+        self.app.processEvents()
+        form = self.editor.findChild(QObject, "editor-form")
+        fields = self.editor.findChild(QObject, "editor-fields")
+        target = self.find_item(name, form)
+        self.assertIsNotNone(target, f"Form control missing: {name}")
+        pos = target.mapToItem(fields, QPointF(0, 0))
+        max_y = max(0.0, float(form.property("contentHeight")) - float(form.height()))
+        desired = min(
+            max_y, max(0.0, pos.y() - float(form.height()) / 2 + float(target.height()) / 2)
+        )
+        form.setProperty("contentY", desired)
+        self.app.processEvents()
+        self.click(name)
 
     def test_host_buttons(self):
         from agent_routes import hosts
@@ -423,3 +452,207 @@ class PanelTest(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(summary.property("text"), "Partial  ·  125,400 in  ·  14,820 out")
         self.assertEqual(context.property("text"), "Context   42,000 / 200,000")
+
+    def test_route_review_policy_mode_and_roles(self):
+        self.panel.resize(870, 540)
+        self.click("nav-routes")
+        self.root.edit("work-mixed")
+        self.app.processEvents()
+        self.assertEqual(self.editor.property("reviewPolicy"), "always")
+        self.assertEqual(self.editor.property("reviewMode"), "independent")
+        self.assertEqual(self.qml_value(self.editor, "reviewRoles"), {})
+
+        self.click_in_form("review-policy-manual")
+        self.assertEqual(self.editor.property("reviewPolicy"), "manual")
+        self.click_in_form("review-mode-specialized")
+        self.assertEqual(self.editor.property("reviewMode"), "specialized")
+        self.click_in_form("member-role-glm-security")
+        self.click_in_form("member-role-neon-testing")
+        self.assertEqual(
+            self.qml_value(self.editor, "reviewRoles"),
+            {"glm": "security", "neon": "testing"},
+        )
+
+        # Reordering and toggling review mode retain assigned roles.
+        self.click_in_form("member-down-glm")
+        self.assertEqual(self.qml_value(self.editor, "members"), ["neon", "glm"])
+        self.assertEqual(
+            self.qml_value(self.editor, "reviewRoles"),
+            {"glm": "security", "neon": "testing"},
+        )
+        self.click_in_form("review-mode-independent")
+        self.click_in_form("review-mode-specialized")
+        self.assertEqual(
+            self.qml_value(self.editor, "reviewRoles"),
+            {"glm": "security", "neon": "testing"},
+        )
+
+        self.editor.commit(False)
+        self.assertEqual(self.editor.property("issue"), "")
+        route = config.load().routes["work-mixed"]
+        self.assertEqual(route.members, ["neon", "glm"])
+        self.assertEqual(route.review_policy, "manual")
+        self.assertEqual(route.review_mode, "specialized")
+        self.assertEqual(route.review_roles, {"glm": "security", "neon": "testing"})
+
+        self.app.processEvents()
+        detail = self.find_item("library-detail-routes-work-mixed")
+        describe = self.find_item("library-describe-routes-work-mixed")
+        self.assertIsNotNone(detail)
+        self.assertIsNotNone(describe)
+        self.assertIn("Manual", detail.property("text"))
+        self.assertIn("Specialized", detail.property("text"))
+        self.assertIn("Antigravity (Testing)", describe.property("text"))
+        self.assertIn("Hermes (Security)", describe.property("text"))
+
+        # General clears a role and removing a member removes dangling role entries.
+        self.root.edit("work-mixed")
+        self.click_in_form("member-role-neon-general")
+        self.click_in_form("member-toggle-glm")
+        self.assertEqual(self.qml_value(self.editor, "members"), ["neon"])
+        self.assertEqual(self.qml_value(self.editor, "reviewRoles"), {})
+        self.editor.commit(False)
+        self.assertEqual(self.editor.property("issue"), "")
+        updated = config.load().routes["work-mixed"]
+        self.assertEqual(updated.members, ["neon"])
+        self.assertEqual(updated.review_roles, {})
+
+    def test_target_phase_effort_and_client_rules(self):
+        from PySide6.QtCore import QObject
+
+        self.panel.resize(870, 540)
+        self.click("nav-targets")
+        self.root.edit("glm")
+        self.app.processEvents()
+        impl = self.find_item("effort-implement", self.editor)
+        inv = self.find_item("effort-investigate", self.editor)
+        rev = self.find_item("effort-review", self.editor)
+        self.assertEqual(impl.property("value"), "high")
+        self.assertEqual(inv.property("value"), "max")
+        self.assertEqual(rev.property("value"), "max")
+
+        self.click_in_form("effort-implement-medium")
+        self.click_in_form("effort-investigate-low")
+        self.click_in_form("effort-review-xhigh")
+        self.editor.commit(False)
+        self.assertEqual(self.editor.property("issue"), "")
+        target = config.load().targets["glm"]
+        self.assertEqual(
+            target.phase_effort,
+            {"implement": "medium", "investigate": "low", "review": "xhigh"},
+        )
+        self.assertEqual(target.effort, "high")
+        self.assertEqual(target.deep, "max")
+
+        self.app.processEvents()
+        detail = self.find_item("library-detail-targets-glm")
+        self.assertIsNotNone(detail)
+        self.assertEqual(detail.property("text"), "Build medium · Investigate low · Review xhigh")
+        self.assertFalse(detail.property("truncated"))
+
+        # Switching clients resets invalid selections while preserving valid ones.
+        self.root.edit("")
+        self.click_in_form("client-OpenCode")
+        self.assertEqual(impl.property("value"), "default")
+        self.assertEqual(inv.property("value"), "default")
+        self.assertEqual(rev.property("value"), "default")
+        self.click_in_form("effort-investigate-medium")
+        self.click_in_form("effort-review-max")
+        self.click_in_form("client-Codex")
+        self.assertEqual(impl.property("value"), "high")
+        self.assertEqual(inv.property("value"), "medium")
+        self.assertEqual(rev.property("value"), "xhigh")
+        self.slug.setProperty("text", "codex-test")
+        self.editor.findChild(QObject, "model").setProperty("text", "gpt-5")
+        self.editor.commit(False)
+        self.assertEqual(self.editor.property("issue"), "")
+        codex = config.load().targets["codex-test"]
+        self.assertEqual(codex.kind, "codex")
+        self.assertEqual(
+            codex.phase_effort,
+            {"implement": "high", "investigate": "medium", "review": "xhigh"},
+        )
+
+        self.root.edit("codex-test")
+        self.click_in_form("client-Z.ai")
+        self.assertFalse(impl.isVisible())
+        self.assertEqual(impl.property("value"), "default")
+        self.assertEqual(inv.property("value"), "default")
+        self.assertEqual(rev.property("value"), "default")
+        self.click_in_form("client-Hermes")
+        self.assertTrue(impl.isVisible())
+        self.assertEqual(impl.property("value"), "high")
+        self.assertEqual(inv.property("value"), "max")
+        self.assertEqual(rev.property("value"), "max")
+
+    def test_editing_one_phase_preserves_other_fallbacks(self):
+        self.root.setProperty("page", 2)
+        self.root.edit("glm")
+        self.click_in_form("effort-investigate-medium")
+        self.editor.commit(False)
+        self.assertEqual(self.editor.property("issue"), "")
+        target = config.load().targets["glm"]
+        self.assertEqual(target.phase_effort, {"investigate": "medium"})
+        self.assertEqual((target.effort, target.deep), ("high", "max"))
+        self.root.edit("glm")
+        self.label.setProperty("text", "Updated")
+        self.editor.commit(False)
+        self.assertEqual(config.load().targets["glm"].phase_effort, {"investigate": "medium"})
+        self.root.edit("glm")
+        self.click_in_form("client-OpenCode")
+        for phase in ("implement", "investigate", "review"):
+            self.assertEqual(self.find_item("effort-" + phase, self.editor).property("value"), "default")
+
+    def test_inspector_shows_review_role_and_scope(self):
+        from PySide6.QtCore import QObject
+
+        self.panel.resize(870, 540)
+        settings = self.panel.settings
+        settings.projects[str(self.home)] = True
+        settings.routes["work-mixed"].review_mode = "specialized"
+        settings.routes["work-mixed"].review_roles = {"glm": "security"}
+        config.save(settings)
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
+            run = jobs.start(
+                "work-mixed", self.home, "review", [jobs.Task(goal="check", title="Review diff")]
+            )
+        key = run["id"]
+        self.panel.refresh()
+        self.app.processEvents()
+
+        monitor = self.root.findChild(QObject, "monitor")
+        review_summary = self.root.findChild(QObject, "workerReviewSummary")
+        self.assertIsNotNone(review_summary)
+
+        monitor.setProperty("selection", f"{key}/1")
+        self.app.processEvents()
+        self.assertTrue(review_summary.isVisible())
+        self.assertEqual(review_summary.property("text"), "Security  ·  Full diff")
+
+        # Snapshot publication updates the run, without rewriting the worker states.
+        path = jobs.directory(key) / "run.json"
+        config.write_json(path, {**history.read_json(path), "diff_bytes": 2048})
+        self.panel.refresh()
+        self.app.processEvents()
+        self.assertEqual(review_summary.property("text"), "Security  ·  Full diff (2 KB)")
+        self.assertFalse(review_summary.property("truncated"))
+
+        monitor.setProperty("selection", f"{key}/2")
+        self.app.processEvents()
+        self.assertTrue(review_summary.isVisible())
+        self.assertEqual(review_summary.property("text"), "General  ·  Full diff (2 KB)")
+
+        config.write_json(path, {**history.read_json(path), "diff_bytes": 0})
+        self.panel.refresh()
+        self.app.processEvents()
+        self.assertEqual(review_summary.property("text"), "General  ·  Full diff (0 B)")
+
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
+            inv = jobs.start(
+                "work-glm", self.home, "investigate", [jobs.Task(goal="check", title="Check bug")]
+            )
+        self.panel.refresh()
+        self.app.processEvents()
+        monitor.setProperty("selection", f"{inv['id']}/1")
+        self.app.processEvents()
+        self.assertFalse(review_summary.isVisible())

@@ -47,6 +47,91 @@ class Case(unittest.TestCase):
             self.plan("work-glm", "implement", [Task(goal="fix", paths=["one"])])[0]["level"], "high"
         )
 
+    def test_phase_effort_fallback_overrides_and_provider_constraints(self):
+        phases = ("implement", "investigate", "review")
+        target = self.settings.targets["glm"]
+        self.assertEqual([target.level(p) for p in phases], ["high", "max", "max"])
+        target.phase_effort = {"investigate": "medium"}
+        self.assertEqual([target.level(p) for p in phases], ["high", "medium", "max"])
+        target.phase_effort = dict(zip(phases, ("low", "medium", "high"), strict=True))
+        for phase in phases:
+            tasks = [Task(goal="check", paths=["x"] if phase == "implement" else [])]
+            self.assertEqual(self.plan("work-glm", phase, tasks)[0]["level"], target.phase_effort[phase])
+        for kind, model, override in (
+            ("codex", "demo", {"review": "max"}),
+            ("hermes", "demo", {"investigate": "default"}),
+            ("zai", "zai/demo", {"implement": "low"}),
+            ("agy", "demo", {"analysis": "low"}),
+            ("opencode", "office/demo", {"review": "unknown"}),
+        ):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                config.Target(kind=kind, model=model, name="Test", phase_effort=override)
+        with self.assertRaisesRegex(ValueError, "xhigh"):
+            config.Target(kind="hermes", codex_login=True, model="demo", name="Test",
+                          phase_effort={"investigate": "max"})
+
+    def test_specialization_focus_only_on_full_review(self):
+        route = self.settings.routes["work-mixed"]
+        self.assertEqual((route.review_policy, route.review_mode), ("always", "independent"))
+        route.review_roles = {"neon": "architecture", "glm": "correctness"}
+        self.assertEqual([s["review_role"] for s in self.plan("work-mixed")], [None, None])
+        route.members.reverse()
+        route.review_mode = "specialized"
+        route.review_policy = "manual"
+        specs = self.plan("work-mixed")
+        self.assertEqual([s["review_role"] for s in specs], ["architecture", "correctness"])
+        self.assertEqual(specs[0]["task"], specs[1]["task"])
+        for spec in specs:
+            text = jobs.prompt({"phase": "review"}, spec)
+            self.assertIn("review the full change", text)
+            self.assertIn(jobs.REVIEW_FOCUS[spec["review_role"]], text)
+            self.assertIn(reports.INSTRUCTIONS, text)
+        tasks = [Task(goal="check")] * 2
+        for spec in self.plan("work-mixed", "investigate", tasks):
+            self.assertIsNone(spec["review_role"])
+            self.assertNotIn("Your focus", jobs.prompt({"phase": "investigate"}, spec))
+        for field in ({"review_roles": {"other": "testing"}}, {"review_roles": {"glm": "ignore"}},
+                      {"review_policy": "never"}, {"review_mode": "partial"}):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                config.Route(name="Test", members=["glm"], **field)
+
+    def test_review_scope_is_actual_shared_filtered_diff(self):
+        self.fixture()
+        route = self.settings.routes["work-mixed"]
+        route.review_mode = "specialized"
+        route.review_roles = {"neon": "performance"}
+        config.save(self.settings)
+        seen = []
+
+        async def inspect_diff(job, info):
+            diff = (job.parent / "changes.diff").read_bytes()
+            seen.append((info["snapshot"], diff))
+            config.write_json(job / "result.json", {"report": "[]"})
+
+        with (
+            patch.object(jobs.permissions, "assess", return_value={
+                key: jobs.permissions.Recipient("mock", "Unknown") for key in route.members
+            }),
+            patch.object(jobs.sandbox, "backend"), patch.object(jobs, "launch_cli"),
+            patch.object(jobs, "execute", inspect_diff),
+        ):
+            run = jobs.start("work-mixed", self.repo, "review", [Task(goal="check")])
+            self.assertNotIn("diff_bytes", run)
+            asyncio.run(jobs.work(run["id"]))
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[0], seen[1])
+        size = len(seen[0][1])
+        self.assertGreater(size, 0)
+        self.assertNotIn(b".env", seen[0][1])
+        final = jobs.status(run["id"])
+        self.assertEqual(final["diff_bytes"], size)
+        self.assertEqual([w["diff_bytes"] for w in final["workers"]], [size, size])
+        self.assertEqual([w["review_role"] for w in final["workers"]], [None, "performance"])
+        self.assertFalse((jobs.directory(run["id"]) / "changes.diff").exists())
+        for compact in (True, False):
+            result = jobs.result(run["id"], 2, compact=compact)
+            self.assertEqual((result["diff_bytes"], result["review_role"]), (size, "performance"))
+
     def test_mixed_review_is_blind(self):
         self.assertEqual([j["level"] for j in self.plan("work-mixed")], ["max", "xhigh"])
         with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):

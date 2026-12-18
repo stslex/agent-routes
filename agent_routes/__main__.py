@@ -124,7 +124,8 @@ def main():
             )
             if t.codex_login:
                 ready = (discovery.codex_home(config.HOME) / "auth.json").is_file()
-            print(key, t.kind, t.effort, t.deep, "configured" if ready else "profile missing")
+            levels = " ".join(f"{phase}={t.level(phase)}" for phase in ("implement", "investigate", "review"))
+            print(key, t.kind, levels, "configured" if ready else "profile missing")
     else:
         response = (
             jobs.cancel(args.run_id, args.worker)

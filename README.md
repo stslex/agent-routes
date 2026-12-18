@@ -68,6 +68,22 @@ For an Antigravity chat, try “Use Agent Routes to run work-neon on this reposi
 
 Try `$work-mixed review my current changes against HEAD` on a permitted project. For a feature, specify the behavior and constraints. For competing implementations ask Codex to compare two isolated candidates with identical acceptance tests.
 
+## Choose a review workflow
+
+In **Routes**, set when to review and how to divide attention. Existing routes keep **always** and **independent**.
+
+| Workflow | After implementation | Review mode |
+|---|---|---|
+| Small fix with focused tests | Manual, using a single-member route | Review only on request |
+| Feature spanning several concerns | Always | Specialized, for example correctness for one member and architecture for another |
+| High-risk migration | Always | Independent, with the same goal for everyone |
+
+The host integrates the patches and runs checks in either policy. With **always**, it then previews and starts a separate review against the chosen Git base. With **manual**, an explicit review request still works. A review starts fresh sessions for all members. Every member receives the entire filtered diff. Activity shows its size in bytes once the snapshot exists.
+
+Specialized roles are optional. They follow the integration ID when members move. A member without a role performs a general review. Switching back to independent review keeps the saved roles inactive.
+
+In **Integrations**, choose effort separately for implementation, investigation and review. For example, use high for investigation and xhigh for review on a model that supports both. These settings apply to workers. The coordinating host chooses its own effort.
+
 ## Preview and restrict a project
 
 Open **Projects**, edit a saved repository and choose a route, host and phase under **Route preview**. **Check route** shows a typical assignment using saved permissions. The MCP tool `routes_preview` checks the exact tasks, including patch paths and competing assignments. Neither preview creates a snapshot, invokes a model or reserves quota. A client login or provider quota can still fail at launch.

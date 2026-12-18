@@ -11,7 +11,6 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Literal
 
 from pydantic import Field, field_validator
 
@@ -32,7 +31,13 @@ from .cli_events import MAX_TOKENS, TOKEN_SUBSETS, token_counts
 from .config import Schema, Target, write_json
 from .history import DONE, directory, read_json, status
 
-Phase = Literal["implement", "investigate", "review"]
+REVIEW_FOCUS = {
+    "correctness": "Prioritize incorrect results, edge cases and error handling.",
+    "architecture": "Prioritize design boundaries, compatibility and cross-component regressions.",
+    "security": "Prioritize access controls, trust boundaries and unintended data exposure.",
+    "testing": "Prioritize missing regression coverage and tests that can pass despite a defect.",
+    "performance": "Prioritize unnecessary work, resource usage and scaling regressions.",
+}
 TASK_LABELS = {"implement": "Edit", "investigate": "Investigate", "review": "Review"}
 
 
@@ -102,7 +107,8 @@ def _assign(settings, project, route, phase, tasks, competing, *, prepare=False)
                 "task": task.model_dump(),
                 "target": target.model_dump(),
                 "integration": key,
-                "level": target.effort if phase == "implement" else target.deep,
+                "level": target.level(phase),
+                "review_role": r.role(key) if phase == "review" else None,
             }
         )
     return planned, permissions.assess(settings, str(project), planned, prepare=prepare)
@@ -118,7 +124,7 @@ def plan(settings, project, route, phase, tasks, competing=False):
 def _check_preview(expected, current):
     if expected == current:
         return
-    labels = ("request or patch scope", "integrations or effort", "recipients or grants")
+    labels = ("request or patch scope", "integrations or effort, review settings", "recipients or grants")
     parts = expected.split(".")
     changes = [
         label for i, label in enumerate(labels)
@@ -140,7 +146,8 @@ def _evaluate(settings, project, route, phase, tasks, base, competing, host, *, 
     sections = (
         [host, project, route, phase, competing, base if phase == "review" else None,
          [spec["task"] for spec in specs]],
-        [[spec["integration"], spec["target"], spec["level"]] for spec in specs],
+        [settings.routes[route].model_dump(),
+         [[spec["integration"], spec["target"], spec["level"]] for spec in specs]],
         [policy.model_dump() if policy else None, {k: item.fingerprint for k, item in recipients.items()}],
     )
     identity = ".".join(permissions.digest(section)[:32] for section in sections)
@@ -157,6 +164,19 @@ def _root(project):
     raise permissions.PlanError("Provide the absolute project root")
 
 
+def _review_plan(settings, route, phase):
+    selected = settings.routes[route]
+    plan = {"review_policy": selected.review_policy, "review_mode": selected.review_mode}
+    if phase == "implement":
+        # A follow-up is a separate host decision and needs its own permissions check.
+        plan["reviewers"] = [
+            {"integration": key, "review_role": selected.role(key),
+             "effort": settings.targets[key].level("review")}
+            for key in selected.members
+        ]
+    return plan
+
+
 def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host="codex", catalog=None):
     """Read local configuration only. A preview never authorizes a worker."""
     settings = catalog or config.load()
@@ -165,14 +185,24 @@ def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host=
         "workers": [], "count": 0, "blockers": [], "allowed": False, "preview_id": None,
         "quota": "Unknown",
         "read_scope": "Filtered repository snapshot including non-ignored untracked files"
-        + (" and the review diff" if phase == "review" else ""),
+        + (" and the same full filtered diff for every reviewer" if phase == "review" else ""),
         "write_scope": "Private copy. Paths limit the accepted patch only."
         if phase == "implement" else "Read only",
-        "review": "Independent review requires a separate launch"
-        if phase == "implement" else "No additional round",
+        "review": "Review plan unavailable",
     }
     try:
         project = str(_root(project))
+        # A bad assignment can block a known route without changing its policy.
+        if route in settings.routes and settings.host_allowed(project, host):
+            response.update(_review_plan(settings, route, phase))
+            mode = response["review_mode"]
+            if phase == "implement":
+                when = "Only on request" if response["review_policy"] == "manual" else "After implementation"
+                response["review"] = f"{when} · separate {mode} review · full filtered diff per reviewer"
+            elif phase == "review":
+                response["review"] = f"{mode.capitalize()} review · size measured at snapshot creation"
+            else:
+                response["review"] = "No additional round"
         specs, recipients, identity = _evaluate(
             settings, project, route, phase, tasks, base, competing, host
         )
@@ -191,7 +221,8 @@ def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host=
         response["workers"].append({
             "worker": i, "integration": key, "kind": target.kind, "model": target.model,
             "profile": target.profile if target.kind == "hermes" and not target.codex_login else None,
-            "effort": spec["level"], "auth": item.auth, "budget": item.budget,
+            "effort": spec["level"], "review_role": spec["review_role"],
+            "auth": item.auth, "budget": item.budget,
             "recipient_id": item.fingerprint[:12] or None,
             "paths": spec["task"]["paths"], "blocked": bool(item.issue),
         })
@@ -256,6 +287,7 @@ def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="c
                     else None
                 ),
                 "effort": spec["level"],
+                "review_role": spec["review_role"],
                 "task": task_label(phase, spec["task"], project),
                 "state": "queued",
                 "updated": now,
@@ -275,6 +307,7 @@ def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="c
             "timeout": settings.timeout_minutes,
             "competing": competing,
             "base": base if phase == "review" else None,
+            **_review_plan(settings, route, phase),
         },
     )
     launch_cli("_worker", run_id)
@@ -330,6 +363,10 @@ def result(run_id, worker, offset=0, *, compact=False):
         if not run["finished"]:
             raise ReviewLocked("Wait for all independent reviewers before reading findings")
         summary = {key: run[key] for key in ("review_incomplete", "completed", "count")}
+        if state.get("review_role"):
+            summary["review_role"] = state["review_role"]
+        if "diff_bytes" in run:
+            summary["diff_bytes"] = run["diff_bytes"]
     if state["state"] != "done":
         return {**state, **summary}
     if compact and run["phase"] == "review":
@@ -460,6 +497,10 @@ def prompt(info, spec):
         "review": f"Read {workspace.worker_root.get()}/.agent-routes.diff and the source. Independently review the full change.",
         "investigate": "Read only. Diagnose the issue and provide evidence and a verification plan.",
     }
+    if phase == "review" and (role := spec.get("review_role")):
+        instructions["review"] += (
+            f" Your focus is {role}. {REVIEW_FOCUS[role]} Report serious issues outside your focus too."
+        )
     tools = (
         "Use local file inspection and patching only. Do not execute project code or tests. "
         if spec["target"]["kind"] == "codex"
@@ -578,6 +619,8 @@ async def work(run_id):
             for job in jobs:
                 event(job, "state", state="preparing")
             info["snapshot"] = workspace.prepare(batch, Path(info["project"]), info["base"])
+            if info["phase"] == "review" and (diff := batch / "changes.diff").is_file():
+                info["diff_bytes"] = diff.stat().st_size
             write_json(batch / "run.json", info)
             workers = await asyncio.to_thread(_prepare_group, info, jobs)
             await asyncio.gather(*(supervise(job, w) for job, w in zip(jobs, workers, strict=True)))

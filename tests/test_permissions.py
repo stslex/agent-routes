@@ -111,6 +111,15 @@ providers:
         args = ("work-mixed", self.root, "implement")
         blocked = server.routes_preview(*args, [task, task])
         self.assertIn("Overlapping", blocked["blockers"][0])
+        self.assertEqual(blocked["review_policy"], "always")
+        self.assertEqual(blocked["review_mode"], "independent")
+        self.assertIn("After implementation", blocked["review"])
+        self.assertEqual(len(blocked["reviewers"]), 2)
+        self.assertIsNone(blocked["preview_id"])
+        denied = jobs.preview(*args, [task, task], host="agy")
+        self.assertFalse(denied["allowed"])
+        self.assertEqual(denied["review"], "Review plan unavailable")
+        self.assertNotIn("reviewers", denied)
         plan = server.routes_preview(*args, [task], competing=True)
         self.assertEqual(plan["workers"][0]["paths"], ["src"])
         self.assertEqual(plan["workers"][0]["effort"], "high")
@@ -124,6 +133,52 @@ providers:
         with self.assertRaisesRegex(server.ToolError, "integrations or effort"):
             server.routes_start(*self.args, preview_id=old["preview_id"])
         self.assertFalse(history.RUNS.exists())
+
+    def test_preview_pins_manual_review_plan_across_both_launch_checks(self):
+        route = self.settings.routes["work-mixed"]
+        route.review_mode = "specialized"
+        route.review_roles = {"glm": "testing"}
+        self.settings.targets["glm"].phase_effort = {"implement": "low", "review": "medium"}
+        config.save(self.settings)
+        task = jobs.Task(goal="edit", paths=["file"])
+        args = ("work-mixed", self.root, "implement", [task])
+        first = server.routes_preview(*args, competing=True)
+        self.assertEqual(first["review_policy"], "always")
+        route.review_policy = "manual"
+        config.save(self.settings)
+        with self.assertRaisesRegex(server.ToolError, "review settings"):
+            server.routes_start(*args, competing=True, preview_id=first["preview_id"])
+        plan = server.routes_preview(*args, competing=True)
+        self.assertEqual(plan["review_policy"], "manual")
+        self.assertEqual(plan["review_mode"], "specialized")
+        self.assertEqual(plan["reviewers"], [
+            {"integration": "glm", "review_role": "testing", "effort": "medium"},
+            {"integration": "neon", "review_role": None, "effort": "xhigh"},
+        ])
+        self.assertEqual(plan["workers"][0]["effort"], "low")
+        self.assertIsNone(plan["workers"][0]["review_role"])
+        run = server.routes_start(*args, competing=True, preview_id=plan["preview_id"])
+        self.assertEqual(run["reviewers"], plan["reviewers"])
+        self.assertEqual(run["review_policy"], "manual")
+        self.assertEqual(jobs.launch_cli.call_count, 1)
+        explicit = server.routes_preview(*self.args)
+        self.assertTrue(explicit["allowed"])
+        self.assertEqual(explicit["workers"][0]["review_role"], "testing")
+        summary = panel.preview(self.root, "work-mixed", "codex", "implement")["summary"]
+        for value in ("Only on request", "specialized", "testing", "medium", "full filtered diff"):
+            self.assertIn(value, summary)
+        key = self.start()
+        route.review_roles["glm"] = "security"
+        config.save(self.settings)
+        with self.assertRaisesRegex(server.ToolError, "review settings"):
+            server.routes_start(*self.args, preview_id=explicit["preview_id"])
+        with self.assertRaisesRegex(permissions.PlanError, "review settings"):
+            jobs._prepare_group(jobs.status(key), [jobs.directory(key, i) for i in (1, 2)])
+        route.review_roles["glm"] = "testing"
+        self.settings.targets["glm"].phase_effort["review"] = "high"
+        config.save(self.settings)
+        with self.assertRaisesRegex(server.ToolError, "effort"):
+            server.routes_start(*args, competing=True, preview_id=plan["preview_id"])
 
     def test_changed_url_in_profile_and_new_profile_need_approval(self):
         old = server.routes_preview(*self.args)

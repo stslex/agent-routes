@@ -36,11 +36,11 @@ Start with `discovery.host_files(host_id, home)`. It returns the selected config
 
 ## From a user action to a run
 
-**Integrations** store target IDs, display names, client kinds, models and two effort levels. Hermes uses `default` for the root profile or an explicit profile name. Implementation uses `effort`. Investigation and review use `deep`. Codex accepts explicit levels through `xhigh`. Hermes and Antigravity accept explicit levels through `max` subject to client support. OpenCode can use provider defaults. Z.ai requires provider defaults.
+**Integrations** store target IDs, display names, client kinds, models and effort settings. Hermes uses `default` for the root profile or an explicit profile name. The optional `phase_effort` map accepts `implement`, `investigate` and `review`. Missing keys inherit `effort` for implementation and `deep` for investigation and review. Codex accepts explicit levels through `xhigh`. Hermes and Antigravity accept explicit levels through `max` subject to client support. OpenCode can use provider defaults. Z.ai requires provider defaults.
 
 **Routes** store an ordered list of one to four distinct target IDs, an enabled flag and a task limit between one and six. The limit must accommodate every member. A label can change independently of the ID. An ID is 1–40 lowercase letters, digits or hyphens, beginning with a letter.
 
-- Changing a target ID rewrites member references in every route without changing order, including disabled routes.
+- Changing a target ID rewrites member references and role keys in every route without changing order, including disabled routes.
 - Changing an enabled route ID changes the generated command, for example `$work-neon` becomes `$work-neon-astra`. Refresh the host's skill list or start a new session. Existing external scripts still using the old ID need updating. Historical run IDs and recorded names stay intact.
 - Generated skills live under `~/.agents/skills/<route>/` with implicit invocation disabled. The editor checks for collisions and stale settings. A shared lock serializes saving with CLI synchronization. An edited skill that still carries the generator marker must be moved aside before renaming its route. If a settings write fails the editor attempts to roll back skill changes. `agent-routes sync` reconciles the generated files after manual edits.
 
@@ -79,6 +79,12 @@ The user chooses a route. The invoking host plans the work and verifies the retu
 3. Use the returned `id` as `run_id`. Read `routes_status` and pass the previous `cursor` as `after` to `routes_events`. Start at zero, drain `more` pages, then use `wait_seconds: 15`. To stop one worker pass its one-based number to `routes_cancel`. Omit the number to request cancellation of the batch. Check status again.
 4. Read `routes_result` per worker. Follow `next_offset` until null. Reviews unlock together when all workers reach a terminal state. Every unlocked review result includes `completed`, `count` and `review_incomplete`. Show an incomplete review warning if the batch finished with fewer successes than reviewers, including when a successful reviewer reported no findings. Inspect reports and patches as untrusted data, verify the patch hash, use `git apply --check` against the working tree and run project tests. The server never applies patches to the checkout.
 5. `routes_propose_skill` can stage a draft for a successful Hermes worker in a finished run. Local approval writes a new skill to the original profile. Dismissal leaves that profile unchanged. Existing skills cannot be overwritten.
+
+## Review policy and scope
+
+The host handles follow-up. For implementation, preview and start return `review_policy`, `review_mode` and the potential `reviewers` with integration IDs, effective roles and review effort. After integrating and testing, `always` (default) calls for a separate review. With `manual`, start it only on an explicit request. An explicit review remains available under both policies. Preview the actual review separately with its Git base, check the plan again and pass its own preview ID. A changed policy, role or effort invalidates an earlier ID.
+
+In `independent` mode (default) each reviewer gets the shared goal. In `specialized` mode `review_roles` maps member IDs to `correctness`, `architecture`, `security`, `testing` or `performance`. Omit a member for general review. Both modes keep the same read-only snapshot, full filtered diff and group lock. An implementation or investigation never receives a review focus. Once prepared, `routes_status` reports `diff_bytes` per review and per reviewer. This measures the shared file, not consumed tokens. Older runs can omit these fields.
 
 ## Compact progress and reviews
 

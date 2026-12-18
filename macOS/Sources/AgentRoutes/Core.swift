@@ -2,6 +2,18 @@ import AppKit
 import SwiftUI
 
 struct Integration: Codable, Equatable {
+    enum Phase: String, CaseIterable {
+        case implement, investigate, review
+
+        var label: String {
+            switch self {
+            case .implement: return "Implementation"
+            case .investigate: return "Investigation"
+            case .review: return "Review"
+            }
+        }
+    }
+
     var name = ""
     var kind = "hermes"
     var model = ""
@@ -10,6 +22,7 @@ struct Integration: Codable, Equatable {
     var usesCodex: Bool { kind == "codex" || (kind == "hermes" && codex_login == true) }
     var effort = "high"
     var deep = "max"
+    var phase_effort: [String: String] = [:]
 
     static let kinds = ["hermes", "agy", "codex", "opencode", "zai"]
     static func label(_ id: String) -> String {
@@ -25,6 +38,36 @@ struct Integration: Codable, Equatable {
         default: return options + ["max"]
         }
     }
+
+    func effectiveEffort(for phase: Phase) -> String {
+        phase_effort[phase.rawValue] ?? (phase == .implement ? effort : deep)
+    }
+
+    mutating func resetUnsupportedEffort() {
+        let options = levels
+        let usesDefault = options.first == "default"
+        // A provider switch must not opt OpenCode into sending reasoning_effort
+        // just because the previous client's fallback happens to be supported.
+        if usesDefault || !options.contains(effort) { effort = usesDefault ? "default" : "high" }
+        if usesDefault || !options.contains(deep) { deep = usesDefault ? "default" : (usesCodex ? "xhigh" : "max") }
+        phase_effort = phase_effort.filter { options.contains($0.value) }
+    }
+}
+
+extension Integration {
+    private enum CodingKeys: CodingKey { case name, kind, model, profile, codex_login, effort, deep, phase_effort }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        name = try fields.decode(String.self, forKey: .name)
+        kind = try fields.decode(String.self, forKey: .kind)
+        model = try fields.decode(String.self, forKey: .model)
+        profile = try fields.decode(String.self, forKey: .profile)
+        codex_login = try fields.decodeIfPresent(Bool.self, forKey: .codex_login)
+        effort = try fields.decode(String.self, forKey: .effort)
+        deep = try fields.decode(String.self, forKey: .deep)
+        phase_effort = try fields.decodeIfPresent([String: String].self, forKey: .phase_effort) ?? [:]
+    }
 }
 
 struct Route: Codable, Equatable {
@@ -32,6 +75,31 @@ struct Route: Codable, Equatable {
     var members: [String] = []
     var limit = 2
     var enabled = true
+    var review_policy = "always"
+    var review_mode = "independent"
+    var review_roles: [String: String] = [:]
+
+    static let reviewRoleOptions = ["correctness", "architecture", "security", "testing", "performance"]
+
+    mutating func removeMember(_ id: String) {
+        members.removeAll { $0 == id }
+        review_roles[id] = nil
+    }
+}
+
+extension Route {
+    private enum CodingKeys: CodingKey { case name, members, limit, enabled, review_policy, review_mode, review_roles }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        name = try fields.decode(String.self, forKey: .name)
+        members = try fields.decode([String].self, forKey: .members)
+        limit = try fields.decode(Int.self, forKey: .limit)
+        enabled = try fields.decode(Bool.self, forKey: .enabled)
+        review_policy = try fields.decodeIfPresent(String.self, forKey: .review_policy) ?? "always"
+        review_mode = try fields.decodeIfPresent(String.self, forKey: .review_mode) ?? "independent"
+        review_roles = try fields.decodeIfPresent([String: String].self, forKey: .review_roles) ?? [:]
+    }
 }
 
 struct ProjectPolicy: Codable, Equatable {
@@ -71,8 +139,9 @@ struct Details: Decodable {
 
 struct Worker: Decodable, Identifiable {
     let key, run, name, host, project, route, task, phase, state, effort: String
-    let model, tool, error, proposal, tokenSummary: String?
+    let model, tool, error, proposal, tokenSummary, review_role: String?
     let worker, count, completed, used, size, duration: Int
+    let diff_bytes: Int?
     let live, locked: Bool
     let review_incomplete: Bool?
     let started: Double

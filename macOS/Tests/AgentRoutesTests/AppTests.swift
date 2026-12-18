@@ -16,6 +16,89 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(target.levels.last, "xhigh")
     }
 
+    func testLegacyRouteDefaultsToIndependentReviewAfterImplementation() throws {
+        let data = Data("""
+        {"name":"Mixed","members":["first","second"],"limit":2,"enabled":true}
+        """.utf8)
+        let route = try JSONDecoder().decode(Route.self, from: data)
+        XCTAssertEqual(route.review_policy, "always")
+        XCTAssertEqual(route.review_mode, "independent")
+        XCTAssertTrue(route.review_roles.isEmpty)
+    }
+
+    func testRouteRoleRoundTripKeepsRolesByMemberID() throws {
+        let data = Data("""
+        {"name":"Mixed","members":["first","second","third"],"limit":3,"enabled":true,
+         "review_policy":"manual","review_mode":"specialized",
+         "review_roles":{"first":"security","second":"testing"}}
+        """.utf8)
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        var route = try decoder.decode(Route.self, from: data)
+        XCTAssertEqual(route.review_mode, "specialized")
+        route.members.swapAt(0, 2)
+        route.review_mode = "independent"
+        route = try decoder.decode(Route.self, from: encoder.encode(route))
+        XCTAssertEqual(route.members, ["third", "second", "first"])
+        XCTAssertEqual(route.review_policy, "manual")
+        XCTAssertEqual(route.review_mode, "independent")
+        XCTAssertEqual(route.review_roles, ["first": "security", "second": "testing"])
+        route.review_mode = "specialized"
+        route.removeMember("second")
+        let saved = try decoder.decode(Route.self, from: encoder.encode(route))
+        XCTAssertEqual(saved.members, ["third", "first"])
+        XCTAssertEqual(saved.review_mode, "specialized")
+        XCTAssertEqual(saved.review_roles, ["first": "security"])
+    }
+
+    func testPhaseEffortOverridesRoundTripWithoutReplacingLegacyFallbacks() throws {
+        let legacy = Data("""
+        {"name":"Hermes","kind":"hermes","profile":"work","model":"GLM","effort":"medium","deep":"max"}
+        """.utf8)
+        let decoder = JSONDecoder()
+        var target = try decoder.decode(Integration.self, from: legacy)
+        XCTAssertTrue(target.phase_effort.isEmpty)
+        XCTAssertEqual(target.effectiveEffort(for: .implement), "medium")
+        XCTAssertEqual(target.effectiveEffort(for: .investigate), "max")
+        XCTAssertEqual(target.effectiveEffort(for: .review), "max")
+
+        target.phase_effort = ["implement": "low", "review": "xhigh"]
+        let saved = try decoder.decode(Integration.self, from: JSONEncoder().encode(target))
+        XCTAssertEqual(saved.phase_effort, ["implement": "low", "review": "xhigh"])
+        XCTAssertEqual(saved.effort, "medium")
+        XCTAssertEqual(saved.deep, "max")
+        XCTAssertEqual(saved.effectiveEffort(for: .implement), "low")
+        XCTAssertEqual(saved.effectiveEffort(for: .investigate), "max")
+        XCTAssertEqual(saved.effectiveEffort(for: .review), "xhigh")
+    }
+
+    func testNewOpenCodeIntegrationUsesProviderDefaults() {
+        var target = Integration()
+        target.kind = "opencode"
+        target.resetUnsupportedEffort()
+        XCTAssertEqual(Integration.Phase.allCases.map { target.effectiveEffort(for: $0) },
+                       ["default", "default", "default"])
+        target.phase_effort["review"] = "high"
+        XCTAssertEqual(target.effectiveEffort(for: .review), "high")
+    }
+
+    func testChangingProviderResetsOnlyUnsupportedEffortLevels() {
+        var target = Integration()
+        target.phase_effort = ["implement": "low", "investigate": "max", "review": "medium"]
+        target.codex_login = true
+        target.resetUnsupportedEffort()
+        XCTAssertEqual(target.phase_effort, ["implement": "low", "review": "medium"])
+        XCTAssertEqual(target.deep, "xhigh")
+        XCTAssertEqual(target.effectiveEffort(for: .investigate), "xhigh")
+
+        target.codex_login = false
+        target.kind = "zai"
+        target.resetUnsupportedEffort()
+        XCTAssertTrue(target.phase_effort.isEmpty)
+        XCTAssertEqual(Integration.Phase.allCases.map { target.effectiveEffort(for: $0) },
+                       ["default", "default", "default"])
+    }
+
     func release(_ tag: String, host: String = "github.com", draft: Bool = false, preview: Bool = false) -> Release {
         let version = String(tag.dropFirst(7))
         let file = "AgentRoutes-\(version)-\(Release.arch).zip"
@@ -67,6 +150,20 @@ final class AppTests: XCTestCase {
         """.utf8))
         XCTAssertEqual(snapshot.menu.count, 8)
         XCTAssertEqual(snapshot.menu.first?.origin, "Codex  →  Example  ·  Mixed")
+        XCTAssertNil(snapshot.menu.first?.review_role)
+        XCTAssertNil(snapshot.menu.first?.diff_bytes)
+    }
+
+    func testReviewWorkerDecodesActualScopeAndRole() throws {
+        let data = Data("""
+        {"key":"run/1","run":"run","worker":1,"host":"Codex","name":"Hermes",
+         "project":"Example","route":"Mixed","task":"Check","phase":"review","effort":"high",
+         "state":"done","used":10,"size":4000,"started":0,"duration":2,"live":false,
+         "count":1,"completed":1,"locked":false,"steps":[],"review_role":"architecture","diff_bytes":1357}
+        """.utf8)
+        let worker = try JSONDecoder().decode(Worker.self, from: data)
+        XCTAssertEqual(worker.review_role, "architecture")
+        XCTAssertEqual(worker.diff_bytes, 1357)
     }
 
     func testPackagedEngine() async throws {

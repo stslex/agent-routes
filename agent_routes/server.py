@@ -61,12 +61,14 @@ def routes_list() -> dict:
 def routes_preview(
     route: config.Slug,
     project: str,
-    phase: jobs.Phase,
+    phase: config.Phase,
     tasks: Annotated[list[jobs.Task], Field(min_length=1, max_length=6)],
     base: str = "HEAD",
     competing: bool = False,
 ) -> dict:
     """Check a proposed launch locally without creating a snapshot or contacting models.
+    For implementation, check review_policy and the potential reviewers. The host starts
+    a separate review after integration for always, or only on explicit request for manual.
     Pass identical arguments and the returned preview_id to routes_start. Never bypass
     blockers or infer remaining quota from a model name. Paths only limit patch acceptance.
     """
@@ -77,7 +79,7 @@ def routes_preview(
 def routes_start(
     route: config.Slug,
     project: str,
-    phase: jobs.Phase,
+    phase: config.Phase,
     tasks: Annotated[list[jobs.Task], Field(min_length=1, max_length=6)],
     base: str = "HEAD",
     competing: bool = False,
@@ -89,6 +91,7 @@ def routes_start(
     English title for the local monitor. Omit private details, paths and secrets. Implementation requires
     disjoint relative paths per task. For competing implementations supply one task. For independent
     read-only review supply one goal and a base revision, e.g. HEAD or origin/main.
+    Specialized roles change focus only. All reviewers receive the same filtered diff.
     """
     try:
         return jobs.start(route, project, phase, tasks, base, competing, host=host, preview_id=preview_id)

@@ -17,6 +17,19 @@ Item {
     property bool stopping: false
     property int tab: 0
     readonly property string current: row.key || ""
+    readonly property bool showReviewMeta: row.phase === "review"
+    readonly property string reviewMetaText: {
+        const role = Skin.roleLabel(row.review_role) || "General"
+        const size = formatBytes(row.diff_bytes)
+        return role + "  ·  Full diff" + (size ? " (" + size + ")" : "")
+    }
+    function formatBytes(value) {
+        if (typeof value !== "number" || !isFinite(value) || value < 0) return ""
+        const bytes = Math.floor(value)
+        if (bytes < 1024) return bytes + " B"
+        if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1).replace(/\.0$/, "") + " KB"
+        return (bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, "") + " MB"
+    }
     onVisibleChanged: if (visible) now = Date.now()/1000
     onDetailChanged: {
         if (visible && ((tab === 2 && !detail.draft) || (tab === 1 && detail.report === undefined)))
@@ -115,7 +128,9 @@ Item {
                                 x: 37; y: 51; width: stamp.x - x - 4
                                 font.pixelSize: 11; color: item.chosen ? Skin.quiet : Skin.muted
                                 text: group.task.proposal === "pending" && !group.task.locked && group.task.state === "done" ? "Skill to review" :
-                                    (group.task.name || "") + " " + (group.task.worker ?? "") + "   ·   " + Skin.state(group.task)
+                                    (group.task.name || "") + " " + (group.task.worker ?? "") +
+                                    (group.task.review_role ? " · " + Skin.roleLabel(group.task.review_role) : "") +
+                                    "   ·   " + Skin.state(group.task)
                             }
                             Type {
                                 id: stamp
@@ -198,7 +213,7 @@ Item {
             Item {
                 id: strip
                 y: sub.y+sub.height+21; width: parent.width
-                height: tokensSummary.y + tokensSummary.height + 16
+                height: (reviewMeta.visible ? reviewMeta.y + reviewMeta.height : tokensSummary.y + tokensSummary.height) + 16
                 Rectangle { width: parent.width; height: 1; color: Skin.hair }
                 ActivityGlyph {
                     y: 22; width: 24; height: width; ink: Skin.accent
@@ -242,9 +257,26 @@ Item {
                 Type {
                     id: tokensSummary
                     objectName: "workerTokensSummary"
-                    x: tokensLabel.width + 10; y: tokensLabel.y; width: parent.width - x
+                    x: Math.max(tokensLabel.width, reviewLabel.visible ? reviewLabel.width : 0) + 10
+                    y: tokensLabel.y; width: parent.width - x
                     font.pixelSize: 11; wrapMode: Text.Wrap
                     text: view.detail.tokenSummary ?? view.row.tokenSummary ?? "—"
+                }
+                Type {
+                    id: reviewLabel
+                    visible: view.showReviewMeta
+                    y: tokensSummary.y + tokensSummary.height + 6
+                    font.pixelSize: 11; color: Skin.quiet
+                    text: "Review"
+                }
+                Type {
+                    id: reviewMeta
+                    objectName: "workerReviewSummary"
+                    visible: view.showReviewMeta
+                    x: tokensSummary.x
+                    y: reviewLabel.y; width: parent.width - x
+                    font.pixelSize: 11; wrapMode: Text.Wrap; showFull: true
+                    text: view.reviewMetaText
                 }
             }
             Row {

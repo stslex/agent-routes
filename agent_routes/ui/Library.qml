@@ -12,8 +12,21 @@ Item {
     readonly property var keys: page === 4 ? ["name", "timeout_minutes", "tray"] : Object.keys(catalog)
     readonly property var kinds: ["","route","integration","project","preferences","host"]
     readonly property bool preferences: page === 4
+    function targetEffort(item, phase) {
+        const pe = item?.phase_effort
+        if (pe && typeof pe === "object" && pe[phase]) return pe[phase]
+        return phase === "implement" ? (item?.effort || "") : (item?.deep || "")
+    }
     function describe(item, key) {
-        if (page === 1) return (item.members || []).map(m=>cfg.targets[m]?.name ?? m).join("    →    ")
+        if (page === 1) {
+            const specialized = item.review_mode === "specialized"
+            const roles = item.review_roles || ({})
+            return (item.members || []).map(m => {
+                const name = cfg.targets[m]?.name ?? m
+                const role = specialized ? Skin.roleLabel(roles[m]) : ""
+                return role ? name + " (" + role + ")" : name
+            }).join("    →    ")
+        }
         if (page === 2) return item.kind === "hermes" ? "Hermes    /    " + item.profile : ({agy:"Antigravity",opencode:"OpenCode",codex:"Codex",zai:"Z.ai    /    OpenCode"})[item.kind] || ""
         if (page === 3) return key
         return ({name:"Title in the window and tray menu",timeout_minutes:"Maximum time per worker",
@@ -41,8 +54,18 @@ Item {
         return ""
     }
     function detail(item, key) {
-        if (page === 1) return "$" + key
-        if (page === 2 && item.effort) return "Build " + item.effort + "   /   Review " + item.deep
+        if (page === 1) {
+            const policy = item.review_policy === "manual" ? "Manual" : "Always"
+            const mode = item.review_mode === "specialized" ? "Specialized" : "Independent"
+            return "$" + key + "  ·  " + policy + " · " + mode
+        }
+        if (page === 2) {
+            if (item.kind === "zai") return "Model default"
+            const impl = targetEffort(item, "implement")
+            const inv = targetEffort(item, "investigate")
+            const rev = targetEffort(item, "review")
+            if (impl || inv || rev) return "Build " + impl + " · Investigate " + inv + " · Review " + rev
+        }
         if (page === 3) {
             const policy = cfg.policies?.[key]
             if (!policy) return ""
@@ -72,8 +95,8 @@ Item {
         }
         Type {
             y: 70; width: parent.width; color: Skin.quiet; wrapMode: Text.Wrap
-            text: ["","Call a route by its ID from a connected host. Integrations run in the order shown.",
-                   "Choose a worker, its model and the effort used for implementation and review.",
+            text: ["","Call a route by its ID from a connected host. Configure member order, review policy and focus roles.",
+                   "Choose a worker, its model and the effort used for implementation, investigation and review.",
                    "Choose which hosts and workers can use each Git repository. New permissions start off.",
                    "Changes apply to new runs. Active workers keep their settings.",""][library.page]
         }
@@ -117,22 +140,24 @@ Item {
                         text: entry.text; font.weight: Font.DemiBold; font.pixelSize: 15
                     }
                     Type {
+                        objectName: "library-describe-" + library.group + "-" + entry.modelData
                         x: 46; y: 48; width: meta.x-x-12
-                        color: Skin.quiet; font.pixelSize: 12; elide: Text.ElideMiddle
+                        color: Skin.quiet; font.pixelSize: 12; elide: Text.ElideMiddle; showFull: true
                         text: library.describe(entry.dataRow,entry.modelData)
                     }
                     Column {
                         id: meta
-                        width: parent.width*.36
+                        width: Math.max(library.page === 2 ? 270 : 220, parent.width*.38)
                         anchors.right: parent.right; anchors.rightMargin: 40; anchors.verticalCenter: parent.verticalCenter
                         spacing: 7
                         Type {
-                            width: parent.width; horizontalAlignment: Text.AlignRight
+                            width: parent.width; horizontalAlignment: Text.AlignRight; showFull: true
                             text: library.value(entry.dataRow,entry.modelData); mono: true; color: Skin.ink
                         }
                         Type {
-                            width: parent.width; horizontalAlignment: Text.AlignRight
-                            visible: !!text; color: Skin.quiet; mono: true
+                            objectName: "library-detail-" + library.group + "-" + entry.modelData
+                            width: parent.width; horizontalAlignment: Text.AlignRight; showFull: true
+                            visible: !!text; color: Skin.quiet; mono: library.page !== 2; font.pixelSize: 11
                             text: library.detail(entry.dataRow, entry.modelData)
                         }
                     }

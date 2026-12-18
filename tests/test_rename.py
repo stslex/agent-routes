@@ -30,6 +30,7 @@ class RenameTest(unittest.TestCase):
         self.target = self.settings.targets["neon"].model_dump()
 
     def test_integration_updates_all_positions_without_mutating_source(self):
+        self.settings.routes["work-mixed"].review_roles = {"neon": "architecture"}
         updated = config.edit_entry(
             self.settings, "targets", "neon", "astra", dict(self.target, name="Astra")
         )
@@ -37,6 +38,8 @@ class RenameTest(unittest.TestCase):
         self.assertEqual(updated.targets["astra"].name, "Astra")
         self.assertEqual(updated.routes["work-neon"].members, ["astra"])
         self.assertEqual(updated.routes["work-mixed"].members, ["glm", "astra"])
+        self.assertEqual(updated.routes["work-mixed"].review_roles, {"astra": "architecture"})
+        self.assertEqual(self.settings.routes["work-mixed"].review_roles, {"neon": "architecture"})
         self.assertEqual(updated.routes["paused"].members, ["astra", "glm"])
         self.assertFalse(updated.routes["paused"].enabled)
         self.assertEqual(updated.projects, {"/repo": False})
@@ -170,6 +173,23 @@ class RenameTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "edited skill"):
             config.sync_skills()
         self.assertEqual(skill.read_bytes(), modified)
+
+    def test_manual_policy_upgrades_compact_skill_and_protects_manual_edits(self):
+        skill = self.skills / "work-glm/SKILL.md"
+        old = config._skill_text("work-glm", policy=False)
+        config.atomic(skill, old)
+        updated = self.settings.model_copy(deep=True)
+        updated.routes["work-glm"].review_policy = "manual"
+        config.save_catalog(updated, self.settings)
+        self.assertIn("review_policy", skill.read_text())
+        self.assertIn("only if the user requests it", skill.read_text())
+        self.assertNotIn("run relevant tests and start phase=review", skill.read_text())
+        custom = old + b"\nKeep this note\n"
+        config.atomic(skill, custom)
+        with self.assertRaisesRegex(ValueError, "edited skill"):
+            config.save_catalog(self.settings, updated)
+        self.assertEqual(skill.read_bytes(), custom)
+        self.assertEqual(config.load(), updated)
 
     def test_failed_enable_leaves_preexisting_empty_directory_usable(self):
         config.sync_skills()

@@ -25,6 +25,9 @@ QtObject {
         return (s >= 3600 ? Math.floor(s/3600) + ":" : "") +
             String(Math.floor(s/60) % 60).padStart(2,"0") + ":" + String(s % 60).padStart(2,"0")
     }
+    function roleLabel(role) {
+        return typeof role === "string" ? role.charAt(0).toUpperCase() + role.slice(1) : ""
+    }
     function action(name) {
         return ({read:"Read", edit:"Edit", write:"Write", execute:"Run", mcp:"MCP call",
             search:"Search", move:"Move", delete:"Delete", fetch:"Fetch", think:"Think"})[name] || "Tool"
