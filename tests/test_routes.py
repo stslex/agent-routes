@@ -348,6 +348,9 @@ class Case(unittest.TestCase):
 
     def test_cancel_one_worker(self):
         self.fixture()
+        self.enterContext(patch.object(jobs.permissions, "assess", return_value={
+            key: jobs.permissions.Recipient("mock", "Unknown") for key in ("glm", "neon")
+        }))
         with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
             run = jobs.start("work-mixed", self.repo, "review", [Task(goal="independent reviews")])
 

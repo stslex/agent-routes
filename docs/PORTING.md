@@ -44,16 +44,18 @@ Start with `discovery.host_files(host_id, home)`. It returns the selected config
 - Changing an enabled route ID changes the generated command, for example `$work-neon` becomes `$work-neon-astra`. Refresh the host's skill list or start a new session. Existing external scripts still using the old ID need updating. Historical run IDs and recorded names stay intact.
 - Generated skills live under `~/.agents/skills/<route>/` with implicit invocation disabled. The editor checks for collisions and stale settings. A shared lock serializes saving with CLI synchronization. An edited skill that still carries the generator marker must be moved aside before renaming its route. If a settings write fails the editor attempts to roll back skill changes. `agent-routes sync` reconciles the generated files after manual edits.
 
-**Projects** register exact canonical Git roots. No inherited permission for a parent or sibling checkout. Registration allows the default Codex host and Hermes worker. The Antigravity toggle allows both the host and the worker for that project. `access[root]` can additionally allow `host-opencode`, `host-zcode` and the workers `opencode`, `zai` or `codex`. The planner checks every member before starting. Never grant access as a side effect of installation, rename or retry.
+**Projects** register exact canonical Git roots. No inherited permission for a parent or sibling checkout. By default, registration allows the Codex host and Hermes worker. The Antigravity toggle allows both the host and the worker for that project. `access[root]` can additionally allow `host-opencode`, `host-zcode` and the workers `opencode`, `zai` or `codex`. The planner checks every member before starting. Never grant access as a side effect of installation, rename or retry.
 
-**MCP hosts** shows installed, available, missing, managed, disabled and conflicting entries. Install only on explicit request. Preserve comments and unrelated settings, check for changes before replacing a file and stop on ambiguous, symlinked or managed destinations. See the [host paths and CLI flags](../README.md#connect-a-host). The unqualified `mcp` command has full local Codex visibility. Other hosts see permitted projects and their own runs within current grants. This is application-level filtering. Another process running as the same OS user can access local files.
+**Restricted projects** have a `policies[root]` entry. Its `hosts` and `workers` replace all default grants. Workers are keyed by integration ID with a digest of the local recipient configuration. The digest includes the resolved HTTPS endpoint including its path and any explicit CA bundle for relays, and the account ID for a file-backed ChatGPT login. Keys and access tokens are excluded. Native client routing, keyring identities, subscription status and remaining quota cannot be confirmed offline. A client or server environment different from the desktop may produce a different plan. Always check the host's own preview.
+
+**MCP hosts** shows installed, available, missing, managed, disabled and conflicting entries. Install only on explicit request. Preserve comments and unrelated settings, check for changes before replacing a file and stop on ambiguous, symlinked or managed destinations. See the [host paths and CLI flags](../README.md#connect-a-host). The unqualified `mcp` command selects Codex. Only on currently registered default projects may Codex see other hosts' runs. For restricted projects, all hosts need a current host grant and may only inspect or act on their own runs. This is application-level filtering. Another process running as the same OS user can access local files.
 
 ## MCP contract
 
 The user chooses a route. The invoking host plans the work and verifies the returned artifacts.
 
 1. Call `routes_list` and check the exact root, host and provider grants. There is no automatic substitution of another integration.
-2. Call `routes_start`. For a two-member route the following example assigns each worker a separate file. Substitute a registered absolute Git root.
+2. Call `routes_preview` with the intended launch arguments. Inspect the recipients, auth and budget source, scope and blockers. When allowed, call `routes_start` with those arguments plus the returned `preview_id`. The ID binds the plan, not the repository contents, and is required for restricted projects. For a two-member route the following example assigns each worker a separate file. Substitute a registered absolute Git root.
 
 ```json
 {
@@ -119,7 +121,7 @@ Keep the original repository, user home, other workers and job store outside the
 | Antigravity | Native ACP login, isolated home, no default customizations, filtered access to the Linux Secret Service and direct network. Verify scoped credential access on the Mac before enabling this client. |
 | OpenCode 2 | Standalone JSON events, generated settings, one compatible provider and model. The parent reads the selected account or key and handles any custom CA bundle. |
 | Z.ai | OpenCode transport, fixed general or Coding Plan endpoint, separate key. ZCode is an MCP host. |
-| Codex | Ephemeral JSON execution with file-backed login mounted read-only. Deny the worker shell access to the login directory and network. Check the Mac's actual credential store. |
+| Codex | Ephemeral JSON execution with a read-only copy of the validated login. Linux uses a memory-backed file descriptor and Bubblewrap. macOS uses the private temporary worker home. Deny the worker shell access to the login directory and network. Check the Mac's actual credential store. |
 
 ACP confirms model and effort and rejects extra permission requests. The JSON clients report requested settings. For relayed clients the parent accepts only the configured model through `POST /v1/chat/completions`. Linux isolates each loopback listener on port 8123. Sharing that port on a host network would mix workers. Use private per-worker transport, verify socket path lengths and prevent access from other workers.
 

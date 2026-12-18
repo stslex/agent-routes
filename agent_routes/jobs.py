@@ -15,7 +15,16 @@ from typing import Literal
 
 from pydantic import Field, field_validator
 
-from . import activity, clients, config, discovery, history, sandbox, workspace
+from . import (
+    activity,
+    clients,
+    config,
+    discovery,
+    history,
+    permissions,
+    sandbox,
+    workspace,
+)
 from .acp import Agent, ProtocolError
 from .activity import clean
 from .cli_events import MAX_TOKENS, TOKEN_SUBSETS, token_counts
@@ -56,42 +65,34 @@ def task_label(phase, task, project=None):
     return label
 
 
-def plan(settings, project, route, phase, tasks, competing=False):
+def _assign(settings, project, route, phase, tasks, competing, *, prepare=False):
     if str(project) not in settings.projects:
-        raise ValueError("Add this exact repository in Agent Routes → Projects")
+        raise permissions.PlanError("Add this exact repository in Agent Routes → Projects")
     r = settings.routes.get(route)
     if not r or not r.enabled:
-        raise ValueError("Route disabled or unknown. Call routes_list.")
-    for member in r.members:
-        integration = settings.targets[member]
-        kind = "codex" if integration.codex_login else integration.kind
-        if integration.codex_login and sys.platform != "darwin":
-            raise ValueError("Hermes with Codex login requires macOS")
-        if not settings.allows(str(project), kind):
-            label = {"agy": "Antigravity", "codex": "Codex", "opencode": "OpenCode", "zai": "Z.ai"}[kind]
-            raise ValueError(f"{label} is disabled in Projects. No data sent.")
+        raise permissions.PlanError("Route disabled or unknown. Call routes_list.")
     if not tasks or len(tasks) > r.limit:
-        raise ValueError(f"Provide 1 to {r.limit} tasks")
+        raise permissions.PlanError(f"Provide 1 to {r.limit} tasks")
     if phase == "review" or competing:
         if len(tasks) != 1:
-            raise ValueError("Send one shared goal for review or competing solutions")
+            raise permissions.PlanError("Send one shared goal for review or competing solutions")
         tasks = tasks * len(r.members)
     elif len(tasks) < len(r.members):
-        raise ValueError("Give each integration a task in route order")
+        raise permissions.PlanError("Give each integration a task in route order")
     if phase != "implement" and (competing or any(t.paths for t in tasks)):
-        raise ValueError("Only implementation tasks can change files")
+        raise permissions.PlanError("Only implementation tasks can change files")
     seen = []
     planned = []
     for i, task in enumerate(tasks):
         if phase == "implement" and not task.paths:
-            raise ValueError("Specify allowed relative files or directories for each implementation")
+            raise permissions.PlanError("Specify allowed relative files or directories for each implementation")
         for path in task.paths:
             if not workspace.safe(path):
-                raise ValueError("Invalid or private assignment path")
+                raise permissions.PlanError("Invalid or private assignment path")
             if not competing and any(
                 Path(path).is_relative_to(p) or p.is_relative_to(path) for p in seen
             ):
-                raise ValueError("Overlapping write assignments. Split them or use competing solutions.")
+                raise permissions.PlanError("Overlapping write assignments. Split them or use competing solutions.")
         seen.extend(map(Path, task.paths))
         key = r.members[i % len(r.members)]
         target = settings.targets[key]
@@ -103,7 +104,106 @@ def plan(settings, project, route, phase, tasks, competing=False):
                 "level": target.effort if phase == "implement" else target.deep,
             }
         )
-    return planned
+    return planned, permissions.assess(settings, str(project), planned, prepare=prepare)
+
+
+def plan(settings, project, route, phase, tasks, competing=False):
+    """Check assignments and grants independently of the coordinating host."""
+    specs, recipients = _assign(settings, project, route, phase, tasks, competing)
+    permissions.require(recipients, grants_only=True)
+    return specs
+
+
+def _check_preview(expected, current):
+    if expected == current:
+        return
+    labels = ("request or patch scope", "integrations or effort", "recipients or grants")
+    parts = expected.split(".")
+    changes = [
+        label for i, label in enumerate(labels)
+        if i >= len(parts) or parts[i] != current.split(".")[i]
+    ]
+    raise permissions.PlanError(f"Plan changed ({', '.join(changes) or 'invalid ID'}). Call routes_preview again.")
+
+
+def _evaluate(settings, project, route, phase, tasks, base, competing, host, *, prepare=False):
+    if not Path(project).is_absolute():
+        raise permissions.PlanError("Provide the absolute project root")
+    if phase == "review" and not base.strip():
+        raise permissions.PlanError("Supply the Git base for the review")
+    if not settings.host_allowed(project, host):
+        raise permissions.PlanError("This host has no access to the project. Check Projects.")
+    specs, recipients = _assign(settings, project, route, phase, tasks, competing, prepare=prepare)
+    policy = settings.policies.get(project)
+    # Separate digests explain stale previews without storing prompts or endpoint strings.
+    sections = (
+        [host, project, route, phase, competing, base if phase == "review" else None,
+         [spec["task"] for spec in specs]],
+        [[spec["integration"], spec["target"], spec["level"]] for spec in specs],
+        [policy.model_dump() if policy else None, {k: item.fingerprint for k, item in recipients.items()}],
+    )
+    identity = ".".join(permissions.digest(section)[:32] for section in sections)
+    return specs, recipients, identity
+
+
+def _root(project):
+    try:
+        path = Path(project)
+        if path.is_absolute():
+            return path.resolve()
+    except (ValueError, OSError, RuntimeError):
+        pass
+    raise permissions.PlanError("Provide the absolute project root")
+
+
+def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host="codex", catalog=None):
+    """Read local configuration only. A preview never authorizes a worker."""
+    settings = catalog or config.load()
+    response = {
+        "route": route, "project": project, "phase": phase, "host": host,
+        "workers": [], "count": 0, "blockers": [], "allowed": False, "preview_id": None,
+        "quota": "Unknown",
+        "read_scope": "Filtered repository snapshot including non-ignored untracked files"
+        + (" and the review diff" if phase == "review" else ""),
+        "write_scope": "Private copy. Paths limit the accepted patch only."
+        if phase == "implement" else "Read only",
+        "review": "Independent review requires a separate launch"
+        if phase == "implement" else "No additional round",
+    }
+    try:
+        project = str(_root(project))
+        specs, recipients, identity = _evaluate(
+            settings, project, route, phase, tasks, base, competing, host
+        )
+        sandbox.backend()
+    except ValueError as exc:
+        response["blockers"].append(str(exc))
+        return response
+    response["count"] = len(specs)
+    response["project"] = project
+    if not (Path(project) / ".git").exists():
+        response["blockers"].append("Choose an existing Git repository root.")
+    for i, spec in enumerate(specs, 1):
+        key = spec["integration"]
+        item = recipients[key]
+        target = settings.targets[key]
+        response["workers"].append({
+            "worker": i, "integration": key, "kind": target.kind, "model": target.model,
+            "profile": target.profile if target.kind == "hermes" and not target.codex_login else None,
+            "effort": spec["level"], "auth": item.auth, "budget": item.budget,
+            "recipient_id": item.fingerprint[:12] or None,
+            "paths": spec["task"]["paths"], "blocked": bool(item.issue),
+        })
+        if catalog is not None:
+            response["workers"][-1]["destination"] = item.destination
+        if item.issue:
+            message = item.message(key)
+            if message not in response["blockers"]:
+                response["blockers"].append(message)
+    response["allowed"] = not response["blockers"]
+    if response["allowed"]:
+        response["preview_id"] = identity
+    return response
 
 
 def launch_cli(*args):
@@ -118,16 +218,19 @@ def launch_cli(*args):
     threading.Thread(target=proc.wait, daemon=True).start()
 
 
-def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="codex"):
+def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="codex", preview_id=None):
     settings = config.load()
-    if not Path(project).is_absolute():
-        raise ValueError("Provide the absolute project root")
-    if phase == "review" and not base.strip():
-        raise ValueError("Supply the Git base for the review")
-    project = Path(project).resolve()
-    if not settings.host_allowed(str(project), host):
-        raise ValueError("This host has no access to the project. Check Projects.")
-    jobs = plan(settings, project, route, phase, tasks, competing)
+    project = _root(project)
+    jobs, recipients, identity = _evaluate(
+        settings, str(project), route, phase, tasks, base, competing, host
+    )
+    if str(project) in settings.policies and not preview_id:
+        raise permissions.PlanError("Restricted project. Call routes_preview and supply preview_id.")
+    permissions.require(recipients, grants_only=preview_id is None)
+    if preview_id is not None:
+        _check_preview(preview_id, identity)
+        if not (project / ".git").exists():
+            raise permissions.PlanError("Choose an existing Git repository root.")
     backend = sandbox.backend()  # Fail before persisting a task or creating a snapshot.
     if hasattr(backend, "preflight"):
         backend.preflight(jobs)
@@ -139,7 +242,7 @@ def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="c
         job = batch / str(i)
         job.mkdir()
         target = spec["target"]
-        write_json(job / "spec.json", spec)
+        write_json(job / "spec.json", {**spec, "preview_id": identity})
         write_json(
             job / "status.json",
             {
@@ -353,7 +456,7 @@ def prompt(info, spec):
 
 
 async def execute(job, info):
-    spec = read_json(job / "spec.json")
+    spec = info["spec"]
     target = Target.model_validate(spec["target"])
     editable = info["phase"] == "implement"
     tree = job / "workspace"
@@ -367,7 +470,9 @@ async def execute(job, info):
     def emit(kind, **data):
         event(job, kind, **data)
 
-    async with sandbox.launch(job, target, spec["level"], editable, emit) as p:
+    async with sandbox.launch(
+        job, target, spec["level"], editable, emit, credentials=info["credentials"]
+    ) as p:
         if target.kind in ("hermes", "agy"):
             agent = Agent(p, emit)
             try:
@@ -388,7 +493,7 @@ async def execute(job, info):
 def failure(exc):
     if isinstance(exc, TimeoutError):
         return "Worker timed out"
-    if isinstance(exc, ProtocolError) or type(exc) is ValueError:
+    if isinstance(exc, (ProtocolError, permissions.PlanError)) or type(exc) is ValueError:
         return clean(exc, 250)
     return f"{type(exc).__name__}. Check configuration, client login and available disk space."
 
@@ -416,6 +521,25 @@ async def supervise(job, info):
         event(job, "state", state="failed", error=failure(exc))
 
 
+def _prepare_group(info, folders):
+    """Check all recipients after snapshot preparation and before opening any worker."""
+    saved = [read_json(folder / "spec.json") for folder in folders]
+    shared = info["phase"] == "review" or info["competing"]
+    tasks = [Task.model_validate(spec["task"]) for spec in (saved[:1] if shared else saved)]
+    specs, recipients, identity = _evaluate(
+        config.load(), info["project"], info["route"], info["phase"], tasks,
+        info["base"], info["competing"], info["host"], prepare=True,
+    )
+    permissions.require(recipients)
+    for row in saved:
+        _check_preview(row["preview_id"], identity)
+    # Forward the exact credentials resolved above in memory, never via run.json.
+    return [
+        {**info, "spec": spec, "credentials": recipients[spec["integration"]].credentials}
+        for spec in specs
+    ]
+
+
 async def work(run_id):
     batch = directory(run_id)
     with (batch / "running").open("a") as lock:
@@ -427,7 +551,8 @@ async def work(run_id):
                 event(job, "state", state="preparing")
             info["snapshot"] = workspace.prepare(batch, Path(info["project"]), info["base"])
             write_json(batch / "run.json", info)
-            await asyncio.gather(*(supervise(job, info) for job in jobs))
+            workers = await asyncio.to_thread(_prepare_group, info, jobs)
+            await asyncio.gather(*(supervise(job, w) for job, w in zip(jobs, workers, strict=True)))
         except Exception as exc:  # noqa: BLE001 - record failures at the process boundary
             for job in jobs:
                 if read_json(job / "status.json")["state"] not in DONE:

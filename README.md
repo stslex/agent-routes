@@ -35,7 +35,7 @@ nix build .#agent-routes
 Alternatively use Python 3.12+ in a virtual environment and `pip install '.[desktop]'`. Keep your client executables on PATH. The Linux sandbox needs binaries and their dependencies under standard system directories or the Nix store. This version was exercised on NixOS with Hermes 1.0.2, Antigravity 1.5.33, OpenCode 2.5.1 and Codex CLI 0.178.0.
 
 1. In **Integrations**, edit the Hermes target to match a named profile and its actual model ID. It needs a custom HTTPS Chat Completions provider in the profile's own configuration with a named key variable. Antigravity uses the native client login through the desktop keyring. Run the native login beforehand.
-2. In **Projects**, select an exact Git root. Codex can coordinate and Hermes can run there. The Antigravity switch permits sending project files and review diffs to Google and starting routes from Antigravity. OpenCode and ZCode have separate host switches. Additional workers require their own grants. Enabling OpenCode workers trusts the selected global provider, including later changes to its endpoint.
+2. In **Projects**, select an exact Git root. By default, Codex can coordinate and Hermes can run there. The Antigravity switch permits sending project files and review diffs to Google and starting routes from Antigravity. OpenCode and ZCode have separate host switches. Additional workers require their own grants. Enabling OpenCode workers trusts the selected global provider, including later changes to its endpoint.
 3. In **Routes**, choose the integrations, order, label and parallelism. Active routes use explicit skills in `~/.agents/skills`. The `sync` step above creates or refreshes these commands.
 4. Open **MCP hosts** and click **Install MCP** beside a detected app. Reopen the chat. Installation alone grants no new project rights. The list shows local configuration status. Check live connections in your client.
 
@@ -52,7 +52,7 @@ Open **Routes** or **Integrations** and edit the existing entry. **Display name*
 | [OpenCode 2](https://opencode.ai/docs/mcp-servers) | `$XDG_CONFIG_HOME/opencode/opencode.jsonc` or existing JSON file | `agent-routes register --host opencode` |
 | [ZCode](https://zcode.z.ai/en/docs/mcp-services) | `~/.zcode/cli/config.json` | `agent-routes register --host zcode` |
 
-Use `agent-routes hosts` to inspect detection. The installer preserves unrelated entries and comments. It stops for disabled, customized, managed or ambiguous files. If ZCode would stop loading shared servers from `~/.agents/mcp.json`, import them in ZCode first. The CLI accepts `--command /absolute/path/to/agent-routes` for a stable launcher and also synchronizes skills. For a manual registration use the same host flag on `agent-routes mcp`. The unqualified command retains full local Codex access. Other hosts see only permitted projects and their own runs. This filters MCP calls, it cannot restrict another process running as the same user outside Agent Routes.
+Use `agent-routes hosts` to inspect detection. The installer preserves unrelated entries and comments. It stops for disabled, customized, managed or ambiguous files. If ZCode would stop loading shared servers from `~/.agents/mcp.json`, import them in ZCode first. The CLI accepts `--command /absolute/path/to/agent-routes` for a stable launcher and also synchronizes skills. For a manual registration use the same host flag on `agent-routes mcp`. The unqualified command selects the Codex host. On default projects Codex sees every host’s runs. Restricted projects limit each permitted host to its own runs. Removing a project also hides its past runs from MCP. The local panel still shows history. Processes running as the same OS user can access local files.
 
 ## Add a worker
 
@@ -66,6 +66,16 @@ For an Antigravity chat, try “Use Agent Routes to run work-neon on this reposi
 
 Try `$work-mixed review my current changes against HEAD` on a permitted project. For a feature, specify the behavior and constraints. For competing implementations ask Codex to compare two isolated candidates with identical acceptance tests.
 
+## Preview and restrict a project
+
+Open **Projects**, edit a saved repository and choose a route, host and phase under **Route preview**. **Check route** shows a typical assignment using saved permissions. The MCP tool `routes_preview` checks the exact tasks, including patch paths and competing assignments. Neither preview creates a snapshot, invokes a model or reserves quota. A client login or provider quota can still fail at launch.
+
+Turn on **Strict recipient policy** (Mac **Restrict hosts and integrations**) to replace the default permissions. Select coordinating hosts and individual worker integrations separately. Empty selections deny access. Review the displayed destination before granting access. Gateway paths appear as short fingerprints because they can contain secrets. Changes to the integration ID, model, profile, login method, configured endpoint or custom CA bundle require approval again. Disabling restrictions restores the default switches. Existing projects keep their settings until edited.
+
+The desktop can grant a known destination even if its key is only available to the MCP process. Local checks can read login and provider files. Keys and raw endpoint URLs stay out of MCP results. The actual launch needs valid credentials.
+
+Refresh generated skills with `agent-routes sync` and restart the MCP client after upgrading. Pass the returned `preview_id` with the same arguments to `routes_start`. Restricted projects require it. If the plan changes, preview again and inspect the differences. The supervisor rechecks the entire group after building the snapshot and before launching workers.
+
 ## Monitor and control
 
 - `agent-routes panel` opens the activity list and settings. Activity keeps every running worker visible alongside the 25 most recent runs. Select a worker to inspect its project, task, up to 100 recent tool events, context use when reported by the client, final report and patch path. You can stop an individual worker. A proposed Hermes skill is a local draft until approved in the panel. Existing skills cannot be overwritten.
@@ -77,13 +87,13 @@ Try `$work-mixed review my current changes against HEAD` on a permitted project.
 - Each task can include a single-line `title` of up to 80 characters. Choose a safe public-facing label. If omitted, the worker uses a phase or an assigned filename. Older entries show the phase and a short run ID. The monitor never uses the goal as a title.
 - `agent-routes panel --routes` opens route settings directly.
 - `agent-routes status [RUN_ID]` returns JSON. `agent-routes cancel RUN_ID [WORKER]` requests cancellation.
-- The MCP interface exposes `routes_list`, `routes_start`, `routes_status`, `routes_events`, `routes_result`, `routes_cancel` and `routes_propose_skill`. Start returns a run ID. Read events using the returned cursor. Tool output and generated patches require review.
+- The MCP interface exposes `routes_list`, `routes_preview`, `routes_start`, `routes_status`, `routes_events`, `routes_result`, `routes_cancel` and `routes_propose_skill`. Start returns a run ID. Read events using the returned cursor. Tool output and generated patches require review.
 
 ## Boundaries
 
 The settings file lives at `$XDG_CONFIG_HOME/agent-routes/config.json`. Reports, patches and metadata live under `$XDG_STATE_HOME/agent-routes/runs`. Defaults follow XDG. Keep these private. Delete finished run directories when no longer needed. Running jobs also have temporary working copies. Abrupt termination may leave copies behind. Native clients and model providers have their own retention policies.
 
-A worker sees a copy of tracked and non-ignored untracked material. Common secret paths, symlinks, generated folders and files over 16 MiB are skipped. This filter cannot detect every embedded secret. Review the project before granting access. The original checkout stays outside the worker mount. Implementation workers can edit their whole copy. Patches are rejected if changes exceed assigned paths. The coordinator applies reviewed changes and runs project checks.
+A worker sees a copy of tracked and non-ignored untracked material, including eligible files under `.codex-attachments/`. Common secret paths, symlinks, generated folders and files over 16 MiB are skipped. This filter cannot detect every embedded secret. Review the project before granting access. The original checkout stays outside the worker mount. Implementation workers can edit their whole copy. Patches are rejected if changes exceed assigned paths. The coordinator applies reviewed changes and runs project checks.
 
 Hermes uses a per-run profile with read-only skills and a local relay restricted to the configured model and chat endpoint. Profile history and external MCP integrations are excluded. Antigravity uses an isolated home, native login, a filtered keyring bus and network access. The adapters request native file edits for implementation and decline extra approval requests. Do not treat this as a sandbox for hostile code.
 

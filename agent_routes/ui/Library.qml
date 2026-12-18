@@ -28,10 +28,30 @@ Item {
         if (page === 1) return item.enabled ? "Up to " + item.limit + " workers" : "Disabled"
         if (page === 2) return item.model ?? ""
         if (page === 3) {
-            const count = (cfg.access[key] ?? []).length + (item ? 1 : 0)
+            const policy = cfg.policies?.[key]
+            if (policy) {
+                const hosts = (policy.hosts || []).length
+                const workers = Object.keys(policy.workers || {}).length
+                return hosts || workers ? "Strict policy" : "Strict · Deny all"
+            }
+            const count = (cfg.access?.[key] ?? []).length + (item ? 1 : 0)
             return count ? count + " extra " + (count === 1 ? "permission" : "permissions") : "Hermes only"
         }
         if (preferences) return key === "name" ? cfg.name : key === "tray" ? (cfg.tray ? "On" : "Off") : cfg.timeout_minutes + " min"
+        return ""
+    }
+    function detail(item, key) {
+        if (page === 1) return "$" + key
+        if (page === 2 && item.effort) return "Build " + item.effort + "   /   Review " + item.deep
+        if (page === 3) {
+            const policy = cfg.policies?.[key]
+            if (!policy) return ""
+            const hosts = (policy.hosts || []).length
+            const workers = Object.keys(policy.workers || {}).length
+            if (!hosts && !workers) return ""
+            return hosts + (hosts === 1 ? " host" : " hosts") + "   /   " +
+                workers + (workers === 1 ? " worker" : " workers")
+        }
         return ""
     }
     onPageChanged: if (body) body.contentY = 0
@@ -113,8 +133,7 @@ Item {
                         Type {
                             width: parent.width; horizontalAlignment: Text.AlignRight
                             visible: !!text; color: Skin.quiet; mono: true
-                            text: library.page === 1 ? "$"+entry.modelData : library.page === 2 && entry.dataRow.effort ?
-                                "Build " + entry.dataRow.effort + "   /   Review " + entry.dataRow.deep : ""
+                            text: library.detail(entry.dataRow, entry.modelData)
                         }
                     }
                     Type { anchors.right: parent.right; anchors.rightMargin: 12; height: parent.height

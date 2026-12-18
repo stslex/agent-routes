@@ -22,6 +22,31 @@ FocusScope {
     readonly property var levels: kind === "opencode" ? ["default","low","medium","high","xhigh","max"] :
         kind === "codex" ? ["low","medium","high","xhigh"] : ["low","medium","high","xhigh","max"]
     property var access: []
+    readonly property bool strict: strictMode.checked
+    readonly property var hostChoices: [
+        ["codex","Codex"],["agy","Antigravity"],["opencode","OpenCode"],["zcode","ZCode"]
+    ]
+    readonly property var phaseChoices: [
+        ["implement","Implement"],["investigate","Investigate"],["review","Review"]
+    ]
+    readonly property var routeIds: Object.keys(cfg?.routes || {})
+    property var recipientMap: ({})
+    readonly property var workerIds: Object.keys(recipientMap)
+    property var policyHosts: []
+    property var policyWorkers: ({})
+    property string previewRoute: ""
+    property string previewHost: "codex"
+    property string previewPhase: "implement"
+    property var previewResult: null
+    onCfgChanged: clearPreview()
+    onShownChanged: if (!shown) clearPreview()
+    onStrictChanged: clearPreview()
+    onAccessChanged: clearPreview()
+    onPolicyHostsChanged: clearPreview()
+    onPolicyWorkersChanged: clearPreview()
+    onPreviewRouteChanged: clearPreview()
+    onPreviewHostChanged: clearPreview()
+    onPreviewPhaseChanged: clearPreview()
     function pick(name, previous) {
         const suggested = app.bridge.suggestModel(kind)
         if (adding && (!slug.text || slug.text === clients[previous])) {
@@ -64,6 +89,15 @@ FocusScope {
         tray.checked = cfg.tray
         google.checked = project && !!cfg.projects[path]
         access = (cfg.access?.[path] || []).slice()
+        recipientMap = project ? app.bridge.recipients(path) : ({})
+        const existing = project && id ? cfg.policies?.[path] : null
+        strictMode.checked = !!existing
+        policyHosts = (existing?.hosts || []).slice()
+        policyWorkers = Object.assign({}, existing?.workers || {})
+        previewRoute = routeIds[0] || ""
+        previewHost = "codex"
+        previewPhase = "implement"
+        previewResult = null
         enabledRoute.checked = src.enabled ?? true
         limit.value = src.limit ?? 2
         members = (src.members || []).slice()
@@ -74,7 +108,11 @@ FocusScope {
     }
     function commit(remove) {
         if (remove && !removing) { removing = true; return }
-        const data = project ? {allow: google.checked,access:access} : prefs ?
+        const data = project ? {
+            allow: google.checked,
+            access: access,
+            policy: strict ? {hosts: policyHosts.slice(), workers: Object.assign({}, policyWorkers)} : null
+        } : prefs ?
             {name: label.text,timeout_minutes: timeout.value,tray: tray.checked} : routes ?
             {name: label.text,enabled: enabledRoute.checked,members: members,limit: limit.value} :
             {name: label.text,kind: kind, model:model.text,
@@ -85,6 +123,28 @@ FocusScope {
             shown = false
             app.notify(remove ? "Removed" : "Changes saved")
         }
+    }
+    function clearPreview() {
+        if (previewResult !== null) previewResult = null
+    }
+    function checkRoute() {
+        if (!project || adding || !previewRoute) return
+        previewResult = app.bridge.preview(key, previewRoute, previewHost, previewPhase)
+        Qt.callLater(() => {
+            if (previewResult) form.contentY = Math.max(0, fields.height - Math.max(form.height, resultBox.height))
+        })
+    }
+    function toggleHost(hostId) {
+        policyHosts = policyHosts.includes(hostId)
+            ? policyHosts.filter(h => h !== hostId)
+            : policyHosts.concat([hostId])
+    }
+    function toggleWorker(workerId, revoke = false) {
+        const fp = recipientMap[workerId]?.fingerprint || ""
+        const next = Object.assign({}, policyWorkers)
+        if (revoke || next[workerId] === fp) delete next[workerId]
+        else if (fp) next[workerId] = fp
+        policyWorkers = next
     }
     function toggle(member) {
         members = members.includes(member) ? members.filter(v=>v!==member) : members.concat([member])
@@ -115,6 +175,7 @@ FocusScope {
     component Toggle: C.AbstractButton {
         id: toggle
         checkable: true; width: parent.width; height: 35
+        opacity: enabled ? 1 : .4
         Type { text: toggle.text; height: parent.height; width: parent.width-46 }
         Rectangle {
             anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
@@ -191,6 +252,7 @@ FocusScope {
         }
         Flickable {
             id: form
+            objectName: "editor-form"
             x: 25; y: 71; width: parent.width - 35
             height: Math.max(50, warning.y-y-12); clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -242,38 +304,213 @@ FocusScope {
                 NumberField { id: timeout; title: "Timeout in minutes"; high: 180; visible: editor.prefs }
                 Toggle { id: tray; text: "Show tray indicator"; visible: editor.prefs }
                 Column {
-                    visible: editor.project; width: parent.width; spacing: 5
+                    visible: editor.project; width: parent.width; spacing: 6
                     Type {
                         width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; lineHeight: 1.32
-                        text: "Only this Git root is registered. Workers receive a filtered copy of its files and a diff for reviews. Codex can coordinate and Hermes can run by default."
+                        text: editor.strict
+                            ? "Only this Git root is registered. Strict policy denies all hosts and workers until explicitly approved below."
+                            : "Only this Git root is registered. Workers receive a filtered copy of its files and a diff for reviews. Codex can coordinate and Hermes can run by default."
                     }
-                    Toggle { id: google; objectName: "google-access"; text: "Antigravity · Google" }
-                    Type {
-                        width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; lineHeight: 1.3; font.pixelSize: 12
-                        text: "Allow Google to process files and review diffs, and allow Antigravity to start routes here. This only affects Agent Routes."
-                    }
-                    Repeater {
-                        model: [
-                            ["codex","Codex · OpenAI"],["opencode","OpenCode · configured provider"],
-                            ["zai","Z.ai · via OpenCode"],["host-opencode","OpenCode"],["host-zcode","ZCode · Z.ai"]
-                        ]
-                        delegate: Column {
-                            id: grant
-                            required property int index
-                            required property var modelData
-                            width: parent.width
-                            Type {
-                                visible: grant.index === 0 || grant.index === 3
-                                height: 32; color: Skin.accent; caps: true
-                                text: grant.index === 0 ? "Additional workers" : "Start routes from"
+                    Toggle { id: strictMode; objectName: "strict-policy"; text: "Strict recipient policy" }
+                    Column {
+                        visible: !editor.strict; width: parent.width; spacing: 5
+                        Toggle { id: google; objectName: "google-access"; text: "Antigravity · Google"; onCheckedChanged: editor.clearPreview() }
+                        Type {
+                            width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; lineHeight: 1.3; font.pixelSize: 12
+                            text: "Allow Google to process files and review diffs, and allow Antigravity to start routes here. This only affects Agent Routes."
+                        }
+                        Repeater {
+                            model: [
+                                ["codex","Codex · OpenAI"],["opencode","OpenCode · configured provider"],
+                                ["zai","Z.ai · via OpenCode"],["host-opencode","OpenCode"],["host-zcode","ZCode · Z.ai"]
+                            ]
+                            delegate: Column {
+                                id: grant
+                                required property int index
+                                required property var modelData
+                                width: parent.width
+                                Type {
+                                    visible: grant.index === 0 || grant.index === 3
+                                    height: 32; color: Skin.accent; caps: true
+                                    text: grant.index === 0 ? "Additional workers" : "Start routes from"
+                                }
+                                Toggle {
+                                    objectName: "grant-" + grant.modelData[0]; text: grant.modelData[1]
+                                    checked: editor.access.includes(grant.modelData[0])
+                                    onClicked: {
+                                        const key = grant.modelData[0]
+                                        editor.access = editor.access.includes(key) ?
+                                            editor.access.filter(k=>k!==key) : editor.access.concat([key])
+                                    }
+                                }
                             }
-                            Toggle {
-                                objectName: "grant-" + grant.modelData[0]; text: grant.modelData[1]
-                                checked: editor.access.includes(grant.modelData[0])
-                                onClicked: {
-                                    const key = grant.modelData[0]
-                                    editor.access = editor.access.includes(key) ?
-                                        editor.access.filter(k=>k!==key) : editor.access.concat([key])
+                        }
+                    }
+                    Column {
+                        visible: editor.strict; width: parent.width; spacing: 6
+                        Type { height: 32; color: Skin.accent; caps: true; text: "Coordinator hosts" }
+                        Repeater {
+                            model: editor.hostChoices
+                            delegate: Toggle {
+                                id: hostGrant
+                                required property var modelData
+                                objectName: "policy-host-" + hostGrant.modelData[0]
+                                text: hostGrant.modelData[1]
+                                checked: editor.policyHosts.includes(hostGrant.modelData[0])
+                                onClicked: editor.toggleHost(hostGrant.modelData[0])
+                            }
+                        }
+                        Type { height: 32; color: Skin.accent; caps: true; text: "Pinned workers" }
+                        Type {
+                            visible: !editor.workerIds.length; width: parent.width
+                            color: Skin.quiet; font.pixelSize: 12
+                            text: "No integrations configured."
+                        }
+                        Repeater {
+                            model: editor.workerIds
+                            delegate: Column {
+                                id: workerGrant
+                                required property string modelData
+                                readonly property var info: editor.recipientMap[modelData] || ({})
+                                readonly property string fingerprint: info.fingerprint || ""
+                                readonly property string savedFp: Object.prototype.hasOwnProperty.call(editor.policyWorkers, modelData)
+                                    ? editor.policyWorkers[modelData] : ""
+                                readonly property bool approved: !!fingerprint && savedFp === fingerprint
+                                readonly property bool changed: !!savedFp && savedFp !== fingerprint
+                                width: parent.width; spacing: 3
+                                Toggle {
+                                    objectName: "policy-worker-" + workerGrant.modelData
+                                    text: workerGrant.modelData
+                                    enabled: !!workerGrant.fingerprint
+                                    checked: workerGrant.approved
+                                    onClicked: editor.toggleWorker(workerGrant.modelData)
+                                }
+                                Type {
+                                    visible: !!text
+                                    width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
+                                    color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
+                                    text: workerGrant.info.label || ""
+                                }
+                                Type {
+                                    objectName: "policy-worker-status-" + workerGrant.modelData
+                                    visible: !!text
+                                    width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
+                                    color: Skin.error
+                                    font.pixelSize: 12; lineHeight: 1.3
+                                    text: workerGrant.info.issue || (workerGrant.changed ? "Recipient changed · approval required" : "")
+                                }
+                                Button {
+                                    visible: workerGrant.changed
+                                    text: "Revoke previous grant"
+                                    onClicked: editor.toggleWorker(workerGrant.modelData, true)
+                                }
+                            }
+                        }
+                    }
+                    Column {
+                        visible: !editor.adding; width: parent.width; spacing: 10; topPadding: 8
+                        Rectangle { width: parent.width; height: 1; color: Skin.hair }
+                        Type { height: 26; color: Skin.accent; caps: true; text: "Route preview" }
+                        Type {
+                            width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
+                            text: "Uses saved settings for this repository without starting workers."
+                        }
+                        Column {
+                            width: parent.width; spacing: 7
+                            Type { text: "Route"; font.pixelSize: 12; color: Skin.quiet }
+                            Type {
+                                visible: !editor.routeIds.length; color: Skin.quiet; font.pixelSize: 12
+                                text: "No routes configured."
+                            }
+                            Flow {
+                                width: parent.width; spacing: 5; visible: editor.routeIds.length > 0
+                                Repeater {
+                                    model: editor.routeIds
+                                    delegate: Button {
+                                        id: routeChoice
+                                        required property string modelData
+                                        objectName: "preview-route-" + routeChoice.modelData
+                                        text: "$" + routeChoice.modelData
+                                        hint: editor.cfg.routes?.[routeChoice.modelData]?.name || ""
+                                        primary: editor.previewRoute === routeChoice.modelData
+                                        onClicked: editor.previewRoute = routeChoice.modelData
+                                    }
+                                }
+                            }
+                        }
+                        Column {
+                            width: parent.width; spacing: 7
+                            Type { text: "Host"; font.pixelSize: 12; color: Skin.quiet }
+                            Row {
+                                id: previewHostRow
+                                width: parent.width; spacing: 3
+                                Repeater {
+                                    model: editor.hostChoices
+                                    delegate: Button {
+                                        id: hostChoice
+                                        required property var modelData
+                                        objectName: "preview-host-" + hostChoice.modelData[0]
+                                        text: hostChoice.modelData[1]
+                                        padding: 2
+                                        primary: editor.previewHost === hostChoice.modelData[0]
+                                        width: (previewHostRow.width + 3) / editor.hostChoices.length - 3
+                                        onClicked: editor.previewHost = hostChoice.modelData[0]
+                                    }
+                                }
+                            }
+                        }
+                        Column {
+                            width: parent.width; spacing: 7
+                            Type { text: "Phase"; font.pixelSize: 12; color: Skin.quiet }
+                            Row {
+                                id: previewPhaseRow
+                                width: parent.width; spacing: 3
+                                Repeater {
+                                    model: editor.phaseChoices
+                                    delegate: Button {
+                                        id: phaseChoice
+                                        required property var modelData
+                                        objectName: "preview-phase-" + phaseChoice.modelData[0]
+                                        text: phaseChoice.modelData[1]
+                                        padding: 2
+                                        primary: editor.previewPhase === phaseChoice.modelData[0]
+                                        width: (previewPhaseRow.width + 3) / editor.phaseChoices.length - 3
+                                        onClicked: editor.previewPhase = phaseChoice.modelData[0]
+                                    }
+                                }
+                            }
+                        }
+                        Button {
+                            objectName: "check-route"
+                            text: "Check route"
+                            enabled: !!editor.previewRoute
+                            onClicked: editor.checkRoute()
+                        }
+                        Rectangle {
+                            id: resultBox
+                            objectName: "preview-result"
+                            visible: editor.previewResult !== null
+                            width: parent.width
+                            height: previewBody.implicitHeight + 20
+                            radius: 8; color: Skin.paper
+                            border.color: editor.previewResult?.allowed ? Skin.hair : Skin.error
+                            Column {
+                                id: previewBody
+                                x: 10; y: 10; width: parent.width - 20; spacing: 6
+                                Type {
+                                    objectName: "preview-status"
+                                    text: editor.previewResult?.allowed ? "Allowed" : "Blocked"
+                                    color: editor.previewResult?.allowed ? Skin.accent : Skin.error
+                                    font.weight: Font.DemiBold; caps: true
+                                }
+                                Type {
+                                    objectName: "preview-summary"
+                                    width: parent.width
+                                    wrapMode: Text.Wrap; elide: Text.ElideNone
+                                    textFormat: Text.PlainText
+                                    mono: true; font.pixelSize: 11; lineHeight: 1.35
+                                    color: Skin.ink
+                                    text: editor.previewResult?.summary || ""
                                 }
                             }
                         }

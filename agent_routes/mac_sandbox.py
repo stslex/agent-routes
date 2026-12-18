@@ -288,7 +288,7 @@ async def guarded(arguments, env, cwd):
 
 
 @asynccontextmanager
-async def launch(job, target, level, editable, emit):
+async def launch(job, target, level, editable, emit, *, credentials=None):
     with ExitStack() as stack:
         root = Path(
             stack.enter_context(
@@ -322,13 +322,8 @@ async def launch(job, target, level, editable, emit):
         reads, helpers, immutable = [], [], []
         port = None
         if kind == "codex":
-            login = clients.codex_home() / "auth.json"
-            if login.is_symlink() or not login.is_file():
-                raise ValueError("Check file-backed Codex login")
             codex = home / ".codex"
-            codex.mkdir()
-            (codex / "auth.json").symlink_to(login.resolve())
-            reads.append(login.resolve())
+            config.atomic(codex / "auth.json", credentials)
             immutable.append(codex / "auth.json")
             env["CODEX_HOME"] = str(codex)
             env["CODEX_CA_CERTIFICATE"] = "/private/etc/ssl/cert.pem"
@@ -362,15 +357,9 @@ async def launch(job, target, level, editable, emit):
             if kind == "hermes":
                 original = discovery.hermes_profile(config.HOME, target.profile)
                 model = target.model
-                credentials = (
-                    relay.codex_login(clients.codex_home() / "auth.json")
-                    if target.codex_login
-                    else relay.provider(original, model)
-                )
                 exe, args, reads, helpers = hermes_command(exe, home, env)
             else:
                 model = target.model.split("/", 1)[1]
-                credentials = await asyncio.to_thread(clients.credentials, target)
             key = secrets.token_urlsafe(32)
             port = stack.enter_context(relay.local(credentials, model, level, key))
             base = f"http://127.0.0.1:{port}/v1"

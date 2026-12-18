@@ -4,23 +4,25 @@ import asyncio
 from typing import Annotated
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from . import config, history, jobs
+from . import config, history, jobs, permissions
 
 # Each stdio process serves one local client. Never take the host from tool input.
 host = "codex"
 
 
 def visible(run, settings):
-    return host == "codex" or (
-        run.get("host") == host and settings.host_allowed(run["project"], host)
+    project = run["project"]
+    return settings.host_allowed(project, host) and (
+        run.get("host", "codex") == host or (host == "codex" and project not in settings.policies)
     )
 
 
 def require_access(run_id):
-    if host != "codex" and not visible(history.status(run_id), config.load()):
+    if not visible(history.status(run_id), config.load()):
         raise ValueError("Unknown run. Call routes_status.")
 
 
@@ -40,14 +42,35 @@ Worker = Annotated[int, Field(ge=1, le=6)]
 
 @server.tool(annotations=read)
 def routes_list() -> dict:
-    """List integrations, route order and allowed Git roots. Projects flags allow Antigravity.
-    Access grants specify additional workers and MCP hosts. Only use explicitly selected routes.
+    """List integrations, route order and allowed Git roots. Call routes_preview for effective
+    grants. Restricted projects replace legacy switches. Only use explicitly selected routes.
     """
     settings = config.load()
-    data = settings.model_dump()
+    data = settings.model_dump(exclude={"policies"})
     for key in ("projects", "access"):
         data[key] = {p: v for p, v in data[key].items() if settings.host_allowed(p, host)}
+    data["restricted_projects"] = sorted(settings.policies.keys() & data["projects"].keys())
+    for project in data["restricted_projects"]:
+        # Older hosts must not interpret inactive legacy switches as effective grants.
+        data["projects"][project] = False
+        data["access"].pop(project, None)
     return data
+
+
+@server.tool(annotations=read)
+def routes_preview(
+    route: config.Slug,
+    project: str,
+    phase: jobs.Phase,
+    tasks: Annotated[list[jobs.Task], Field(min_length=1, max_length=6)],
+    base: str = "HEAD",
+    competing: bool = False,
+) -> dict:
+    """Check a proposed launch locally without creating a snapshot or contacting models.
+    Pass identical arguments and the returned preview_id to routes_start. Never bypass
+    blockers or infer remaining quota from a model name. Paths only limit patch acceptance.
+    """
+    return jobs.preview(route, project, phase, tasks, base, competing, host=host)
 
 
 @server.tool(annotations=start)
@@ -58,14 +81,19 @@ def routes_start(
     tasks: Annotated[list[jobs.Task], Field(min_length=1, max_length=6)],
     base: str = "HEAD",
     competing: bool = False,
+    preview_id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}(?:[.][a-f0-9]{32}){2}$")] | None = None,
 ) -> dict:
     """Launch a batch in isolated snapshots. Return run id. Use an absolute registered Git root.
+    Call routes_preview first. Supply preview_id to reject a changed plan (required for restricted projects).
     Supply a goal per integration in route order, repeating round-robin. Give each task a short
     English title for the local monitor. Omit private details, paths and secrets. Implementation requires
     disjoint relative paths per task. For competing implementations supply one task. For independent
     read-only review supply one goal and a base revision, e.g. HEAD or origin/main.
     """
-    return jobs.start(route, project, phase, tasks, base, competing, host=host)
+    try:
+        return jobs.start(route, project, phase, tasks, base, competing, host=host, preview_id=preview_id)
+    except permissions.PlanError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 @server.tool(annotations=read)
@@ -78,8 +106,7 @@ def routes_status(run_id: RunID | None = None, limit: Annotated[int, Field(ge=1,
         require_access(run_id)
         return jobs.status(run_id)
     settings = config.load()
-    runs = history.recent(limit if host == "codex" else None)
-    return {"runs": [r for r in runs if visible(r, settings)][:limit]}
+    return {"runs": history.recent(limit, include=lambda r: visible(r, settings))}
 
 
 @server.tool(annotations=read)

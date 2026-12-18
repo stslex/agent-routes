@@ -69,7 +69,7 @@ def main(home):
     source.write_text("dirty\n")
     (project / ".env").write_text("private")
     (home / ".codex").mkdir()
-    (home / ".codex/auth.json").write_text("{}")
+    (home / ".codex/auth.json").write_text('{"OPENAI_API_KEY":"fixture-only"}')
     path = Path(run(CLI, "init").strip())
     data = json.loads(path.read_text())
     data.update(
@@ -122,9 +122,10 @@ def main(home):
             }
             if phase == "implement":
                 task["paths"] = ["file.txt"]
-            batch = tool(
-                "start", route="test", project=str(project), phase=phase, tasks=[task]
-            )
+            args = {"route": "test", "project": str(project), "phase": phase, "tasks": [task]}
+            preview = tool("preview", **args)
+            assert preview["allowed"], preview
+            batch = tool("start", **args, preview_id=preview["preview_id"])
             key = batch["id"]
             deadline = time.monotonic() + 25
             while not batch["finished"] and time.monotonic() < deadline:

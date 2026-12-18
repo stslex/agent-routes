@@ -18,5 +18,5 @@ def backend():
     return linux_sandbox
 
 
-def launch(job, target, level, editable, emit):
-    return backend().launch(job, target, level, editable, emit)
+def launch(job, target, level, editable, emit, *, credentials=None):
+    return backend().launch(job, target, level, editable, emit, credentials=credentials)

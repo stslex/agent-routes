@@ -44,10 +44,11 @@ struct Library: View {
                     }
                     ForEach(store.catalog.projects.keys.sorted(), id: \.self) { key in
                         let count = (store.catalog.access[key]?.count ?? 0) + (store.catalog.projects[key] == true ? 1 : 0)
-                        card(key, URL(fileURLWithPath: key).lastPathComponent, "", key, count == 0 ? "Default" : "+\(count) grants")
+                        let label = store.catalog.policies[key] == nil ? (count == 0 ? "Default" : "+\(count) grants") : "Restricted"
+                        card(key, URL(fileURLWithPath: key).lastPathComponent, "", key, label)
                     }
                 }
-                Text("Registration allows Codex to coordinate and Hermes to work here. Each additional client requires your permission.").foregroundStyle(.secondary)
+                Text("By default, Codex can coordinate and Hermes can work. Edit a project to restrict access or preview a route.").foregroundStyle(.secondary)
             case .hosts:
                 Section("Local configuration") {
                     ForEach(store.hosts) { host in
@@ -118,6 +119,66 @@ struct Library: View {
 private struct Grants: Encodable {
     var allow = false
     var access = [String]()
+    var policy: ProjectPolicy?
+
+    enum CodingKeys: CodingKey { case allow, access, policy }
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(allow, forKey: .allow)
+        try fields.encode(access, forKey: .access)
+        try fields.encode(policy, forKey: .policy) // Explicit null restores legacy access.
+    }
+}
+
+private let hostIDs = ["codex", "agy", "opencode", "zcode"]
+
+private struct Recipient: Decodable {
+    let label, fingerprint, issue: String
+}
+
+private struct Plan: Decodable {
+    let allowed: Bool
+    let summary: String
+}
+
+private struct RoutePreview: View {
+    @ObservedObject var store: Store
+    let project: String
+    @State private var route = ""
+    @State private var host = "codex"
+    @State private var phase = "implement"
+    @State private var plan: Plan?
+    @State private var loading = false
+    var body: some View {
+        Section("Route preview · saved permissions") {
+            Group {
+                Picker("Route", selection: $route) {
+                    Text("Choose a route").tag("")
+                    ForEach(store.catalog.routes.keys.sorted(), id: \.self) { Text("$" + $0) }
+                }
+                Picker("Host", selection: $host) {
+                    ForEach(hostIDs, id: \.self) { Text(Integration.label($0)) }
+                }
+                Picker("Phase", selection: $phase) {
+                    ForEach(["implement", "investigate", "review"], id: \.self) { Text($0.capitalized) }
+                }
+                Button("Check Route") {
+                    loading = true
+                    Task {
+                        defer { loading = false }
+                        do {
+                            let args = ["project": project, "route": route, "host": host, "phase": phase]
+                            plan = try await store.engine.call("preview", args)
+                        } catch { plan = Plan(allowed: false, summary: error.localizedDescription) }
+                    }
+                }.disabled(route.isEmpty)
+            }.disabled(loading).onChange(of: [route, host, phase]) { plan = nil }
+            if let plan {
+                Text(plan.allowed ? "Allowed" : "Blocked").font(.headline)
+                Text(plan.summary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+        }
+    }
 }
 
 private struct Editor: View {
@@ -129,6 +190,8 @@ private struct Editor: View {
     @State private var route = Route()
     @State private var target = Integration()
     @State private var project = Grants()
+    @State private var recipients = [String: Recipient]()
+    @State private var loadedRecipients = false
     @State private var issue: String?
     @State private var removing = false
     @State private var busy = false
@@ -161,7 +224,8 @@ private struct Editor: View {
                 }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") { save() }.keyboardShortcut(.defaultAction).disabled(key.isEmpty)
+                Button("Save") { save() }.keyboardShortcut(.defaultAction)
+                    .disabled(key.isEmpty || (store.page == .projects && !loadedRecipients))
             }.disabled(busy).padding(20)
         }
         .frame(width: 530, height: 565).interactiveDismissDisabled(busy)
@@ -170,7 +234,16 @@ private struct Editor: View {
             key = original
             route = store.catalog.routes[key] ?? Route()
             target = store.catalog.targets[key] ?? Integration()
-            project = Grants(allow: store.catalog.projects[key] ?? false, access: store.catalog.access[key] ?? [])
+            project = Grants(allow: store.catalog.projects[key] ?? false, access: store.catalog.access[key] ?? [],
+                             policy: store.catalog.policies[key])
+        }
+        .task {
+            guard store.page == .projects else { return }
+            do {
+                recipients = try await store.engine.call("recipients", ["project": original ?? ""])
+                loadedRecipients = true
+            }
+            catch { issue = error.localizedDescription }
         }
     }
 
@@ -274,11 +347,50 @@ private struct Editor: View {
                         }
                     }
                 }
-                Text("Codex can coordinate and Hermes can run here. Workers receive a filtered copy of project files.").foregroundStyle(.secondary)
-                Toggle("Antigravity host and worker", isOn: $project.allow)
+                Toggle("Restrict hosts and integrations", isOn: Binding(
+                    get: { project.policy != nil },
+                    set: { project.policy = $0 ? ProjectPolicy() : nil }
+                ))
+                Text("Workers receive a filtered repository copy, including non-ignored untracked files.").foregroundStyle(.secondary)
             }
-            Section("Additional hosts") { grant("host-opencode"); grant("host-zcode") }
-            Section("Additional workers") { grant("codex"); grant("opencode"); grant("zai") }
+            if project.policy != nil {
+                Section("Allowed hosts · none by default") {
+                    ForEach(hostIDs, id: \.self) { id in
+                        Toggle(Integration.label(id), isOn: Binding(get: {
+                            project.policy?.hosts.contains(id) == true
+                        }, set: { enabled in
+                            project.policy?.hosts.removeAll { $0 == id }
+                            if enabled { project.policy?.hosts.append(id) }
+                        }))
+                    }
+                }
+                Section("Allowed integrations") {
+                    ForEach(recipients.keys.sorted(), id: \.self) { id in
+                        if let entry = recipients[id] { recipient(id, entry) }
+                    }
+                }
+            } else {
+                Section("Codex can coordinate and Hermes can run here") {
+                    Toggle("Antigravity host and worker", isOn: $project.allow)
+                }
+                Section("Additional hosts") { grant("host-opencode"); grant("host-zcode") }
+                Section("Additional workers") { grant("codex"); grant("opencode"); grant("zai") }
+            }
+            if let original { RoutePreview(store: store, project: original) }
+        }
+    }
+
+    @ViewBuilder func recipient(_ id: String, _ entry: Recipient) -> some View {
+        let pin = project.policy?.workers[id]
+        Toggle(isOn: Binding(get: { pin == entry.fingerprint }, set: { enabled in
+            project.policy?.workers[id] = enabled ? entry.fingerprint : nil
+        })) {
+            Text(id).font(.headline)
+            Text(entry.label).fixedSize(horizontal: false, vertical: true)
+        }.disabled(entry.fingerprint.isEmpty)
+        if !entry.issue.isEmpty { Text(entry.issue).foregroundStyle(.secondary) }
+        if let pin, pin != entry.fingerprint {
+            Button("Recipient changed or unavailable · Revoke previous grant") { project.policy?.workers[id] = nil }
         }
     }
 

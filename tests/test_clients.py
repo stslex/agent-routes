@@ -58,7 +58,7 @@ class ClientTest(unittest.TestCase):
         legacy = jobs.start("work-glm", self.project, "investigate", [self.task])["id"]
         with patch.object(server, "host", "agy"):
             self.assertEqual(server.routes_list()["projects"], {self.project: True})
-            with self.assertRaises(ValueError):
+            with self.assertRaises(server.ToolError):
                 server.routes_start("work-glm", self.other, "investigate", [self.task])
             run = server.routes_start("work-glm", self.project, "investigate", [self.task])
             self.assertEqual(server.routes_status(run["id"])["host"], "agy")
@@ -84,7 +84,7 @@ class ClientTest(unittest.TestCase):
                 self.settings.access[self.other] = ["host-" + host]
                 config.save(self.settings)
                 self.assertEqual(server.routes_list()["projects"], {self.other: False})
-                with self.assertRaisesRegex(ValueError, "disabled"):
+                with self.assertRaisesRegex(server.ToolError, "disabled"):
                     server.routes_start("work-neon", self.other, "investigate", [self.task])
 
     def test_new_workers_require_a_grant_even_with_google(self):
@@ -248,11 +248,9 @@ class ClientTest(unittest.TestCase):
         ):
             self.assertFalse(workspace.safe(path))
         target = config.Target(kind="codex", name="Test", model="test", deep="xhigh")
-        with self.assertRaisesRegex(ValueError, "Sign in"):
-            linux_sandbox.codex(target, "high", True)
-        config.write_json(clients.codex_home() / "auth.json", {})
         with patch.object(linux_sandbox, "binary", return_value="/bin/codex"):
-            mount, command = linux_sandbox.codex(target, "xhigh", False)
+            mount, command = linux_sandbox.codex(target, "xhigh", False, 7)
+            self.assertEqual(mount[-3:], ["--ro-bind-data", "7", "/home/worker/.codex/auth.json"])
             self.assertIn("--ignore-user-config", command)
             self.assertIn('model_reasoning_effort="xhigh"', command)
             self.assertIn('"/project"="read"', " ".join(command))

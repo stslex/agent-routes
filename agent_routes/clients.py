@@ -3,12 +3,11 @@
 import json
 import os
 import re
-import ssl
 import subprocess
 import tomllib
 from urllib.parse import urlsplit
 
-from . import config, discovery, jsonc
+from . import config, discovery, jsonc, relay
 from .acp import ProtocolError
 
 ZAI = {
@@ -95,12 +94,12 @@ def _key(provider):
             return record.get("key")
 
 
-def credentials(target):
+def provider_settings(target):
+    """Resolve the destination locally without invoking the OpenCode account CLI."""
     provider, model = target.model.split("/", 1)
-    tls = ssl.create_default_context()
     if target.kind == "zai":
         base = ZAI[provider]
-        token = os.environ.get("ZAI_API_KEY") or _key(provider)
+        token = os.environ.get("ZAI_API_KEY")
     else:
         path = opencode_path()
         settings = jsonc.loads(path.read_text()) if path.is_file() else {}
@@ -116,18 +115,12 @@ def credentials(target):
             raise ValueError("Select a model without protocol or model ID overrides")
         opts = _mapping(entry.get("settings", {}))
         base = opts.get("baseURL", "")
-        token = opts.get("apiKey") or _key(provider)
+        token = opts.get("apiKey")
         if not isinstance(base, str) or token is not None and not isinstance(token, str):
             raise ValueError("Check the OpenCode provider base URL and API key")
         match = re.fullmatch(r"\{env:([A-Za-z_]\w*)\}", token or "")
         if match:
-            token = os.getenv(match[1])
-        if ca := os.getenv("AGENT_ROUTES_OPENCODE_CA") or os.getenv("NODE_EXTRA_CA_CERTS"):
-            tls.load_verify_locations(cafile=ca)
-    if not isinstance(token, str) or not token or token.startswith(("{", "$")):
-        raise ValueError(
-            "Missing API key. Sign in with OpenCode or check the provider environment."
-        )
+            token = os.getenv(match[1], "")
     try:
         endpoint = urlsplit(base)
         port = endpoint.port
@@ -142,6 +135,29 @@ def credentials(target):
         or endpoint.fragment
     ):
         raise ValueError("Choose an HTTPS Chat Completions base URL without credentials or query")
+    return endpoint, token
+
+
+def provider_key(target, *, preview=False):
+    """Check file-based credentials locally. Database lookup needs a CLI at launch."""
+    endpoint, token = provider_settings(target)
+    if token is None and not (
+        preview and (discovery.data_home(config.HOME) / "opencode/opencode.db").is_file()
+    ):
+        token = _key(target.model.split("/", 1)[0]) or ""
+    if token is not None and (not isinstance(token, str) or token.startswith(("{", "$"))):
+        raise ValueError("Unsupported API key configuration")
+    if not preview and not token:
+        raise ValueError(
+            "Missing API key. Sign in with OpenCode or check the provider environment."
+        )
+    ca = os.getenv("AGENT_ROUTES_OPENCODE_CA") or os.getenv("NODE_EXTRA_CA_CERTS")
+    return endpoint, token, ca if target.kind != "zai" else None
+
+
+def credentials(target):
+    endpoint, token, ca = provider_key(target)
+    tls, _ = relay.transport(ca)
     return endpoint, token, tls
 
 

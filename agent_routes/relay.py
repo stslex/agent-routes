@@ -1,5 +1,6 @@
 """One local endpoint per job. Provider credentials stay in the supervisor."""
 
+import hashlib
 import hmac
 import http.client
 import json
@@ -29,7 +30,14 @@ def codex_login(path):
     try:
         if path.is_symlink() or not path.is_file():
             raise ValueError
-        tokens = json.loads(path.read_bytes())["tokens"]
+        return chatgpt_login(json.loads(path.read_bytes()))
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError("Sign in to ChatGPT with Codex CLI before using Hermes") from None
+
+
+def chatgpt_login(auth):
+    try:
+        tokens = auth["tokens"]
         login = CodexLogin(tokens["access_token"], tokens["account_id"])
         if not all(
             isinstance(s, str) and s and s.isascii() and s.isprintable()
@@ -41,7 +49,17 @@ def codex_login(path):
         raise ValueError("Sign in to ChatGPT with Codex CLI before using Hermes") from None
 
 
-def provider(profile, model):
+def transport(ca, *, prepare=True):
+    """Validate and bind any explicit CA bundle to the same bytes used for TLS."""
+    tls = ssl.create_default_context() if prepare or ca else None
+    if not ca:
+        return tls, None
+    data = Path(ca).read_bytes()
+    tls.load_verify_locations(cadata=data.decode("ascii"))
+    return tls, hashlib.sha256(data).hexdigest()
+
+
+def provider_settings(profile, model):
     config = yaml.safe_load((profile / "config.yaml").read_text())
     selected = config["model"]
     name = selected["provider"].removeprefix("custom:")
@@ -57,12 +75,13 @@ def provider(profile, model):
 
     endpoint = urlsplit(expand(entry["base_url"]))
     token = variables.get(entry["key_env"])
-    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or not token:
+    if (
+        endpoint.scheme != "https" or not endpoint.hostname or endpoint.username is not None
+        or endpoint.query or endpoint.fragment or endpoint.port == 0
+    ):
         raise ValueError("Hermes needs an HTTPS base URL and a profile key variable")
-    tls = ssl.create_default_context()
-    if entry.get("ssl_ca_cert"):
-        tls.load_verify_locations(cafile=str(Path(expand(entry["ssl_ca_cert"])).expanduser()))
-    return endpoint, token, tls
+    ca = Path(expand(entry["ssl_ca_cert"])).expanduser() if entry.get("ssl_ca_cert") else None
+    return endpoint, token, ca
 
 
 class Relay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):

@@ -7,7 +7,38 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import activity, clients, config, history, hosts, jobs
+from . import activity, clients, config, history, hosts, jobs, permissions
+
+
+def preview(project, route, host, phase, *, catalog=None):
+    """Illustrate a standard assignment from the saved catalog, without user prompts."""
+    try:
+        settings = config.load()
+    except (OSError, ValueError):
+        return {"allowed": False, "summary": "Cannot read project settings. Check the configuration."}
+    if catalog is not None and settings != catalog:
+        return {"allowed": False, "summary": "Settings changed. Reload before checking this route."}
+    selected = settings.routes.get(route)
+    if not selected or phase not in jobs.TASK_LABELS:
+        return {"allowed": False, "summary": "Choose a saved route and phase."}
+    count = 1 if phase == "review" else len(selected.members)
+    tasks = [
+        jobs.Task(goal="Preview", paths=[f"assignment-{i}"] if phase == "implement" else [])
+        for i in range(count)
+    ]
+    result = jobs.preview(route, project, phase, tasks, host=host, catalog=settings)
+    count = result["count"]
+    lines = [f"{host} · {phase} · {count} {'worker' if count == 1 else 'workers'}"]
+    for row in result["workers"]:
+        label = f"{row['integration']} · {row['model']} · {row['effort']}"
+        if row["profile"]:
+            label += " · " + row["profile"]
+        if row["destination"]:
+            label += " · " + row["destination"]
+        lines.extend(["", label, f"{row['auth']} · Source {row['budget']}"])
+    lines.extend(["", result["read_scope"], result["write_scope"], result["review"], "Remaining quota unknown"])
+    lines.extend("Blocked · " + problem for problem in result["blockers"])
+    return {"allowed": result["allowed"], "summary": "\n".join(lines)}
 
 
 def run_progress(run):
@@ -94,10 +125,19 @@ def update_entry(values, group, key, operation, data):
         del entries[key]
         if group == "projects":
             values["access"].pop(key, None)
+            values["policies"].pop(key, None)
+        elif group == "targets":
+            for policy in values["policies"].values():
+                policy["workers"].pop(key, None)
     elif group == "projects":
         if not (Path(key) / ".git").exists() or str(Path(key).resolve()) != key:
             raise ValueError("Choose the root of a Git repository.")
         entries[key] = data["allow"]
+        if "policy" in data:
+            if data["policy"] is None:
+                values["policies"].pop(key, None)
+            else:
+                values["policies"][key] = data["policy"]
         if data.get("access"):
             values["access"][key] = data["access"]
         else:
@@ -196,6 +236,11 @@ class Session:
             return hosts.detect(hosts.launcher())
         if action == "suggest":
             return clients.suggestion(request["kind"])
+        if action == "recipients":
+            return permissions.recipients(self.catalog or config.load(), request.get("project"))
+        if action == "preview":
+            return preview(request["project"], request["route"], request["host"], request["phase"],
+                           catalog=self.catalog)
         if action == "activity":
             return self.snapshot()
         run, number = request["run"], request["worker"]

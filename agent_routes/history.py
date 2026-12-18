@@ -90,14 +90,16 @@ def _entries():
     return sorted(entries, reverse=True), pending
 
 
-def recent(limit=25):
+def recent(limit=25, *, include=None):
     entries, _ = _entries()
     runs = []
     for _, run_id in entries:
         if limit is not None and len(runs) >= limit:
             break
         try:
-            runs.append(status(run_id))
+            run = status(run_id)
+            if include is None or include(run):
+                runs.append(run)
         except _UNREADABLE_RUN:
             continue
     return runs

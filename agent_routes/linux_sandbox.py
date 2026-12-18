@@ -26,9 +26,8 @@ def relayed_command(client, args):
     return [binary("bash"), "-c", script, "route", binary("socat"), binary(client), *args]
 
 
-def hermes(directory, stack, target, level, editable):
+def hermes(directory, stack, target, level, credentials):
     original = discovery.hermes_profile(HOME, target.profile)
-    credentials = relay.provider(original, target.model)
     socket = directory / "model.sock"
     stack.enter_context(relay.serve(socket, credentials, target.model, level))
     profile = directory / "profile"
@@ -73,10 +72,9 @@ def network():
     return mounts
 
 
-async def opencode(directory, stack, target, level, editable):
+def opencode(directory, stack, target, level, editable, credentials):
     model = target.model.split("/", 1)[1]
     socket = directory / "model.sock"
-    credentials = await asyncio.to_thread(clients.credentials, target)
     stack.enter_context(relay.serve(socket, credentials, model, level))
     settings = directory / "opencode.json"
     config.write_json(
@@ -96,11 +94,8 @@ async def opencode(directory, stack, target, level, editable):
     return mounts, relayed_command("opencode", clients.opencode_args(model))
 
 
-def codex(target, level, editable):
-    auth = clients.codex_home() / "auth.json"
-    if not auth.is_file():
-        raise ValueError("Sign in with Codex using file-backed authentication first")
-    mounts = network() + ["--ro-bind", str(auth), "/home/worker/.codex/auth.json"]
+def codex(target, level, editable, login_fd):
+    mounts = network() + ["--ro-bind-data", str(login_fd), "/home/worker/.codex/auth.json"]
     args = clients.codex_args(
         target, level, editable, auth_dir="/home/worker/.codex", project=PROJECT_ROOT
     )
@@ -146,7 +141,7 @@ async def antigravity(directory, stack):
 
 
 @asynccontextmanager
-async def launch(job, target, level, editable, emit):
+async def launch(job, target, level, editable, emit, *, credentials=None):
     with ExitStack() as stack:
         directory = Path(
             stack.enter_context(tempfile.TemporaryDirectory(prefix="routes-", dir="/tmp"))
@@ -197,19 +192,25 @@ async def launch(job, target, level, editable, emit):
         patch = job.parent / "changes.diff"
         if patch.exists():
             args += ["--ro-bind", str(patch), f"{PROJECT_ROOT}/.agent-routes.diff"]
+        pass_fds = ()
         if target.kind == "hermes":
-            mounts, command = hermes(directory, stack, target, level, editable)
+            mounts, command = hermes(directory, stack, target, level, credentials)
         elif target.kind == "agy":
             mounts, command = await antigravity(directory, stack)
         elif target.kind == "codex":
-            mounts, command = codex(target, level, editable)
+            login = stack.enter_context(os.fdopen(os.memfd_create("codex-login"), "wb"))
+            login.write(credentials)
+            login.seek(0)
+            pass_fds = (login.fileno(),)
+            mounts, command = codex(target, level, editable, login.fileno())
         else:
-            mounts, command = await opencode(directory, stack, target, level, editable)
+            mounts, command = opencode(directory, stack, target, level, editable, credentials)
         proc = await asyncio.create_subprocess_exec(
             *args,
             *mounts,
             "--",
             *command,
+            pass_fds=pass_fds,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,

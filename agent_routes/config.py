@@ -71,6 +71,13 @@ class Route(Schema):
     enabled: bool = True
 
 
+class ProjectPolicy(Schema):
+    """Explicit grants replace the legacy client switches for this repository."""
+
+    hosts: list[discovery.HostId] = []
+    workers: dict[Slug, Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = {}
+
+
 class Settings(Schema):
     name: Name = "Agent Routes"
     targets: dict[Slug, Target]
@@ -78,17 +85,23 @@ class Settings(Schema):
     # Exact canonical repository root -> is Antigravity permitted?
     projects: dict[str, bool] = {}
     access: dict[str, list[Grant]] = {}
+    policies: dict[str, ProjectPolicy] = {}
     timeout_minutes: int = Field(default=30, ge=1, le=180)
     tray: bool = True
 
     def allows(self, project, kind):
-        if project not in self.projects:
+        # A kind alone never grants access to a pinned project.
+        if project not in self.projects or project in self.policies:
             return False
         if kind == "agy":
             return self.projects[project]
         return kind == "hermes" or kind in self.access.get(project, ())
 
     def host_allowed(self, project, host):
+        if project not in self.projects:
+            return False
+        if project in self.policies:
+            return host in self.policies[project].hosts
         return host == "codex" or self.allows(project, "agy" if host == "agy" else "host-" + host)
 
     @model_validator(mode="after")
@@ -101,7 +114,7 @@ class Settings(Schema):
                 raise ValueError(f"{key}: choose distinct existing integrations")
             if len(route.members) > route.limit:
                 raise ValueError(f"{key}: raise parallelism to include each integration")
-        if self.access.keys() - self.projects.keys():
+        if (self.access.keys() | self.policies.keys()) - self.projects.keys():
             raise ValueError("Permissions require an existing project")
         if any(not Path(p).is_absolute() for p in self.projects):
             raise ValueError("Choose absolute repository paths")
@@ -166,6 +179,8 @@ def edit_entry(settings, group, original, key, data):
             key if name == original else name: entry for name, entry in entries.items()
         }
         if group == "targets":
+            for policy in values["policies"].values():
+                policy["workers"].pop(original, None)
             for route in values["routes"].values():
                 route["members"] = [key if m == original else m for m in route["members"]]
     return Settings.model_validate(values)
@@ -197,9 +212,14 @@ def initialize():
             save(defaults())
 
 
-def _skill_text(key, *, legacy=False):
+def _skill_text(key, *, legacy=False, preview=True):
     # Quoting prevents IDs such as "null" and "on" from changing type in YAML.
     name = key if legacy else json.dumps(key)
+    check = (
+        "Call routes_preview with the exact launch arguments. Explain recipients, auth, budget and scope.\n"
+        "Stop on blockers. Pass preview_id unchanged to routes_start and preview again if the plan changes.\n"
+        if preview else ""
+    )
     return f"""---
 name: {name}
 description: Explicitly run the configured {key} implementation or review team via Agent Routes.
@@ -209,7 +229,7 @@ description: Explicitly run the configured {key} implementation or review team v
 Use only when the user explicitly selects this route. Keep the invoking host as planner and final reviewer.
 Call routes_list first. Confirm the exact repository and allowed providers. Never enable external
 sharing or change local policy for the user. If blocked, explain the missing selection in Settings.
-Use routes_start with route="{key}", a concrete goal, and the absolute Git root.
+{check}Use routes_start with route="{key}", a concrete goal, and the absolute Git root.
 When the tool accepts it, give each task a concise, non-sensitive English title for local display.
 For implementation split independent parts across the members in order. Specify disjoint write paths
 and a shared contract. For a single-file fix give another member the tests. For competing solutions
@@ -230,7 +250,11 @@ Tell the user a draft awaits local review. Never propose skills from another pro
 
 def _generated(path, key):
     # A marker alone cannot distinguish the generated file from a user-edited copy.
-    return path.read_bytes() in (_skill_text(key), _skill_text(key, legacy=True))
+    existing = path.read_bytes()
+    return any(
+        existing == _skill_text(key, legacy=legacy, preview=preview)
+        for legacy in (False, True) for preview in (True, False)
+    )
 
 
 def _remove_empty(folder):

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
 )
 
-from . import clients, config, history, hosts, jobs
+from . import clients, config, history, hosts, jobs, permissions
 from . import panel as operations
 
 
@@ -97,6 +97,14 @@ class Panel(QMainWindow):
     @Property("QVariantMap", notify=catalogChanged)
     def catalog(self):
         return self.settings.model_dump()
+
+    @Slot(str, result="QVariantMap")
+    def recipients(self, project):
+        return permissions.recipients(self.settings, project)
+
+    @Slot(str, str, str, str, result="QVariantMap")
+    def preview(self, project, route, host, phase):
+        return operations.preview(project, route, host, phase, catalog=self.settings)
 
     @Property("QVariantList", notify=hostsChanged)
     def mcpHosts(self):

@@ -1,0 +1,219 @@
+"""Resolve a worker's identity locally. Only the desktop sees destination labels."""
+
+import hashlib
+import json
+import os
+import sys
+from dataclasses import dataclass, field
+
+import yaml
+
+from . import clients, config, discovery, relay
+
+
+class PlanError(ValueError):
+    """Expected launch refusal whose message is safe for the coordinating host."""
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+@dataclass
+class Recipient:
+    auth: str
+    budget: str
+    destination: str = ""
+    issue: str = ""
+    denied: bool = False
+    fingerprint: str = ""
+    # Only the supervisor uses the credentials, never serialize this object.
+    credentials: object = field(default=None, repr=False)
+
+    def message(self, key):
+        return f"{key} · {self.issue}"
+
+
+def _codex(target, recipient, prepare):
+    path = clients.codex_home() / "auth.json"
+    recipient.destination = "OpenAI"
+    if not path.is_file() or path.is_symlink():
+        recipient.issue = "Codex needs a file-backed login."
+        return
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+        raw = stream.read()
+    auth = json.loads(raw)
+    if not target.codex_login and auth.get("OPENAI_API_KEY"):
+        if not isinstance(auth["OPENAI_API_KEY"], str) or auth.get("tokens"):
+            raise ValueError("Check the active Codex login")
+        recipient.auth, recipient.budget = "Codex API key", "OpenAI API"
+        if prepare:
+            recipient.credentials = raw
+        return "api"
+    login = relay.chatgpt_login(auth)
+    recipient.auth, recipient.budget = "ChatGPT login", "ChatGPT account"
+    if prepare:
+        recipient.credentials = login if target.codex_login else raw
+    return ["chatgpt", login.account]
+
+
+def _provider(target, recipient, prepare):
+    if target.kind == "hermes":
+        recipient.auth = "Hermes profile key"
+        profile = discovery.hermes_profile(config.HOME, target.profile)
+        if not (profile / "config.yaml").is_file():
+            recipient.issue = "Hermes profile configuration is missing."
+            return
+        endpoint, token, ca = relay.provider_settings(profile, target.model)
+    else:
+        recipient.auth = "Provider API key"
+        recipient.budget = (
+            "Z.ai coding plan"
+            if target.model.startswith("zai-coding-plan/")
+            else "Provider API"
+        )
+        endpoint, token, ca = clients.provider_key(target, preview=not prepare)
+    tls, bundle = relay.transport(ca, prepare=prepare)
+    # A gateway path may itself contain a secret. Distinguish it locally by digest.
+    recipient.destination = endpoint.netloc
+    if endpoint.path.strip("/"):
+        recipient.destination += " · path " + digest(endpoint.path)[:12]
+    if token is None and target.kind != "hermes" and not prepare:
+        recipient.auth += " (unverified)"
+    elif not token:
+        recipient.issue = "Provider key missing in this environment."
+    elif prepare:
+        recipient.credentials = (endpoint, token, tls)
+    return [endpoint.geturl(), bundle]
+
+
+def resolve(key, target, *, prepare=False):
+    """Fingerprint configuration, never a credential. Do not fetch accounts for previews."""
+    kind = target.kind
+    recipient = Recipient("Unknown", "Unknown")
+    identity = None
+    try:
+        if target.codex_login or kind == "codex":
+            recipient.auth = "Codex file login"
+            if target.codex_login and sys.platform != "darwin":
+                recipient.issue = "Hermes with Codex login requires macOS."
+            else:
+                identity = _codex(target, recipient, prepare)
+        elif kind == "agy":
+            identity = recipient.destination = "Google"
+            if sys.platform == "darwin":
+                recipient.auth = "Gemini API key"
+                recipient.budget = "Gemini API"
+                if not os.getenv("GEMINI_API_KEY"):
+                    recipient.issue = "GEMINI_API_KEY missing in this environment."
+            else:
+                recipient.auth = "Antigravity sign-in (system keyring)"
+        else:
+            identity = _provider(target, recipient, prepare)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RecursionError,
+        yaml.YAMLError,
+    ):
+        # Provider errors can contain private config fragments and absolute paths.
+        recipient.issue = "Check the selected provider, model and login."
+    # An editor may know the destination but lack a key supplied only to the MCP host.
+    if identity is not None:
+        recipient.fingerprint = digest(
+            [
+                key,
+                kind,
+                target.model,
+                target.profile,
+                target.codex_login,
+                sys.platform,
+                identity,
+            ]
+        )
+    return recipient
+
+
+def recipients(settings, project=None):
+    """Settings editor choices. Never substitute a new pin for an existing grant."""
+    result = {}
+    for key, target in settings.targets.items():
+        dest = resolve(key, target)
+        parts = [target.name, target.model, dest.auth]
+        if target.kind == "hermes" and not target.codex_login:
+            parts.append(target.profile)
+        if dest.destination:
+            parts.append(dest.destination)
+        result[key] = {
+            "label": " · ".join(parts),
+            "fingerprint": dest.fingerprint,
+            "issue": dest.issue,
+        }
+    if policy := settings.policies.get(project):
+        for key in policy.workers.keys() - result.keys():
+            result[key] = {
+                "label": key,
+                "fingerprint": "",
+                "issue": "Integration removed.",
+            }
+    return result
+
+
+def denial(settings, project, key, recipient=None):
+    target = settings.targets[key]
+    if target.codex_login and sys.platform != "darwin":
+        return "Hermes with Codex login requires macOS."
+    if policy := settings.policies.get(project):
+        pin = policy.workers.get(key)
+        if not pin:
+            return "Integration disabled in Projects."
+        if recipient is None:
+            return ""
+        if recipient.issue:
+            return recipient.issue
+        if pin != recipient.fingerprint:
+            return "Recipient changed. Review it in Projects."
+    else:
+        kind = "codex" if target.codex_login else target.kind
+        if not settings.allows(project, kind):
+            label = {
+                "agy": "Antigravity",
+                "codex": "Codex",
+                "opencode": "OpenCode",
+                "zai": "Z.ai",
+            }[kind]
+            return f"{label} is disabled in Projects. No data sent."
+    return ""
+
+
+def assess(settings, project, specs, *, prepare=False):
+    """Resolve each integration once per batch, using the same grants for preview and launch."""
+    result = {}
+    for spec in specs:
+        key = spec["integration"]
+        if key in result:
+            continue
+        target = settings.targets[key]
+        if blocked := denial(settings, project, key):
+            result[key] = Recipient("Unknown", "Unknown", issue=blocked, denied=True)
+            continue
+        item = resolve(key, target, prepare=prepare)
+        if blocked := denial(settings, project, key, item):
+            item.issue = blocked
+            item.denied = True
+        elif not item.issue and not discovery.which(
+            "opencode" if target.kind == "zai" else target.kind
+        ):
+            item.issue = f"{target.kind} client not found."
+        result[key] = item
+    return result
+
+
+def require(recipients, *, grants_only=False):
+    """Legacy clients can queue before client preflight. The supervisor checks all issues."""
+    for key, item in recipients.items():
+        if item.denied or (item.issue and not grants_only):
+            raise PlanError(item.message(key))

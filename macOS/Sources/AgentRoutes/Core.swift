@@ -14,7 +14,7 @@ struct Integration: Codable, Equatable {
     static let kinds = ["hermes", "agy", "codex", "opencode", "zai"]
     static func label(_ id: String) -> String {
         ["hermes": "Hermes", "agy": "Antigravity", "codex": "Codex", "opencode": "OpenCode 2",
-         "zai": "Z.ai", "host-opencode": "OpenCode 2", "host-zcode": "ZCode"][id] ?? id
+         "zai": "Z.ai", "host-opencode": "OpenCode 2", "host-zcode": "ZCode", "zcode": "ZCode"][id] ?? id
     }
     var levels: [String] {
         let options = ["low", "medium", "high", "xhigh"]
@@ -34,12 +34,18 @@ struct Route: Codable, Equatable {
     var enabled = true
 }
 
+struct ProjectPolicy: Codable, Equatable {
+    var hosts = [String]()
+    var workers = [String: String]()
+}
+
 struct Catalog: Codable, Equatable {
     var name = "Agent Routes"
     var targets: [String: Integration] = [:]
     var routes: [String: Route] = [:]
     var projects: [String: Bool] = [:]
     var access: [String: [String]] = [:]
+    var policies: [String: ProjectPolicy] = [:]
     var timeout_minutes = 30
     var tray = true
 }

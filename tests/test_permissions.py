@@ -1,0 +1,334 @@
+"""Offline launch and revocation tests with disposable provider profiles."""
+
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from agent_routes import (
+    clients,
+    config,
+    discovery,
+    history,
+    jobs,
+    panel,
+    permissions,
+    server,
+)
+
+
+class PermissionTest(unittest.TestCase):
+    def setUp(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(
+            patch.multiple(config, HOME=home, CONFIG=home / "routes.json")
+        )
+        self.enterContext(patch.object(history, "RUNS", home / "runs"))
+        self.enterContext(
+            patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}, clear=True)
+        )
+        self.enterContext(patch.object(discovery, "which", return_value="/mock/client"))
+        self.enterContext(patch.object(jobs, "launch_cli"))
+        self.enterContext(patch.object(jobs.sandbox, "backend"))
+        self.root = str(home / "project")
+        (home / "project/.git").mkdir(parents=True)
+        self.profile = discovery.hermes_profile(home, "work")
+        self.profile.mkdir(parents=True)
+        (self.profile / "config.yaml").write_text("""
+model: {provider: custom:test, default: GLM}
+providers:
+  test:
+    base_url: "${env:ENDPOINT}"
+    key_env: TEST_KEY
+""")
+        self.endpoint("v1")
+        self.settings = config.defaults()
+        self.settings.projects[self.root] = True
+        self.settings.tray = False
+        self.args = (
+            "work-mixed",
+            self.root,
+            "review",
+            [jobs.Task(goal="private goal")],
+        )
+        self.choices = permissions.recipients(self.settings)
+        self.policy = config.ProjectPolicy(
+            hosts=["codex"],
+            workers={k: v["fingerprint"] for k, v in self.choices.items()},
+        )
+        self.settings.policies[self.root] = self.policy
+        config.save(self.settings)
+
+    def endpoint(self, path):
+        (self.profile / ".env").write_text(
+            f"ENDPOINT=https://private.example/{path}\nTEST_KEY=secret-value\n"
+        )
+
+    def start(self):
+        plan = server.routes_preview(*self.args)
+        self.assertTrue(plan["allowed"], plan)
+        return server.routes_start(*self.args, preview_id=plan["preview_id"])["id"]
+
+    def test_preview_local_and_redacted(self):
+        with (
+            patch.object(jobs.workspace, "prepare") as copy,
+            patch("subprocess.run") as process,
+        ):
+            plan = server.routes_preview(*self.args)
+            copy.assert_not_called()
+            process.assert_not_called()
+        self.assertFalse(history.RUNS.exists())
+        self.assertEqual(plan["count"], 2)
+        self.assertEqual([w["effort"] for w in plan["workers"]], ["max", "xhigh"])
+        self.assertEqual(plan["workers"][0]["budget"], "Unknown")
+        self.assertIn("untracked", plan["read_scope"])
+        self.assertIn("diff", plan["read_scope"])
+        self.assertIn("private.example", self.choices["glm"]["label"])
+        for secret in ("private.example", "secret-value", "private goal"):
+            self.assertNotIn(secret, json.dumps(plan))
+        self.assertNotIn("policies", server.routes_list())
+        self.assertEqual(server.routes_list()["restricted_projects"], [self.root])
+        desktop = panel.Session().handle(
+            {
+                "action": "preview",
+                "route": "work-mixed",
+                "project": self.root,
+                "phase": "review",
+                "host": "codex",
+            }
+        )
+        self.assertTrue(desktop["allowed"])
+        self.assertIn("GLM", desktop["summary"])
+        self.assertIn("private.example", desktop["summary"])
+
+    def test_assignments_and_plan_changes(self):
+        task = jobs.Task(goal="fix", paths=["src"])
+        args = ("work-mixed", self.root, "implement")
+        blocked = server.routes_preview(*args, [task, task])
+        self.assertIn("Overlapping", blocked["blockers"][0])
+        plan = server.routes_preview(*args, [task], competing=True)
+        self.assertEqual(plan["workers"][0]["paths"], ["src"])
+        self.assertEqual(plan["workers"][0]["effort"], "high")
+        with self.assertRaisesRegex(server.ToolError, "preview_id"):
+            server.routes_start(*self.args)
+        with self.assertRaisesRegex(server.ToolError, "changed"):
+            server.routes_start(*self.args, preview_id=plan["preview_id"])
+        old = server.routes_preview(*self.args)
+        self.settings.targets["glm"].deep = "low"
+        config.save(self.settings)
+        with self.assertRaisesRegex(server.ToolError, "integrations or effort"):
+            server.routes_start(*self.args, preview_id=old["preview_id"])
+        self.assertFalse(history.RUNS.exists())
+
+    def test_changed_url_in_profile_and_new_profile_need_approval(self):
+        old = server.routes_preview(*self.args)
+        self.endpoint("v2")
+        self.assertNotEqual(
+            self.choices["glm"]["label"],
+            permissions.recipients(self.settings)["glm"]["label"],
+        )
+        changed = server.routes_preview(*self.args)
+        self.assertFalse(changed["allowed"])
+        self.assertIsNone(changed["preview_id"])
+        self.assertIn("glm · Recipient changed", changed["blockers"][0])
+        with self.assertRaisesRegex(server.ToolError, "changed"):
+            server.routes_start(*self.args, preview_id=old["preview_id"])
+        self.endpoint("v1")
+        self.settings.targets["second"] = self.settings.targets["glm"].model_copy()
+        self.settings.routes["work-mixed"].members[0] = "second"
+        config.save(self.settings)
+        self.assertIn("disabled", server.routes_preview(*self.args)["blockers"][0])
+        self.assertFalse(history.RUNS.exists())
+
+    def test_recheck_all_after_snapshot(self):
+        run = self.start()
+        folder = jobs.directory(run)
+        for path in folder.rglob("*.json"):
+            self.assertNotIn("secret-value", path.read_text())
+
+        def snapshot(*args):
+            self.endpoint("v2")
+            return "commit"
+
+        with (
+            patch.object(jobs.workspace, "prepare", snapshot),
+            patch.object(jobs, "execute") as launch,
+        ):
+            asyncio.run(jobs.work(run))
+            launch.assert_not_called()
+        for worker in jobs.status(run)["workers"]:
+            self.assertEqual(worker["state"], "failed")
+            self.assertIn("Recipient changed", worker["error"])
+
+    def test_approved_endpoint_is_used_after_preparation(self):
+        run = self.start()
+        info = history.read_json(jobs.directory(run) / "run.json")
+        workers = jobs._prepare_group(info, [jobs.directory(run, i) for i in (1, 2)])
+        self.endpoint("v2")
+        self.assertEqual(workers[0]["credentials"][0].path, "/v1")
+
+    def test_host_revocation_and_removal_cover_old_runs(self):
+        run = self.start()
+        self.policy.hosts = ["agy"]
+        config.save(self.settings)
+        with patch.object(server, "host", "agy"), self.assertRaises(ValueError):
+            server.routes_status(run)
+        for remove in (False, True):
+            if remove:
+                self.settings.projects.clear()
+                self.settings.policies.clear()
+                config.save(self.settings)
+            self.assertEqual(server.routes_status()["runs"], [])
+            self.assertEqual(server.routes_list()["projects"], {})
+            self.assertFalse(server.routes_preview(*self.args)["allowed"])
+            for call, args in (
+                (server.routes_status, (run,)),
+                (server.routes_result, (run, 1)),
+                (server.routes_cancel, (run,)),
+                (server.routes_propose_skill, (run, 1, "slug", "a", "b")),
+                (asyncio.run, (server.routes_events(run),)),
+            ):
+                with self.assertRaisesRegex(ValueError, "Unknown run"):
+                    call(*args)
+
+    def test_project_editor_and_rename(self):
+        renamed = config.edit_entry(
+            self.settings,
+            "targets",
+            "glm",
+            "renamed",
+            self.settings.targets["glm"].model_dump(),
+        )
+        self.assertEqual(list(renamed.policies[self.root].workers), ["neon"])
+        value = {"allow": True, "access": ["codex"], "policy": {}}
+        restricted = panel.save(self.settings, "projects", self.root, "edit", value)
+        self.assertFalse(restricted.host_allowed(self.root, "codex"))
+        self.assertFalse(restricted.allows(self.root, "hermes"))
+        legacy = panel.save(
+            restricted, "projects", self.root, "edit", dict(value, policy=None)
+        )
+        self.assertTrue(legacy.allows(self.root, "hermes"))
+        self.assertTrue(legacy.host_allowed(self.root, "codex"))
+        removed = panel.save(legacy, "projects", self.root, "remove", {})
+        self.assertFalse(removed.host_allowed(self.root, "codex"))
+
+    def test_codex_login_identity(self):
+        target = config.Target(kind="codex", name="Codex", model="demo")
+        auth = clients.codex_home() / "auth.json"
+        config.write_json(auth, {"OPENAI_API_KEY": "private"})
+        api = permissions.resolve("test", target)
+        self.assertEqual(api.budget, "OpenAI API")
+        config.write_json(
+            auth, {"tokens": {"access_token": "private", "account_id": "account"}}
+        )
+        login = permissions.resolve("test", target)
+        self.assertEqual(login.auth, "ChatGPT login")
+        self.assertNotEqual(api.fingerprint, login.fingerprint)
+        self.assertIsNone(login.credentials)
+        prepared = permissions.resolve("test", target, prepare=True)
+        self.assertNotIn("private", repr(prepared))
+        config.write_json(auth, {"OPENAI_API_KEY": "replacement"})
+        self.assertEqual(
+            json.loads(prepared.credentials)["tokens"]["account_id"], "account"
+        )
+        original = auth.rename(auth.with_suffix(".original"))
+        auth.symlink_to(original)
+        self.assertFalse(permissions.resolve("test", target, prepare=True).fingerprint)
+        with (
+            patch.object(sys, "platform", "darwin"),
+            patch.dict(os.environ, {}, clear=True),
+        ):
+            result = server.routes_preview(*self.args)
+            self.assertIn("GEMINI_API_KEY", str(result["blockers"]))
+            choice = permissions.recipients(self.settings)["neon"]
+            self.assertTrue(choice["fingerprint"])
+            os.environ["GEMINI_API_KEY"] = "mock"
+            self.assertEqual(
+                choice["fingerprint"],
+                permissions.recipients(self.settings)["neon"]["fingerprint"],
+            )
+
+    def test_editor_can_pin_known_endpoint_without_host_credentials(self):
+        (self.profile / ".env").write_text("ENDPOINT=https://private.example/v1\n")
+        choice = permissions.recipients(self.settings)["glm"]
+        self.assertEqual(choice["fingerprint"], self.policy.workers["glm"])
+        self.assertTrue(choice["issue"])
+        self.assertFalse(server.routes_preview(*self.args)["allowed"])
+        os.environ["TEST_KEY"] = "host-only"
+        self.assertTrue(server.routes_preview(*self.args)["allowed"])
+        self.assertIsNone(
+            permissions.resolve("glm", self.settings.targets["glm"]).credentials
+        )
+
+    def test_unknown_root_does_not_disclose_a_symlink_destination(self):
+        link = config.HOME / "alias"
+        link.symlink_to(config.HOME / "private")
+        for path in (str(link), "/invalid\x00"):
+            result = server.routes_preview("work-glm", path, "review", self.args[-1])
+            self.assertFalse(result["allowed"])
+            self.assertNotIn(str(config.HOME / "private"), json.dumps(result))
+
+    def test_stale_settings_and_orphaned_grants(self):
+        self.policy.workers["removed"] = "a" * 64
+        choices = permissions.recipients(self.settings, self.root)
+        self.assertEqual(choices["removed"]["fingerprint"], "")
+        self.assertNotIn("removed", permissions.recipients(self.settings))
+        for corrupt in (False, True):
+            if corrupt:
+                config.CONFIG.write_text("{broken")
+            result = panel.preview(
+                self.root, "work-glm", "codex", "review", catalog=self.settings
+            )
+            self.assertFalse(result["allowed"])
+            self.assertIn("settings", result["summary"].lower())
+
+    def test_missing_profile_blocks_entire_route(self):
+        (self.profile / "config.yaml").unlink()
+        plan = server.routes_preview(*self.args)
+        self.assertIn("missing", plan["blockers"][0])
+        self.assertFalse(plan["allowed"])
+        self.assertFalse(history.RUNS.exists())
+
+    def test_opencode_preview_defers_database_lookup_and_checks_endpoint(self):
+        target = config.Target(kind="opencode", name="Test", model="office/test")
+        entry = {
+            "package": clients.COMPATIBLE,
+            "models": {"test": {}},
+            "settings": {"baseURL": "https://private.example/v1"},
+        }
+        config.write_json(clients.opencode_path(), {"providers": {"office": entry}})
+        directory = discovery.data_home(config.HOME) / "opencode"
+        config.write_json(
+            directory / "auth.json", {"other": {"type": "api", "key": "other"}}
+        )
+        self.assertTrue(permissions.resolve("demo", target).issue)
+        (directory / "opencode.db").touch()
+        with patch.object(clients, "_key", return_value="secret") as auth:
+            dest = permissions.resolve("demo", target)
+            self.assertIn("unverified", dest.auth)
+            auth.assert_not_called()
+            prepared = permissions.resolve("demo", target, prepare=True)
+            auth.assert_called_once_with("office")
+        self.assertEqual(prepared.fingerprint, dest.fingerprint)
+        entry["settings"]["baseURL"] = "https://changed.example/v1"
+        config.write_json(clients.opencode_path(), {"providers": {"office": entry}})
+        self.assertNotEqual(
+            permissions.resolve("demo", target).fingerprint, dest.fingerprint
+        )
+        os.environ["AGENT_ROUTES_OPENCODE_CA"] = str(config.HOME / "missing")
+        self.assertFalse(permissions.resolve("demo", target).fingerprint)
+        del os.environ["AGENT_ROUTES_OPENCODE_CA"]
+        entry["settings"]["apiKey"] = "$SECRET"
+        config.write_json(clients.opencode_path(), {"providers": {"office": entry}})
+        self.assertFalse(permissions.resolve("demo", target).fingerprint)
+
+    def test_upgrades_old_generated_skill_only(self):
+        path = config.HOME / ".agents/skills/work-glm/SKILL.md"
+        config.atomic(path, config._skill_text("work-glm", preview=False))
+        config.sync_skills()
+        self.assertIn("routes_preview", path.read_text())
+        self.assertIn("preview_id", path.read_text())

@@ -108,6 +108,42 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(self.panel.settings.access[str(repo)], ["opencode"])
         self.assertFalse(self.panel.settings.host_allowed(str(repo), "opencode"))
 
+    def test_project_policy_and_preview(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+
+        repo = self.home / "demo"
+        (repo / ".git").mkdir(parents=True)
+        self.click("nav-projects")
+        with patch.object(self.panel, "chooseProject", return_value=str(repo)):
+            self.root.edit("")
+        self.click("strict-policy")
+        self.click("policy-host-codex")
+        form = self.editor.findChild(QObject, "editor-form")
+        form.setProperty("contentY", 170)
+        self.click("policy-worker-neon")
+        self.editor.commit(False)
+        policy = config.load().policies[str(repo)]
+        self.assertEqual(policy.hosts, ["codex"])
+        self.assertEqual(list(policy.workers), ["neon"])
+        self.root.edit(str(repo))
+        QTest.qWait(260)
+        form.setProperty("contentY", form.property("contentHeight") - form.height())
+        self.click("preview-route-work-neon")
+        with patch.object(jobs.discovery, "which", return_value="agy"):
+            self.click("check-route")
+        summary = self.editor.findChild(QObject, "preview-summary")
+        self.assertIn("gemini-4-neon", summary.property("text"))
+        self.assertFalse(history.RUNS.exists())
+        self.editor.setProperty("previewHost", "agy")
+        self.editor.checkRoute()
+        self.assertIn("Blocked", summary.property("text"))
+        QTest.qWait(80)
+        form.setProperty("contentY", 0)
+        self.click("strict-policy")
+        self.editor.commit(False)
+        self.assertNotIn(str(repo), config.load().policies)
+
     def test_drawer_does_not_close_on_header_click(self):
         from PySide6.QtCore import QPoint, Qt
         from PySide6.QtTest import QTest
