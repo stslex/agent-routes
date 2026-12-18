@@ -30,6 +30,7 @@ in
     }
     run_cli init
     run_cli bar
+    run_cli analytics --json | grep -F '"estimated_api_usd": null'
     run_cli hosts
     run_cli register --host codex
     grep -Fx "command = \"$bin\"" "$HOME/.codex/config.toml"

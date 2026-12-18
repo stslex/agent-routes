@@ -19,6 +19,8 @@ from urllib.request import getproxies_environment, proxy_bypass_environment
 import yaml
 from dotenv import dotenv_values
 
+from .usage import Meter, UsageReader
+
 
 @dataclass(frozen=True, repr=False)
 class CodexLogin:
@@ -178,6 +180,9 @@ class Completions(BaseHTTPRequestHandler):
             conn.set_tunnel(endpoint.hostname, 443)
         else:
             conn = http.client.HTTPSConnection(endpoint.hostname, endpoint.port, context=context, timeout=180)
+        meter = self.server.meter
+        request = meter.begin() if meter else None
+        reader = None
         try:
             conn.request(
                 "POST",
@@ -193,21 +198,31 @@ class Completions(BaseHTTPRequestHandler):
                     return self.send_error(result.status, f"Provider status {result.status}")
                 return self.send_error(502, f"Provider status {result.status}")
             self.send_response(200)
-            self.send_header("Content-Type", result.getheader("Content-Type", "application/json"))
+            content_type = result.getheader("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
             self.send_header("Connection", "close")
             self.end_headers()
+            if meter:
+                reader = UsageReader(responses, content_type)
             while chunk := result.read1(65536):
+                if reader:
+                    previous = reader.counts
+                    reader.feed(chunk)
+                    if reader.counts is not previous:
+                        meter.observe(request, reader.counts)
                 self.wfile.write(chunk)
         except OSError:
             self.server.provider_status = None
             self.send_error(502, "Provider unreachable. Check network and CA settings")
         finally:
             conn.close()
+            if meter:
+                meter.finish(request, reader.finish() if reader else {})
 
 
 @contextmanager
-def serve(path, credentials, model, level):
-    with _serve(Relay(str(path), Completions), credentials, model, level):
+def serve(path, credentials, model, level, *, emit=None):
+    with _serve(Relay(str(path), Completions), credentials, model, level, emit):
         yield
 
 
@@ -217,20 +232,21 @@ class Loopback(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 
 @contextmanager
-def local(credentials, model, level, key):
+def local(credentials, model, level, key, *, emit=None):
     server = Loopback(("127.0.0.1", 0), Completions)
     server.key = key
-    with _serve(server, credentials, model, level):
+    with _serve(server, credentials, model, level, emit):
         yield server.server_address[1]
 
 
 @contextmanager
-def _serve(server, credentials, model, level):
+def _serve(server, credentials, model, level, emit):
     with server:
         server.credentials = credentials
         server.provider_status = None
         server.model = model
         server.level = level
+        server.meter = Meter(emit) if emit else None
         thread = threading.Thread(target=server.serve_forever, args=(0.1,), daemon=True)
         thread.start()
         try:
@@ -238,6 +254,8 @@ def _serve(server, credentials, model, level):
         finally:
             server.shutdown()
             thread.join()
+            if server.meter:
+                server.meter.close()
     if isinstance(credentials, (CodexLogin, OpenAIResponses)) and server.provider_status != 200:
         source = "Codex" if isinstance(credentials, CodexLogin) else "OpenAI API"
         if server.provider_status in (401, 403):

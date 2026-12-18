@@ -279,6 +279,9 @@ def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="c
             job / "status.json",
             {
                 "worker": i,
+                "integration": spec["integration"],
+                "kind": target["kind"],
+                "budget": recipients[spec["integration"]].budget,
                 "name": target["name"],
                 "model": target["model"],
                 "profile": (

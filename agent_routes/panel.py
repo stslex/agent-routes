@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from . import (
     activity,
+    analytics,
     clients,
     config,
     history,
@@ -185,6 +186,11 @@ def inspect(run_id, number):
                 "missing": "No review report",
             }[status]
             if findings:
+                try:
+                    data["findings"] = analytics.findings(path, result["report"], findings)
+                except (OSError, ValueError, RecursionError):
+                    # Corrupt local annotations must not hide the review itself.
+                    data["reviewSummary"] += " · decisions unavailable"
                 # Both inspectors render plain text. Keep the original JSON in the job store.
                 data["report"] = "\n\n".join(
                     f"{item['severity'].upper()} · {item['path']}:{item['line']}\n"
@@ -282,7 +288,11 @@ class Session:
                            catalog=self.catalog)
         if action == "activity":
             return self.snapshot()
+        if action == "analytics":
+            return analytics.display()
         run, number = request["run"], request["worker"]
+        if action == "setFinding":
+            return analytics.set_finding(run, number, request["id"], request["decision"])
         if action == "inspect":
             return inspect(run, number)
         if action in ("stop", "stopRun"):

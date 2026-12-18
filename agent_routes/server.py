@@ -105,7 +105,7 @@ def routes_start(
 @server.tool(annotations=read)
 def routes_status(run_id: RunID | None = None, limit: Annotated[int, Field(ge=1, le=50)] = 10) -> dict:
     """Inspect workers, active tools, errors and completion counts.
-    Optional worker tokens cover completed Codex CLI turns. Respect partial counts and
+    Optional worker tokens cover Codex CLI turns or relayed requests. Respect partial counts and
     missing fields. Usage describes context occupancy. Host consumption is unknown.
     """
     if run_id:

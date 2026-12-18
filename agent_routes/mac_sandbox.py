@@ -361,7 +361,7 @@ async def launch(job, target, level, editable, emit, *, credentials=None):
             else:
                 model = target.model.split("/", 1)[1]
             key = secrets.token_urlsafe(32)
-            port = stack.enter_context(relay.local(credentials, model, level, key))
+            port = stack.enter_context(relay.local(credentials, model, level, key, emit=emit))
             base = f"http://127.0.0.1:{port}/v1"
             env["NO_PROXY"] = "localhost,127.0.0.1"
             if kind == "hermes":

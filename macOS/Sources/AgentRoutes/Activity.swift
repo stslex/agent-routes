@@ -26,7 +26,7 @@ struct Dashboard: View {
                     Text(store.snapshot.active == 0 ? "No active workers" : "\(store.snapshot.active) active")
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button { Task { await store.load(); await store.refresh() } } label: {
+                    Button { Task { await store.load(); await store.refresh(reloadDetails: true) } } label: {
                         Image(systemName: "arrow.clockwise")
                     }.buttonStyle(.plain).help("Reload settings and history").keyboardShortcut("r")
                 }.font(.callout).padding(16)
@@ -66,7 +66,20 @@ struct Dashboard: View {
 struct Activity: View {
     @ObservedObject var store: Store
     @State private var search = ""
+    @State private var showsAnalytics = false
+
     var body: some View {
+        content
+            .toolbar {
+                Button("Analytics", systemImage: "chart.bar.xaxis") { showsAnalytics = true }
+            }
+            .task { await store.refresh(reloadDetails: true) }
+            .sheet(isPresented: $showsAnalytics, onDismiss: {
+                Task { await store.refresh(reloadDetails: true) }
+            }) { Analytics(engine: store.engine) }
+    }
+
+    @ViewBuilder private var content: some View {
         if store.snapshot.workers.isEmpty {
             VStack(spacing: 24) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96)
@@ -218,7 +231,8 @@ struct Inspector: View {
                         Divider()
                         Text("Report").font(.headline)
                         if let summary = info.reviewSummary { Text(summary).foregroundStyle(.secondary) }
-                        Text(report).textSelection(.enabled)
+                        Text(verbatim: report).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
                         if let patch = info.patch {
                             Text(info.changed?.joined(separator: "\n") ?? "").font(.body.monospaced()).textSelection(.enabled)
                             if let hash = info.sha256 { Text("SHA-256  " + hash).font(.caption.monospaced()).textSelection(.enabled) }
@@ -228,6 +242,10 @@ struct Inspector: View {
                                 copied = true
                             }
                         }
+                    }
+                    if let findings = info.editableFindings(for: worker), !findings.isEmpty {
+                        Divider()
+                        findingDecisions(findings)
                     }
                     Divider()
                     Text("Tool activity  ·  \(info.total ?? 0)").font(.headline)
@@ -244,6 +262,34 @@ struct Inspector: View {
                     } else { Text("No tool calls recorded.").foregroundStyle(.secondary) }
                 }
             }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func findingDecisions(_ findings: [Finding]) -> some View {
+        let saving = store.findingSaves.contains(worker.id)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Finding decisions").font(.headline)
+            if saving { ProgressView("Saving decision…").controlSize(.small) }
+            ForEach(findings) { finding in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(verbatim: finding.label).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let saved = finding.savedDecision {
+                        Picker("Decision", selection: Binding(
+                            get: { saved }, set: { store.setFinding($0, for: finding, on: worker) }
+                        )) {
+                            ForEach(FindingDecision.allCases, id: \.self) { decision in
+                                Text(decision.label).tag(decision)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .accessibilityLabel(Text(verbatim: "Decision for \(finding.label)"))
+                        .disabled(saving)
+                    } else {
+                        Text("Decision unavailable").foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
     }
 

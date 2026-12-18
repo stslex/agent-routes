@@ -93,6 +93,27 @@ def _entries():
     return sorted(entries, reverse=True), pending
 
 
+def scan():
+    """Unordered accounting scan. Preserve gaps that recent activity can skip."""
+    try:
+        folders = list(RUNS.iterdir())
+    except FileNotFoundError:
+        return
+    for folder in folders:
+        if not _RUN_ID.fullmatch(folder.name):
+            continue
+        try:
+            run = status(folder.name)
+            if run["id"] != folder.name or any(
+                worker["worker"] != i for i, worker in enumerate(run["workers"], 1)
+            ):
+                raise ValueError("Inconsistent history identifiers")
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            yield None
+        else:
+            yield run
+
+
 def recent(limit=25, *, include=None):
     entries, _ = _entries()
     runs = []

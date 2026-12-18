@@ -26,10 +26,10 @@ def relayed_command(client, args):
     return [binary("bash"), "-c", script, "route", binary("socat"), binary(client), *args]
 
 
-def hermes(directory, stack, target, level, credentials):
+def hermes(directory, stack, target, level, credentials, emit):
     original = discovery.hermes_profile(HOME, target.profile)
     socket = directory / "model.sock"
-    stack.enter_context(relay.serve(socket, credentials, target.model, level))
+    stack.enter_context(relay.serve(socket, credentials, target.model, level, emit=emit))
     profile = directory / "profile"
     profile.mkdir()
     settings = clients.hermes_settings(
@@ -74,10 +74,10 @@ def network():
     return mounts
 
 
-def opencode(directory, stack, target, level, editable, credentials):
+def opencode(directory, stack, target, level, editable, credentials, emit):
     model = target.model.split("/", 1)[1]
     socket = directory / "model.sock"
-    stack.enter_context(relay.serve(socket, credentials, model, level))
+    stack.enter_context(relay.serve(socket, credentials, model, level, emit=emit))
     settings = directory / "opencode.json"
     config.write_json(
         settings, clients.isolated_settings(model, editable, base=RELAY_URL, relay_key="local-relay")
@@ -196,7 +196,7 @@ async def launch(job, target, level, editable, emit, *, credentials=None):
             args += ["--ro-bind", str(patch), f"{PROJECT_ROOT}/.agent-routes.diff"]
         pass_fds = ()
         if target.kind == "hermes":
-            mounts, command = hermes(directory, stack, target, level, credentials)
+            mounts, command = hermes(directory, stack, target, level, credentials, emit)
         elif target.kind == "agy":
             mounts, command = await antigravity(directory, stack)
         elif target.kind == "codex":
@@ -206,7 +206,7 @@ async def launch(job, target, level, editable, emit, *, credentials=None):
             pass_fds = (login.fileno(),)
             mounts, command = codex(target, level, editable, login.fileno())
         else:
-            mounts, command = opencode(directory, stack, target, level, editable, credentials)
+            mounts, command = opencode(directory, stack, target, level, editable, credentials, emit)
         proc = await asyncio.create_subprocess_exec(
             *args,
             *mounts,

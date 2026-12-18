@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
 )
 
-from . import clients, config, history, hosts, jobs, permissions, presets
+from . import analytics, clients, config, history, hosts, jobs, permissions, presets
 from . import panel as operations
 
 
@@ -196,6 +196,18 @@ class Panel(QMainWindow):
     @Slot(str, int, result="QVariantMap")
     def inspect(self, run_id, number):
         return operations.inspect(run_id, number)
+
+    @Slot(result="QVariantMap")
+    def analytics(self):
+        return analytics.display()
+
+    @Slot(str, int, str, str, result=str)
+    def setFinding(self, run, worker, key, decision):
+        try:
+            analytics.set_finding(run, worker, key, decision)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return str(exc)[:280]
+        return ""
 
     @Slot(str, int, str, result=str)
     def perform(self, run_id, number, action):

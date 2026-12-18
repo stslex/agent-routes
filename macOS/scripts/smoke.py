@@ -174,6 +174,9 @@ def main(home):
         proc.stdin.close()
         assert proc.wait(timeout=10) == 0
     assert json.loads(run(CLI, "bar", "--details"))["active"] == 0
+    usage = json.loads(run(CLI, "analytics", "--json"))
+    assert usage["routes"]["test"]["runs"] == 3
+    assert usage["integrations"]["test"]["unscored_reports"] == 1
     print("Bundled MCP passed registration, implementation, review and cancellation.")
 
 

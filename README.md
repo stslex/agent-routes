@@ -52,6 +52,19 @@ The imported effort levels apply only to this route. Other routes keep their own
 
 Open **Routes** or **Integrations** and edit the existing entry. **Display name** changes the label. **Route ID** changes the command, for example from `$work-neon` to `$work-neon-astra`. Save and refresh the host's skills. Update any scripts that refer to the old ID. **Integration ID** updates all route memberships, including disabled routes. Existing runs retain their recorded names. Neither change grants additional project access.
 
+## Inspect local usage and review quality
+
+Open **Activity → Analytics** or run `agent-routes analytics` for a summary of finished runs by route, integration, model and budget. Use `agent-routes analytics --json` for per-counter coverage, review counts and dated API estimates. Missing readings stay unknown. Analytics reads local history on demand without contacting providers.
+
+After a review unlocks, open its report in Activity to label findings or use `agent-routes findings RUN_ID WORKER` to list them with their IDs. Mark one confirmed occurrence of a defect and label other occurrences as duplicates.
+
+```sh
+agent-routes findings "$run" 1 --set "$id" confirmed
+agent-routes findings "$run" 2 --set "$other_id" duplicate
+```
+
+Use `false_positive` for a rejected finding or `unchecked` to clear a decision. Decisions stay separate from the original reports. [Accounting and evidence](docs/PORTING.md#accounting-and-evidence) explains optional rate cards, coordinator readings and the limits of these numbers.
+
 ## Connect a host
 
 | Host | User configuration | CLI alternative |
@@ -106,7 +119,7 @@ Refresh generated skills with `agent-routes sync` and restart the MCP client aft
 ## Monitor and control
 
 - `agent-routes panel` opens the activity list and settings. Activity keeps every running worker visible alongside the 25 most recent runs. Select a worker to inspect its project, task, up to 100 recent tool events, context use when reported by the client, final report and patch path. You can stop an individual worker. A proposed Hermes skill is a local draft until approved in the panel. Existing skills cannot be overwritten.
-- For Codex CLI workers, Activity shows the input and output tokens reported for completed turns. A dash means the count is unknown. A zero is a reported value. Partial counts can survive a failed or cancelled run. Context shows how much of the context window is occupied and can decrease after compaction. Worker counts exclude the coordinating host and stay out of both bar feeds.
+- Activity shows input and output tokens reported by Codex CLI or returned through the Hermes, OpenCode and Z.ai relays. A dash means the count is unknown. A zero is a reported value. Partial counts can survive a failed or cancelled run. Context shows how much of the context window is occupied and can decrease after compaction. Worker counts exclude the coordinating host and stay out of both bar feeds.
 - Review reports unlock together when all reviewers have stopped. If any reviewer failed, was cancelled or was interrupted, the Qt and macOS panels show **Incomplete review** with the number of successful reviewers. Check `review_incomplete`, `completed` and `count` in `routes_status` and each unlocked `routes_result` before interpreting an empty report.
 - For a quieter MCP feed, use `routes_events(compact=true)`. Keep its cursor even when the page is empty. For a review use `routes_result(compact=true)` per worker, then request the original report with `compact=false` for evidence or unrecognized output. Only a valid empty list means the reviewer reported no findings.
 - `agent-routes tray` starts the indicator without showing a window. Its fork icon changes to a live worker count. Disable the separate tray icon in **Preferences** when using a desktop bar plugin.

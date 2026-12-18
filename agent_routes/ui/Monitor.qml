@@ -8,11 +8,21 @@ Item {
     required property var app
     readonly property var rows: app.workers
     property string selection: ""
+    property int inspectRevision: 0
+    property string findingIssue: ""
     readonly property var row: rows.find(w => w.key === selection) || rows[0] || ({})
-    readonly property var detail: row.key && visible ? app.bridge.inspect(row.run, row.worker) : ({})
+    readonly property var detail: inspectRevision >= 0 && row.key && visible
+        ? app.bridge.inspect(row.run, row.worker) : ({})
     // Inspection can unlock a report between two updates of the activity list.
     readonly property var progress: detail.count !== undefined ? detail : row
     readonly property var events: detail.steps || []
+    readonly property var findings: detail.findings ? Array.from(detail.findings) : []
+    readonly property var findingDecisions: [
+        { key: "unchecked", label: "Unchecked" },
+        { key: "confirmed", label: "Confirmed" },
+        { key: "duplicate", label: "Duplicate" },
+        { key: "false_positive", label: "False positive" }
+    ]
     property double now: Date.now()/1000
     property bool stopping: false
     property int tab: 0
@@ -37,12 +47,33 @@ Item {
     }
     onCurrentChanged: {
         stopping = false
+        findingIssue = ""
         tab = 0
         if (scroll) scroll.contentY = 0
         if (enter) enter.restart()
     }
+    onTabChanged: findingIssue = ""
     onEventsChanged: {
         if (events.length && events[0].time > now) now = Date.now()/1000
+    }
+    function decideFinding(findingId, decision) {
+        const runId = row.run
+        const workerNum = row.worker
+        if (!runId || !workerNum || !findingId) return
+        findingIssue = ""
+        let error = ""
+        try {
+            error = app.bridge.setFinding(runId, workerNum, findingId, decision) || ""
+        } catch (err) {
+            error = String(err || "Could not save finding decision.")
+        }
+        if (row.run === runId && row.worker === workerNum) {
+            inspectRevision += 1
+        }
+        if (error) {
+            findingIssue = error
+            app.notify(error)
+        }
     }
     function run(action) {
         const error = app.bridge.perform(row.run, row.worker, action)
@@ -61,11 +92,26 @@ Item {
         color: Skin.base
         width: Math.min(325, Math.floor(parent.width * .365))
         height: parent.height
-        Type { x: 21; y: 22; text: "Activity"; font.pixelSize: 21; font.weight: Font.DemiBold }
         Type {
-            anchors.right: parent.right; anchors.rightMargin: 20; y: 30
-            text: view.app.running ? view.app.running + " live" : "Idle"; caps: true
-            color: view.app.running ? Skin.accent : Skin.quiet
+            id: listTitle
+            x: 21; y: 22; width: Math.max(0, activityToolbar.x - x - 8)
+            text: "Activity"; font.pixelSize: 21; font.weight: Font.DemiBold
+        }
+        Row {
+            id: activityToolbar
+            anchors.right: parent.right; anchors.rightMargin: 16; y: 21; spacing: 10
+            Type {
+                height: analyticsBtn.height
+                text: view.app.running ? view.app.running + " live" : "Idle"; caps: true
+                color: view.app.running ? Skin.accent : Skin.quiet
+            }
+            Button {
+                id: analyticsBtn
+                objectName: "open-analytics"
+                text: "Analytics"
+                implicitHeight: 28; padding: 8
+                onClicked: view.app.openAnalytics()
+            }
         }
         Rectangle { y: 69; height: 1; width: parent.width; color: Skin.hair }
         Flickable {
@@ -288,9 +334,14 @@ Item {
                         id: tab
                         required property int index
                         required property string modelData
+                        objectName: "tab-" + ["timeline","report","draft"][tab.index]
                         visible: index === 0 || (index === 1 ? view.detail.report !== undefined : !!view.detail.draft)
                         text: modelData; plain: view.tab !== index
-                        onClicked: { view.tab = index; scroll.contentY = 0 }
+                        onClicked: {
+                            view.tab = index
+                            if (index === 1) view.inspectRevision += 1
+                            scroll.contentY = 0
+                        }
                     }
                 }
             }
@@ -301,6 +352,7 @@ Item {
             Rectangle { width: parent.width; height: 1; y: tabs.y+43; color: Skin.hair }
             Flickable {
                 id: scroll
+                objectName: "inspector-scroll"
                 width: parent.width + 13; y: tabs.y+46
                 height: parent.height-y-(view.tab === 2 ? 56 : 18)
                 clip: true; boundsBehavior: Flickable.StopAtBounds
@@ -308,6 +360,7 @@ Item {
                 C.ScrollBar.vertical: C.ScrollBar {}
                 Column {
                     id: flow
+                    objectName: "inspector-flow"
                     width: sheet.width; y: 11; spacing: 8
                     Type {
                         width: parent.width; visible: !!text; wrapMode: Text.Wrap; color: Skin.error
@@ -361,12 +414,77 @@ Item {
                         }
                     }
                     Type {
+                        objectName: "review-summary"
                         visible: view.tab === 1 && !!text
-                        width: parent.width; wrapMode: Text.Wrap
+                        width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
+                        textFormat: Text.PlainText
                         font.weight: Font.DemiBold
                         text: view.detail.reviewSummary || ""
                     }
+                    Type {
+                        objectName: "finding-issue"
+                        visible: !!view.findingIssue
+                        width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
+                        textFormat: Text.PlainText
+                        font.pixelSize: 12; color: Skin.error
+                        text: view.findingIssue
+                    }
+                    Column {
+                        id: findingsSection
+                        objectName: "review-findings"
+                        visible: view.tab === 1 && view.row.phase === "review" && !view.progress.locked && view.findings.length > 0
+                        width: parent.width; spacing: 8
+                        Type { caps: true; color: Skin.quiet; text: "Review findings" }
+                        Repeater {
+                            model: view.findings
+                            delegate: Rectangle {
+                                id: findingRow
+                                required property int index
+                                required property var modelData
+                                readonly property string findingId: typeof findingRow.modelData?.id === "string" ? findingRow.modelData.id : ""
+                                readonly property string findingLabel: typeof findingRow.modelData?.label === "string" ? findingRow.modelData.label : ""
+                                readonly property string findingDecision: typeof findingRow.modelData?.decision === "string" && findingRow.modelData.decision.length > 0
+                                    ? findingRow.modelData.decision : "unchecked"
+                                objectName: "finding-" + findingRow.index
+                                width: findingsSection.width
+                                height: findingBody.implicitHeight + 18
+                                radius: 8; color: Skin.rail
+                                border.color: Skin.hair
+                                Column {
+                                    id: findingBody
+                                    x: 10; y: 9; width: parent.width - 20; spacing: 8
+                                    Type {
+                                        objectName: "finding-label-" + findingRow.index
+                                        width: parent.width
+                                        wrapMode: Text.Wrap; elide: Text.ElideNone
+                                        textFormat: Text.PlainText
+                                        font.pixelSize: 12; font.weight: Font.Medium
+                                        color: Skin.ink
+                                        text: findingRow.findingLabel
+                                    }
+                                    Flow {
+                                        width: parent.width; spacing: 6
+                                        Repeater {
+                                            model: view.findingDecisions
+                                            delegate: Button {
+                                                id: decisionBtn
+                                                required property var modelData
+                                                readonly property string choiceKey: decisionBtn.modelData.key
+                                                objectName: "finding-" + findingRow.index + "-" + decisionBtn.choiceKey
+                                                text: decisionBtn.modelData.label
+                                                implicitHeight: 28; padding: 8
+                                                primary: findingRow.findingDecision === decisionBtn.choiceKey
+                                                enabled: !!findingRow.findingId
+                                                onClicked: view.decideFinding(findingRow.findingId, decisionBtn.choiceKey)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     TextEdit {
+                        objectName: "worker-report"
                         visible: view.tab !== 0
                         width: parent.width; readOnly: true; selectByMouse: true
                         textFormat: TextEdit.PlainText

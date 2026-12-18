@@ -116,7 +116,37 @@ The [Codex CLI JSONL adapter](https://github.com/openai/codex/blob/rust-v0.178.0
 
 The summary adds available `input_tokens` and `output_tokens` independently. Missing totals, gaps in the sequence or an unsuccessful worker make the counts partial. The optional `cached_input_tokens` and `reasoning_output_tokens` describe portions of input and output respectively. Discard a portion larger than its reported total. Include a portion in the summary only if every completed turn supplied both values.
 
-For Antigravity and Hermes over ACP, `usage.used` and `usage.size` describe the current context window. OpenCode and Z.ai do not contribute token counts through the current adapters.
+For Antigravity and Hermes over ACP, `usage.used` and `usage.size` describe the current context window. Antigravity has no token counter in this adapter. For relayed Hermes, OpenCode and Z.ai requests the supervisor observes [Responses usage](https://developers.openai.com/api/reference/resources/responses/methods/create) or [Chat Completions usage](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/) in the provider response. It forwards the original bytes. It never requests additional usage frames or records response bodies.
+
+Each outbound relay request contributes one ordinal in completion order. Parse the terminal reading once, including single-line SSE `response.completed`, `response.incomplete` or `response.failed` events with usage, or a terminal Chat Completions usage chunk. A missing, unsupported or oversized reading leaves a gap. The in-memory limit is 1 MiB per JSON body or SSE line. A provider may omit usage entirely. Shutdown keeps readings observed before the client disconnected. Pending requests without a reading remain unknown.
+
+## Accounting and evidence
+
+`agent-routes analytics` reads local history on demand. A run counts once in each represented group. Duration is wall time from creation to the last worker finish, including preparation. Missing finish times reduce the timing sample. Worker totals include available readings even for failed work. The JSON `coverage` object counts workers reporting each field. Older runs without a saved integration or budget remain in the Unknown group. Renaming a target leaves its past records unchanged. A warning indicates skipped history entries. Totals then cover only the readable runs.
+
+Review completion measures worker outcomes. Missing and malformed reports are counted separately as unscored. Valid empty reports have zero findings. Human decisions use a digest of the original report plus the finding position, scoped to a worker's `decisions.json`. Mark one occurrence per verified defect as `confirmed` and the other occurrences as `duplicate`. The engine does not infer that two reviewers found the same defect. A changed report invalidates old decisions. Aggregation skips active groups and never includes finding text, prompts, endpoints or project paths. Analytics and decisions are local operations, unavailable over MCP.
+
+The estimated API cost per confirmed finding divides review costs in the group by its confirmed findings. This includes reviews with no findings and excludes implementation and investigation. The value requires at least one confirmation, complete reviews, valid reports, decisions for every finding and a price for every reviewer in the group.
+
+To supply external data, optionally create `accounting.json` next to the local Agent Routes `config.json`. The following fictional numbers illustrate the format. Replace the sample identifiers and remove any data you cannot substantiate.
+
+```json
+{
+  "rates": [
+    {"integration": "demo", "model": "example", "budget": "OpenAI API", "since": "2026-01-01",
+     "input": "2", "cached_input": "1", "output": "4"}
+  ],
+  "measurements": [
+    {"session": "pilot-a", "runs": ["0123456789abcdef"],
+     "host_input_tokens": 1000, "host_output_tokens": 100, "host_api_usd": "0.01",
+     "quota_used_pp": "0.2", "corporate_tokens": 1200}
+  ]
+}
+```
+
+Rates use USD per million tokens. Match integration ID, model and budget exactly. API budgets are `OpenAI API`, `Gemini API` and `Provider API`. Use the latest applicable `since` date at run creation in UTC. Omitting `cached_input` means the input rate covers all input. When cache pricing differs, a missing cached count excludes the worker from pricing. Reasoning tokens are already part of output. Estimates cover only fully measured workers with a matching rate. The priced worker count and rate dates accompany each subtotal. Editing the rate file recalculates estimates.
+
+Each measurement represents one externally verified session, identified by a local alias and the complete list of associated run IDs. Only include readings with reliable attribution. All readings are optional, but each row needs at least one. Quota usage is a change in percentage points. Host API cost, quota change and corporate tokens remain separate observations. They can overlap worker usage, so never add them to the estimate. Duplicate sessions, overlapping run groups or invalid data disable the file with a warning. A group with unfinished, missing or mixed-host runs is skipped.
 
 ## Data, privacy and recovery
 

@@ -134,6 +134,26 @@ struct Step: Decodable {
     let tool, file, state: String
 }
 
+enum FindingDecision: String, CaseIterable {
+    case unchecked, confirmed, duplicate
+    case falsePositive = "false_positive"
+
+    var label: String {
+        switch self {
+        case .unchecked: return "Unchecked"
+        case .confirmed: return "Confirmed"
+        case .duplicate: return "Duplicate"
+        case .falsePositive: return "False positive"
+        }
+    }
+}
+
+struct Finding: Decodable, Identifiable {
+    let id, label: String
+    let decision: String?
+    var savedDecision: FindingDecision? { decision.flatMap(FindingDecision.init(rawValue:)) }
+}
+
 struct Details: Decodable {
     let locked, review_incomplete: Bool?
     let completed, count: Int?
@@ -142,6 +162,13 @@ struct Details: Decodable {
     let steps: [Step]?
     let changed: [String]?
     let total: Int?
+    let findings: [Finding]?
+
+    func editableFindings(for worker: Worker) -> [Finding]? {
+        guard worker.phase == "review", worker.state == "done",
+              !worker.locked, locked != true, report != nil else { return nil }
+        return findings
+    }
 }
 
 struct Worker: Decodable, Identifiable {
@@ -279,8 +306,9 @@ final class Store: ObservableObject {
     @Published var loaded = false
     @Published var hosts: [Host] = []
     @Published var snapshot = Snapshot()
-    @Published var selection: String?
-    @Published var details: Details?
+    @Published private(set) var selection: String?
+    @Published private(set) var details: Details?
+    @Published private(set) var findingSaves: Set<String> = []
     @Published var page: Page = .activity
     @Published var issue: String?
     @Published var notice: String?
@@ -296,15 +324,14 @@ final class Store: ObservableObject {
         } catch { issue = error.localizedDescription }
     }
 
-    func refresh() async {
+    func refresh(reloadDetails: Bool = false) async {
         do {
             snapshot = try await engine.call("activity")
-            if selected == nil {
-                selection = snapshot.workers.first?.id
-                details = nil
+            if selected == nil, selection != snapshot.workers.first?.id {
+                setSelection(snapshot.workers.first?.id)
             }
             if page == .activity, let worker = selected,
-               worker.live || details == nil || worker.state != lastState ||
+               reloadDetails || worker.live || details == nil || worker.state != lastState ||
                 worker.locked != lastLocked || worker.proposal != lastProposal ||
                 worker.tokenSummary != lastTokenSummary {
                 await inspect(worker)
@@ -316,23 +343,60 @@ final class Store: ObservableObject {
     private var lastLocked = false
     private var lastProposal: String?
     private var lastTokenSummary: String?
-    func inspect(_ worker: Worker) async {
+    private var inspectionID: UUID?
+
+    private func inspect(_ worker: Worker, afterFindingSave: Bool = false) async {
+        guard worker.id == selection, afterFindingSave || !findingSaves.contains(worker.id) else { return }
+        let request = UUID()
+        inspectionID = request
         do {
             let info: Details = try await engine.call("inspect", worker.args)
-            if worker.id == selection {
-                details = info
-                lastState = worker.state
-                lastLocked = worker.locked
-                lastProposal = worker.proposal
-                lastTokenSummary = worker.tokenSummary
-            }
-        } catch { issue = error.localizedDescription }
+            guard inspectionID == request, worker.id == selection else { return }
+            details = info
+            lastState = worker.state
+            lastLocked = worker.locked
+            lastProposal = worker.proposal
+            lastTokenSummary = worker.tokenSummary
+        } catch {
+            guard inspectionID == request, worker.id == selection else { return }
+            if afterFindingSave { details = nil } // Don't re-enable controls with pre-save decisions.
+            issue = error.localizedDescription
+        }
+    }
+
+    private func setSelection(_ id: String?) {
+        inspectionID = nil
+        selection = id
+        details = nil
     }
 
     func select(_ worker: Worker) {
-        selection = worker.id
-        details = nil
+        setSelection(worker.id)
         Task { await inspect(worker) }
+    }
+
+    func setFinding(_ decision: FindingDecision, for finding: Finding, on worker: Worker) {
+        guard let current = selected, current.id == worker.id, !findingSaves.contains(current.id),
+              let saved = details?.editableFindings(for: current)?.first(where: { $0.id == finding.id })?.savedDecision,
+              saved == finding.savedDecision, saved != decision else { return }
+        findingSaves.insert(current.id)
+        inspectionID = nil // Ignore any inspection that started before the write.
+        var args = current.args
+        args["id"] = finding.id
+        args["decision"] = decision.rawValue
+        Task {
+            defer { findingSaves.remove(current.id) }
+            var saveIssue: String?
+            do {
+                let saved: Bool = try await engine.call("setFinding", args)
+                if !saved { throw Problem("The local engine did not save the decision.") }
+            } catch {
+                saveIssue = "Could not save finding decision: \(error.localizedDescription)"
+            }
+            // Even a lost reply might have committed the decision. Re-read, but never retry the write.
+            if let selected, selected.id == current.id { await inspect(selected, afterFindingSave: true) }
+            if let saveIssue { issue = saveIssue }
+        }
     }
 
     func perform(_ action: String, _ args: [String: Any] = [:]) {

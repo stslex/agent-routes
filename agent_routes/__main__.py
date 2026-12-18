@@ -30,6 +30,12 @@ def main():
         help="Include local task labels, project names and recent actions",
     )
     sub.add_parser("panel").add_argument("--routes", action="store_true")
+    stats = sub.add_parser("analytics", help="Summarize finished runs from local history")
+    stats.add_argument("--json", action="store_true", help="Print machine-readable totals and coverage")
+    findings = sub.add_parser("findings", help="Inspect or label a finished review locally")
+    findings.add_argument("run")
+    findings.add_argument("worker", type=int)
+    findings.add_argument("--set", nargs=2, metavar=("ID", "DECISION"))
     for name in ("_panel", "hosts", "tray", "doctor", "sync", "init"):
         sub.add_parser(name)
     for name in ("status", "cancel", "_worker"):
@@ -42,6 +48,30 @@ def main():
             p.add_argument("worker", type=int, nargs="?")
     args = parser.parse_args()
     action = args.action
+    if action in ("analytics", "findings"):
+        from . import analytics, panel
+
+        if action == "findings":
+            try:
+                if args.set:
+                    analytics.set_finding(args.run, args.worker, *args.set)
+                details = panel.inspect(args.run, args.worker)
+                if details.get("locked") or "reviewSummary" not in details:
+                    parser.error("Choose an unlocked, successful reviewer.")
+                print(json.dumps({k: details[k] for k in ("reviewSummary", "findings") if k in details},
+                                 ensure_ascii=False, indent=2))
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                parser.error(str(exc)[:280])
+        elif args.json:
+            print(json.dumps(analytics.snapshot(), indent=2, ensure_ascii=False))
+        else:
+            view = analytics.display()
+            print(view["overview"] or "No completed runs recorded yet.")
+            for section in view["sections"]:
+                print("\n" + section["title"])
+                for row in section["rows"]:
+                    print(row["label"], row["detail"], sep="\n")
+        return
     if action == "_panel":
         from . import panel
 

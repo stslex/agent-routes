@@ -20,15 +20,23 @@ Rectangle {
     }
     function edit(key) {
         presets.shown = false
+        analytics.shown = false
         editor.open(groups[page], key)
     }
     function openPresets(tab) {
         editor.shown = false
+        analytics.shown = false
         presets.open(tab || "export")
+    }
+    function openAnalytics() {
+        editor.shown = false
+        presets.shown = false
+        analytics.open()
     }
     onPageChanged: {
         editor.shown = false
         presets.shown = false
+        analytics.shown = false
         if (page === 5) bridge.detectHosts()
         appear.restart()
     }
@@ -43,7 +51,7 @@ Rectangle {
         width: Math.min(196, Math.round(root.width*.195))
         height: parent.height
         color: Skin.rail
-        enabled: !editor.shown && !presets.shown
+        enabled: !editor.shown && !presets.shown && !analytics.shown
         ActivityGlyph {
             x: 19; y: 26; width: 21; height: width
             ink: Skin.accent
@@ -151,7 +159,7 @@ Rectangle {
         id: body
         anchors.left: rail.right; anchors.right: parent.right
         height: parent.height
-        enabled: !editor.shown && !presets.shown
+        enabled: !editor.shown && !presets.shown && !analytics.shown
         Monitor { id: monitor; anchors.fill: parent; app: root; visible: root.page === 0 }
         Library { anchors.fill: parent; app: root; visible: root.page > 0 && root.page < 5 }
         Hosts { anchors.fill: parent; app: root; visible: root.page === 5 }
@@ -163,6 +171,7 @@ Rectangle {
     }
     Editor { id: editor; app: root; anchors.fill: parent; objectName: "editor" }
     Presets { id: presets; app: root; anchors.fill: parent; objectName: "presets" }
+    Analytics { id: analytics; app: root; anchors.fill: parent; objectName: "analytics" }
     Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         y: parent.height - height - 19 + (1 - opacity)*12

@@ -364,6 +364,56 @@ class PanelTest(unittest.TestCase):
         self.editor.commit(False)
         self.assertEqual(self.panel.windowTitle(), "Agents")
 
+    def test_analytics_and_decisions_refresh_only_on_request(self):
+        from PySide6.QtTest import QTest
+
+        from agent_routes import analytics
+
+        self.panel.resize(870, 540)
+        with patch.object(analytics, "display", wraps=analytics.display) as display:
+            self.click("open-analytics")
+            QTest.qWait(260)
+            self.assertTrue(self.find_item("analytics-empty").isVisible())
+            self.panel.refresh()
+            self.app.processEvents()
+            self.assertEqual(display.call_count, 1)
+            self.click("analytics-close")
+
+        settings = self.panel.settings
+        settings.projects[str(self.home)] = True
+        config.save(settings)
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
+            run = jobs.start("work-mixed", self.home, "review", [jobs.Task(goal="private")])
+        key = run["id"]
+        report = json.dumps([{
+            "severity": "medium", "path": "file.py", "line": 2,
+            "risk": "<b>Risk</b>", "evidence": "Details", "reproduction": "Steps",
+        }])
+        for i in (1, 2):
+            folder = jobs.directory(key, i)
+            config.write_json(folder / "result.json", {"report": report})
+            jobs.event(folder, "state", state="done")
+        self.panel.refresh()
+        self.app.processEvents()
+        self.find_item("monitor").setProperty("selection", f"{key}/1")
+        self.click("tab-report")
+        self.assertIn("<b>Risk</b>", self.find_item("finding-label-0").property("text"))
+        self.click("finding-0-confirmed")
+        self.assertTrue(self.find_item("finding-0-confirmed").property("primary"))
+        self.assertIn("Details", self.find_item("worker-report").property("text"))
+        self.click("open-analytics")
+        QTest.qWait(260)
+        self.assertEqual(self.find_item("analytics-row-label-0-0").property("text"), "work-mixed")
+        detail = "analytics-row-detail-0-0"
+        self.assertIn("Confirmed 1", self.find_item(detail).property("text"))
+        finding = self.panel.inspect(key, 1)["findings"][0]
+        self.assertEqual(self.panel.setFinding(key, 1, finding["id"], "unchecked"), "")
+        self.panel.refresh()
+        self.app.processEvents()
+        self.assertIn("Confirmed 1", self.find_item(detail).property("text"))
+        self.click("analytics-refresh")
+        self.assertIn("Confirmed 0", self.find_item(detail).property("text"))
+
     def test_review_hidden_until_all_finish(self):
         from PySide6.QtCore import QObject
 
