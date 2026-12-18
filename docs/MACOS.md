@@ -15,6 +15,12 @@ The native SwiftUI and AppKit application runs on macOS 14 or newer. It includes
 
 The menu shows only workers started through this MCP server. The origin reads **host → project · route**. A click opens the full inspector. The menu excludes absolute paths, goals, provider errors, credentials and report text. Use safe task titles.
 
+### Window and background behavior
+
+- In **Settings → General**, turn on **Keep Agent Routes in the menu bar when the window closes** and click **Save Settings**. Closing the window keeps the indicator available. A new run can also start the indicator in the background. Turn this off to exit the UI when you close the window.
+- Use **Open Activity**, the gear, or a worker in the menu bar to bring the window back. **⌘Q** quits the UI. To stop a worker, use the controls in **Activity**.
+- **Settings → Login → Open Agent Routes at login** opens the app when you sign in to macOS. This separate system setting takes effect immediately. If macOS requests approval, use **Open Login Items…** to manage it in System Settings.
+
 To [move routes between machines](../README.md#move-a-route-between-linux-and-macos), open **Routes → Portable presets**. Use **Export Preset** to inspect and copy JSON, or **Import Preset** to preview it and select local integrations. A Linux Antigravity login does not transfer to the Mac. Check the local authentication method and budget in **Projects** before running the new route.
 
 The CLI is also usable directly. Adjust the prefix to match your installation.
@@ -45,7 +51,15 @@ The supervisor launches the selected executable through `/usr/bin/sandbox-exec` 
 - Antigravity ACP requires the [standalone CLI](https://formulae.brew.sh/cask/antigravity-cli) (`brew install --cask antigravity-cli`) and [Gemini API key mode](https://antigravity.google/docs/install/). The app runs the native executable behind Homebrew's shell wrapper with its self-updater disabled. Make `GEMINI_API_KEY` available to the MCP server through the host environment. This may incur separate API charges. The desktop Keychain login is not shared.
 - Codex coordination and Codex execution are separate. A worker requires a file-backed `auth.json`. The supervisor places a read-only copy of the checked login in the temporary worker home and removes it during cleanup. The sandbox permits managed preference synchronization for Codex, system CA verification and its companion tool host. The shell is disabled. A private snapshot MCP helper supplies list and read operations plus writes during implementation. The worker is instructed to read applicable `AGENTS.md` files through that helper because automatic discovery tries to start a second sandbox. Codex and Antigravity clients have direct HTTPS access. Worker failures never switch providers.
 
-CI tests use throwaway repositories, fixture clients and local sockets. To exercise installed clients manually, the following opt-in checks use your real Codex account and consume model quota. Each run creates a temporary Git repository, settings and history. The checks require both agents to report a random marker and validate each implementation patch against the untouched checkout. This was exercised on Apple Silicon with Codex 0.178.0 and Hermes 1.0.6.
+CI tests use throwaway repositories, fixture clients and local sockets. In a logged-in Mac session, test background startup and reopening the packaged app with isolated settings and no model requests:
+
+```sh
+TEST_PANEL_UI=1 TEST_APP="$PWD/dist/Agent Routes.app" swift test --package-path macOS --filter PanelLaunchTests
+```
+
+For a manual check, close the window with the menu bar enabled. Click **Open Activity** from another app, minimize the window, then click the gear. Repeat after hiding the app with **⌘H**. Verify that one window appears on the requested page, the sidebar responds to clicks on both pages, and the menu stays available after closing the window.
+
+To exercise installed clients manually, the following opt-in checks use your real Codex account and consume model quota. Each run creates a temporary Git repository, settings and history. The checks require both agents to report a random marker and validate each implementation patch against the untouched checkout. This was exercised on Apple Silicon with Codex 0.178.0 and Hermes 1.0.6.
 
 ```sh
 .venv/bin/python macOS/scripts/live.py "$HOME/Applications/Agent Routes.app" implement --model "$MODEL"

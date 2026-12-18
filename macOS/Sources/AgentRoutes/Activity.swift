@@ -9,12 +9,12 @@ struct Dashboard: View {
         NavigationSplitView(columnVisibility: $visibility) {
             List(selection: $store.page) {
                 Section {
-                    item(.activity).badge(store.snapshot.active)
+                    item(.activity, badge: store.snapshot.active)
                 }
                 Section("Configuration") {
                     ForEach([Page.routes, .targets, .projects, .hosts]) { item($0) }
                 }
-                Section { item(.preferences).badge(updates.available == nil ? 0 : 1) }
+                Section { item(.preferences, badge: updates.available == nil ? 0 : 1) }
             }
             .listStyle(.sidebar)
             .navigationTitle(store.catalog.name)
@@ -33,7 +33,7 @@ struct Dashboard: View {
             }
         } detail: {
             Group {
-                if !store.loaded {
+                if !store.hasCatalog && store.page != .activity {
                     ContentUnavailableView("Connecting to the local engine", systemImage: "ellipsis.circle")
                 } else {
                     switch store.page {
@@ -58,8 +58,11 @@ struct Dashboard: View {
         .frame(minWidth: 890, minHeight: 540)
     }
 
-    private func item(_ page: Page) -> some View {
-        Label(page.rawValue, systemImage: page.symbol).tag(page)
+    private func item(_ page: Page, badge: Int = 0) -> some View {
+        Label(page.rawValue, systemImage: page.symbol)
+            .badge(badge)
+            .contentShape(Rectangle())
+            .tag(page)
     }
 }
 

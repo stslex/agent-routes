@@ -130,7 +130,8 @@ struct Release: Decodable, Sendable {
 @MainActor
 final class Updates: ObservableObject {
     static let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
-    @Published var automatic = UserDefaults.standard.object(forKey: "automatic") as? Bool ?? true {
+    @Published var automatic = UserDefaults.standard.object(forKey: "automatic") == nil
+        || UserDefaults.standard.bool(forKey: "automatic") {
         didSet { UserDefaults.standard.set(automatic, forKey: "automatic") }
     }
     @Published var available: Release?

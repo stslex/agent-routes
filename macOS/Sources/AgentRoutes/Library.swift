@@ -1,3 +1,5 @@
+import AppKit
+import ServiceManagement
 import SwiftUI
 
 private struct Edit: Identifiable {
@@ -219,6 +221,8 @@ private struct Editor: View {
     @State private var project = Grants()
     @State private var recipients = [String: Recipient]()
     @State private var loadedRecipients = false
+    @State private var draftSession: UUID?
+    @State private var baseline: Catalog?
     @State private var issue: String?
     @State private var removing = false
     @State private var busy = false
@@ -245,6 +249,7 @@ private struct Editor: View {
             HStack {
                 if original != nil {
                     Button("Remove…", role: .destructive) { removing = true }
+                        .disabled(!store.loaded)
                         .confirmationDialog("Remove this \(label.lowercased())?", isPresented: $removing) {
                             Button("Remove", role: .destructive) { save(remove: true) }
                         }
@@ -252,11 +257,13 @@ private struct Editor: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") { save() }.keyboardShortcut(.defaultAction)
-                    .disabled(key.isEmpty || (store.page == .projects && !loadedRecipients))
+                    .disabled(!store.loaded || key.isEmpty || (store.page == .projects && !loadedRecipients))
             }.disabled(busy).padding(20)
         }
         .frame(width: 530, height: 565).interactiveDismissDisabled(busy)
         .onAppear {
+            draftSession = store.session
+            baseline = store.catalog
             guard let original else { return }
             key = original
             route = store.catalog.routes[key] ?? Route()
@@ -478,6 +485,11 @@ private struct Editor: View {
         busy = true
         Task {
             defer { busy = false }
+            guard store.loaded, baseline == store.catalog,
+                  store.page != .projects || draftSession == store.session else {
+                issue = "Settings were reloaded. Reopen this editor before saving."
+                return
+            }
             do {
                 switch store.page {
                 case .routes: try await store.save("routes", original: original, key: key, value: route, remove: remove)
@@ -490,26 +502,69 @@ private struct Editor: View {
     }
 }
 
+private struct LoginItemSettings: View {
+    @State private var status = SMAppService.mainApp.status
+    @State private var error: String?
+
+    var body: some View {
+        Section("Login") {
+            Toggle("Open Agent Routes at login", isOn: Binding(
+                get: { status == .enabled || status == .requiresApproval },
+                set: { enabled in
+                    error = nil
+                    do {
+                        if enabled { try SMAppService.mainApp.register() }
+                        else { try SMAppService.mainApp.unregister() }
+                    } catch let problem { error = problem.localizedDescription }
+                    status = SMAppService.mainApp.status
+                }
+            ))
+            if status == .requiresApproval {
+                Text("Waiting for approval in System Settings.")
+                Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
+            }
+            if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            status = SMAppService.mainApp.status
+        }
+    }
+}
+
 struct Preferences: View {
     @ObservedObject var store: Store
     @ObservedObject var updates: Updates
     @State private var settings = Catalog()
+    @State private var baseline: Catalog?
     @State private var confirm = false
     var body: some View {
         Form {
             Section("General") {
                 TextField("Application name", text: $settings.name)
-                Toggle("Show in menu bar", isOn: $settings.tray)
+                Toggle("Keep Agent Routes in the menu bar when the window closes", isOn: $settings.tray)
+                Text("Quitting the app leaves running workers active.").foregroundStyle(.secondary)
                 Stepper("Worker timeout  ·  \(settings.timeout_minutes) min", value: $settings.timeout_minutes, in: 1...180)
+                if baseline != store.catalog {
+                    Text("Settings changed elsewhere. Reload to discard your unsaved changes.")
+                    Button("Reload Settings") { resetDraft(store.catalog) }
+                }
                 Button("Save Settings") {
+                    let draft = settings, original = baseline
                     Task {
+                        guard store.loaded, original == store.catalog else {
+                            store.issue = "Settings were reloaded. Check the current values before saving."
+                            return
+                        }
                         do {
-                            try await store.save("preferences", original: "", key: "", value: settings)
+                            try await store.save("preferences", original: "", key: "", value: draft)
                             store.notice = "Settings saved."
+                        } catch is EngineDisconnected {
+                            // Keep the Store warning about the unconfirmed write.
                         } catch { store.issue = error.localizedDescription }
                     }
-                }
+                }.disabled(!store.loaded || baseline != store.catalog)
             }
+            LoginItemSettings()
             Section("Software update") {
                 LabeledContent("Agent Routes", value: Updates.current)
                 Toggle("Automatically check GitHub for updates", isOn: $updates.automatic)
@@ -527,6 +582,15 @@ struct Preferences: View {
                 }
                 if store.snapshot.active > 0 { Text("Wait for active workers to finish before installing.").foregroundStyle(.secondary) }
             }
-        }.formStyle(.grouped).onAppear { settings = store.catalog }.onChange(of: store.catalog) { _, value in settings = value }
+        }.formStyle(.grouped)
+        .onAppear { resetDraft(store.catalog) }
+        .onChange(of: store.catalog) { _, latest in
+            if settings == baseline || settings == latest { resetDraft(latest) }
+        }
+    }
+
+    private func resetDraft(_ value: Catalog) {
+        baseline = value
+        settings = value
     }
 }

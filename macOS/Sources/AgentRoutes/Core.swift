@@ -1,4 +1,6 @@
 import AppKit
+import Darwin
+import Dispatch
 import SwiftUI
 
 struct Integration: Codable, Equatable {
@@ -223,12 +225,17 @@ private struct Reply<T: Decodable>: Decodable {
     let error: String?
 }
 
+struct EngineDisconnected: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
 // One serialized request at a time. Never retry a write when a reply is lost.
 actor Engine {
     private var process: Process?
     private var input: FileHandle?
     private var output: FileHandle?
-    private var buffer = Data()
+    private var session: UUID?
     static let cli = Bundle.main.resourceURL!.appendingPathComponent("engine/agent-routes")
     let executable: URL
     let environment: [String: String]?
@@ -238,6 +245,15 @@ actor Engine {
     }
 
     private func start() throws {
+        // Do not establish a new write baseline while the old child may still
+        // be finishing a request. If it will not exit, let the next poll try again.
+        let deadline = DispatchTime.now().uptimeNanoseconds + 250_000_000
+        while process?.isRunning == true {
+            guard DispatchTime.now().uptimeNanoseconds < deadline else {
+                throw Problem("The previous local engine is still stopping.")
+            }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
         let child = Process(), requests = Pipe(), replies = Pipe()
         child.executableURL = executable
         child.environment = environment ?? ProcessInfo.processInfo.environment
@@ -246,40 +262,122 @@ actor Engine {
         child.standardInput = requests
         child.standardOutput = replies
         child.standardError = FileHandle.nullDevice
+        #if os(macOS)
+        // A child can exit between isRunning and write. Return EPIPE to
+        // the caller instead of terminating the app with SIGPIPE.
+        guard fcntl(requests.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+            throw Problem("Cannot configure the local engine pipe.")
+        }
+        #endif
+        guard fcntl(requests.fileHandleForWriting.fileDescriptor, F_SETFL, O_NONBLOCK) != -1,
+              fcntl(replies.fileHandleForReading.fileDescriptor, F_SETFL, O_NONBLOCK) != -1 else {
+            throw Problem("Cannot configure the local engine pipes.")
+        }
         try child.run()
         process = child
         input = requests.fileHandleForWriting
         output = replies.fileHandleForReading
-        buffer.removeAll()
+    }
+
+    private func disconnect() {
+        if let process, process.isRunning { process.terminate() }
+        try? input?.close()
+        try? output?.close()
+        input = nil
+        output = nil
+        session = nil
     }
 
     func call<T: Decodable>(_ action: String, _ args: [String: Any] = [:]) throws -> T {
-        if process?.isRunning != true { try start() }
+        try call(action, args, session: nil)
+    }
+
+    // Bind Store requests to the load they were prepared against, even if
+    // another load is serviced first by this actor.
+    func call<T: Decodable>(_ action: String, _ args: [String: Any] = [:], session expected: UUID?) throws -> T {
         var body = args
         body["action"] = action
+        guard JSONSerialization.isValidJSONObject(body) else { throw Problem("Invalid local engine request.") }
         let request = try JSONSerialization.data(withJSONObject: body)
-        try input?.write(contentsOf: request + Data([10]))
-        while !buffer.contains(10) {
-            guard let output else { throw Problem("Missing engine output.") }
-            var descriptor = pollfd(fd: output.fileDescriptor, events: Int16(POLLIN), revents: 0)
-            guard poll(&descriptor, 1, 15000) > 0 else {
-                process?.terminate()
-                process = nil
-                throw Problem("The local engine timed out. Reload to reconnect.")
-            }
-            let part = output.availableData
-            guard !part.isEmpty else {
-                process = nil
-                throw Problem("The local engine stopped. Reload and check the settings.")
-            }
-            buffer.append(part)
+        if input == nil || process?.isRunning != true {
+            if input != nil { disconnect() }
+            guard action == "load" else { throw EngineDisconnected("The local engine stopped. Reload settings to reconnect.") }
+            do { try start() } catch { throw EngineDisconnected(error.localizedDescription) }
         }
-        let end = buffer.firstIndex(of: 10)!
-        let line = buffer[..<end]
-        buffer.removeSubrange(...end)
-        let reply = try JSONDecoder().decode(Reply<T>.self, from: line)
-        guard let value = reply.value else { throw Problem(reply.error ?? "Missing reply.") }
+        if action == "load" {
+            // A failed reload must not leave Python's previous catalog usable.
+            session = nil
+        } else if action != "activity" || expected != nil {
+            // History can be read even when the settings file is invalid.
+            guard let session else { throw EngineDisconnected("Reload settings before using the local engine.") }
+            if let expected, expected != session {
+                throw EngineDisconnected("Settings were reloaded. Review the current values and try again.")
+            }
+        }
+        let reply: Result<T, Problem>
+        do {
+            reply = try exchange(request)
+        } catch {
+            disconnect()
+            throw EngineDisconnected(error.localizedDescription)
+        }
+        let value = try reply.get()
+        if action == "load" { session = expected ?? UUID() }
         return value
+    }
+
+    private func exchange<T: Decodable>(_ request: Data) throws -> Result<T, Problem> {
+        guard let input, let output else { throw Problem("Missing engine connection.") }
+        let deadline = DispatchTime.now().uptimeNanoseconds + 15_000_000_000
+        let line = request + Data([10])
+        try line.withUnsafeBytes { bytes in
+            var sent = 0
+            while sent < bytes.count {
+                try waitForPipe(input, events: Int16(POLLOUT), deadline: deadline)
+                let count = write(input.fileDescriptor, bytes.baseAddress!.advanced(by: sent), bytes.count - sent)
+                if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+                guard count > 0 else { throw Problem("Could not send a request to the local engine.") }
+                sent += count
+            }
+        }
+        var response = Data()
+        var part = [UInt8](repeating: 0, count: 8192)
+        while true {
+            try waitForPipe(output, events: Int16(POLLIN), deadline: deadline)
+            let count = part.withUnsafeMutableBytes { read(output.fileDescriptor, $0.baseAddress, $0.count) }
+            if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+            guard count >= 0 else { throw Problem("Could not read the local engine reply.") }
+            guard count > 0 else { throw Problem("The local engine closed the connection.") }
+            let chunk = part.prefix(count)
+            if let end = chunk.firstIndex(of: 10) {
+                guard end == count - 1 else { throw Problem("Unexpected data after the local engine reply.") }
+                response.append(contentsOf: chunk[..<end])
+                break
+            }
+            response.append(contentsOf: chunk)
+        }
+        let reply: Reply<T>
+        do { reply = try JSONDecoder().decode(Reply<T>.self, from: response) }
+        catch { throw Problem("Invalid local engine reply: \(error.localizedDescription)") }
+        switch (reply.value, reply.error) {
+        case (let value?, nil): return .success(value)
+        case (nil, let error?):
+            return .failure(Problem(error.isEmpty ? "The local engine returned an error without a message." : error))
+        default: throw Problem("Invalid local engine reply: expected a value or an error.")
+        }
+    }
+
+    private func waitForPipe(_ pipe: FileHandle, events: Int16, deadline: UInt64) throws {
+        var descriptor = pollfd(fd: pipe.fileDescriptor, events: events, revents: 0)
+        while true {
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < deadline else { throw Problem("The local engine stopped responding.") }
+            let ready = poll(&descriptor, 1, Int32((deadline - now + 999_999) / 1_000_000))
+            if ready < 0 && errno == EINTR { continue }
+            if ready < 0 { throw Problem("Could not poll the local engine connection.") }
+            if ready == 0 { throw Problem("The local engine stopped responding.") }
+            return
+        }
     }
 }
 
@@ -301,42 +399,128 @@ enum Page: String, CaseIterable, Identifiable {
 
 @MainActor
 final class Store: ObservableObject {
-    let engine = Engine()
+    let engine: Engine
+    init(engine: Engine = Engine()) { self.engine = engine }
     @Published var catalog = Catalog()
-    @Published var loaded = false
+    @Published private(set) var hasCatalog = false
+    var loaded: Bool { session != nil }
     @Published var hosts: [Host] = []
     @Published var snapshot = Snapshot()
     @Published private(set) var selection: String?
     @Published private(set) var details: Details?
     @Published private(set) var findingSaves: Set<String> = []
     @Published var page: Page = .activity
-    @Published var issue: String?
+    @Published var issue: String? {
+        didSet {
+            if issue == nil, let shownReadIssue { readIssues[shownReadIssue] = nil }
+            shownReadIssue = nil // UI and write errors are not owned by a background read.
+        }
+    }
     @Published var notice: String?
     var selected: Worker? { snapshot.workers.first { $0.key == selection } }
     var reveal: (Page) -> Void = { _ in }
 
+    private enum ReadIssue: CaseIterable, Hashable { case settings, hosts, activity, inspection }
+    private var readIssues: [ReadIssue: String] = [:]
+    private var shownReadIssue: ReadIssue?
+    @Published private(set) var session: UUID?
+    private var loading = false
+    private var refreshing = false
+    private var needsInspection = false
+    private var needsHosts = true
+    private var savingCatalog = false
+
+    private func setReadIssue(_ source: ReadIssue, _ message: String?) {
+        readIssues[source] = message
+        guard issue == nil || shownReadIssue != nil else { return }
+        let next = ReadIssue.allCases.first { readIssues[$0] != nil }
+        let text = next.flatMap { readIssues[$0] }
+        if next != shownReadIssue || text != issue {
+            issue = text
+            shownReadIssue = next
+        }
+    }
+
+    @discardableResult
+    private func handleDisconnect(_ error: Error, in session: UUID) -> Bool {
+        guard error is EngineDisconnected else { return false }
+        if self.session == session {
+            self.session = nil
+            inspectionID = nil
+            details = nil
+            setReadIssue(.settings, error.localizedDescription)
+        }
+        return true
+    }
+
     func load() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        session = nil
+        inspectionID = nil
+        details = nil
+        let next = UUID()
         do {
-            catalog = try await engine.call("load")
-            loaded = true
-            hosts = try await engine.call("hosts")
-            issue = nil
-        } catch { issue = error.localizedDescription }
+            catalog = try await engine.call("load", session: next)
+            session = next
+            hasCatalog = true
+            needsHosts = true
+            setReadIssue(.settings, nil)
+        } catch {
+            setReadIssue(.settings, error.localizedDescription)
+            return
+        }
+        await refreshHosts(in: next)
+    }
+
+    private func refreshHosts(in session: UUID) async {
+        do {
+            let found: [Host] = try await engine.call("hosts", session: session)
+            guard self.session == session else { return }
+            hosts = found
+            needsHosts = false
+            setReadIssue(.hosts, nil)
+        } catch {
+            if !handleDisconnect(error, in: session), self.session == session {
+                setReadIssue(.hosts, error.localizedDescription)
+            }
+        }
     }
 
     func refresh(reloadDetails: Bool = false) async {
+        if reloadDetails { needsInspection = true }
+        guard !loading, !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
+        if let session {
+            if needsHosts { await refreshHosts(in: session) }
+        } else {
+            await load()
+        }
+        guard !loading else { return }
+        let session = self.session
         do {
-            snapshot = try await engine.call("activity")
+            let current: Snapshot = try await engine.call("activity", session: session)
+            guard self.session == session else { return }
+            snapshot = current
+            setReadIssue(.activity, nil)
             if selected == nil, selection != snapshot.workers.first?.id {
                 setSelection(snapshot.workers.first?.id)
             }
             if page == .activity, let worker = selected,
-               reloadDetails || worker.live || details == nil || worker.state != lastState ||
+               needsInspection || worker.live || details == nil || worker.state != lastState ||
                 worker.locked != lastLocked || worker.proposal != lastProposal ||
                 worker.tokenSummary != lastTokenSummary {
+                needsInspection = false
                 await inspect(worker)
             }
-        } catch { issue = error.localizedDescription }
+        } catch {
+            if let session, handleDisconnect(error, in: session) { return }
+            if self.session == session {
+                setReadIssue(.activity, error.localizedDescription)
+            }
+        }
     }
 
     private var lastState = ""
@@ -346,21 +530,23 @@ final class Store: ObservableObject {
     private var inspectionID: UUID?
 
     private func inspect(_ worker: Worker, afterFindingSave: Bool = false) async {
-        guard worker.id == selection, afterFindingSave || !findingSaves.contains(worker.id) else { return }
+        guard let session, worker.id == selection, afterFindingSave || !findingSaves.contains(worker.id) else { return }
         let request = UUID()
         inspectionID = request
         do {
-            let info: Details = try await engine.call("inspect", worker.args)
-            guard inspectionID == request, worker.id == selection else { return }
+            let info: Details = try await engine.call("inspect", worker.args, session: session)
+            guard self.session == session, inspectionID == request, worker.id == selection else { return }
             details = info
             lastState = worker.state
             lastLocked = worker.locked
             lastProposal = worker.proposal
             lastTokenSummary = worker.tokenSummary
+            setReadIssue(.inspection, nil)
         } catch {
-            guard inspectionID == request, worker.id == selection else { return }
-            if afterFindingSave { details = nil } // Don't re-enable controls with pre-save decisions.
-            issue = error.localizedDescription
+            guard !handleDisconnect(error, in: session), self.session == session,
+                  inspectionID == request, worker.id == selection else { return }
+            details = nil // Don't expose stale findings after a failed read.
+            setReadIssue(.inspection, error.localizedDescription)
         }
     }
 
@@ -368,6 +554,7 @@ final class Store: ObservableObject {
         inspectionID = nil
         selection = id
         details = nil
+        setReadIssue(.inspection, nil)
     }
 
     func select(_ worker: Worker) {
@@ -376,7 +563,7 @@ final class Store: ObservableObject {
     }
 
     func setFinding(_ decision: FindingDecision, for finding: Finding, on worker: Worker) {
-        guard let current = selected, current.id == worker.id, !findingSaves.contains(current.id),
+        guard let session, let current = selected, current.id == worker.id, !findingSaves.contains(current.id),
               let saved = details?.editableFindings(for: current)?.first(where: { $0.id == finding.id })?.savedDecision,
               saved == finding.savedDecision, saved != decision else { return }
         findingSaves.insert(current.id)
@@ -386,40 +573,76 @@ final class Store: ObservableObject {
         args["decision"] = decision.rawValue
         Task {
             defer { findingSaves.remove(current.id) }
-            var saveIssue: String?
             do {
-                let saved: Bool = try await engine.call("setFinding", args)
+                guard self.session == session else { throw Problem("Settings were reloaded. Review the finding and try again.") }
+                let saved: Bool = try await engine.call("setFinding", args, session: session)
                 if !saved { throw Problem("The local engine did not save the decision.") }
             } catch {
-                saveIssue = "Could not save finding decision: \(error.localizedDescription)"
+                handleDisconnect(error, in: session)
+                issue = "Could not confirm the finding decision was saved: \(error.localizedDescription)"
             }
-            // Even a lost reply might have committed the decision. Re-read, but never retry the write.
-            if let selected, selected.id == current.id { await inspect(selected, afterFindingSave: true) }
-            if let saveIssue { issue = saveIssue }
+            // Re-read if still connected; otherwise the next refresh will do it after loading.
+            if self.session == session, let selected, selected.id == current.id {
+                await inspect(selected, afterFindingSave: true)
+            }
         }
     }
 
     func perform(_ action: String, _ args: [String: Any] = [:]) {
+        guard let session else {
+            if issue == nil { issue = "Reload settings before performing this action." }
+            return
+        }
         Task {
             do {
+                guard self.session == session else { throw Problem("Settings were reloaded. Review the current values and try again.") }
                 if action == "install" {
-                    hosts = try await engine.call(action, args)
+                    let found: [Host] = try await engine.call(action, args, session: session)
+                    if self.session == session {
+                        hosts = found
+                        needsHosts = false
+                        setReadIssue(.hosts, nil)
+                    }
                     notice = "MCP installed. Start a new session in the host."
                 } else {
-                    let _: Bool = try await engine.call(action, args)
+                    let done: Bool = try await engine.call(action, args, session: session)
+                    guard done else { throw Problem("The local engine did not complete the action.") }
                     if action == "sync" { notice = "Route skills are up to date." }
+                    guard self.session == session else { return }
+                    inspectionID = nil
                     details = nil
                     await refresh()
                 }
-            } catch { issue = error.localizedDescription }
+            } catch {
+                handleDisconnect(error, in: session)
+                issue = error.localizedDescription
+            }
         }
     }
 
     func save<T: Encodable>(_ group: String, original: String?, key: String, value: T, remove: Bool = false) async throws {
+        guard let session else { throw Problem("Reload settings before saving.") }
         let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
         let edit: [String: Any] = ["group": group, "operation": remove ? "remove" : original == nil ? "add" : "edit",
                                    "original": original ?? key, "key": key, "data": object]
-        catalog = try await engine.call("save", ["edit": edit])
+        try await writeCatalog("save", ["edit": edit], session: session)
+    }
+
+    func writeCatalog(_ action: String, _ args: [String: Any], session: UUID) async throws {
+        guard session == self.session else { throw Problem("Settings changed. Review them before saving.") }
+        guard !savingCatalog else { throw Problem("Another settings save is in progress.") }
+        savingCatalog = true
+        defer { savingCatalog = false }
+        do {
+            let saved: Catalog = try await engine.call(action, args, session: session)
+            if self.session == session { catalog = saved }
+        } catch {
+            if handleDisconnect(error, in: session) {
+                let change = action == "importPreset" ? "the route was created" : "settings were saved"
+                issue = "Could not confirm \(change). Check before retrying. \(error.localizedDescription)"
+            }
+            throw error
+        }
     }
 }
 

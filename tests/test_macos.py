@@ -1,6 +1,7 @@
 """Mac boundary tests use local probes and never consume a real provider login."""
 
 import asyncio
+import fcntl
 import http.client
 import json
 import os
@@ -12,7 +13,51 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_routes import config, history, jobs, mac_sandbox, panel, relay, workspace
+from agent_routes import (
+    __main__,
+    config,
+    history,
+    jobs,
+    mac_sandbox,
+    panel,
+    relay,
+    workspace,
+)
+
+
+class PanelLaunchTest(unittest.TestCase):
+    def setUp(self):
+        state = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(history, "STATE", state))
+        self.app = state / "Agent Routes.app"
+        cli = self.app / "Contents/Resources/engine/agent-routes"
+        self.enterContext(patch.object(sys, "executable", str(cli)))
+        self.enterContext(patch.object(sys, "platform", "darwin"))
+        self.enterContext(patch.object(sys, "frozen", True, create=True))
+        self.enterContext(patch.dict(os.environ, {"HOME": str(state)}, clear=True))
+        self.enterContext(patch.object(os, "umask"))
+        self.launch = self.enterContext(patch.object(subprocess, "run"))
+
+    def invoke(self, *args):
+        with patch.object(sys, "argv", ["agent-routes", *args]):
+            __main__.main()
+
+    def test_tray_launch_keeps_focus_without_hiding_app(self):
+        self.invoke("tray")
+        self.launch.assert_called_once_with(
+            ["/usr/bin/open", "--env", f"HOME={history.STATE}", "-g", str(self.app), "--args", "--tray"],
+            check=True,
+        )
+        self.assertFalse((history.STATE / "show").exists())
+
+    def test_running_panel_ignores_tray_but_accepts_explicit_reopen(self):
+        with (history.STATE / "panel.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.invoke("tray")
+            self.launch.assert_not_called()
+            self.invoke("panel", "--routes")
+            self.assertEqual((history.STATE / "show").read_text(), "routes")
+            self.assertEqual(self.launch.call_args.args[0][-1], str(self.app))
 
 
 class SessionTest(unittest.TestCase):

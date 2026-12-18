@@ -60,7 +60,7 @@ struct PresetImport: View {
     @State private var text = ""
     @State private var roles: [String] = []
     @State private var bindings: [String] = []
-    @State private var result: (preview: PresetPreview, input: PresetInput)?
+    @State private var result: (preview: PresetPreview, input: PresetInput, session: UUID)?
     @State private var previewID: UUID?
     @State private var issue: String?
     @State private var importing = false
@@ -113,10 +113,16 @@ struct PresetImport: View {
         }
         .frame(width: 560, height: 565).interactiveDismissDisabled(importing)
         .onDisappear { previewID = nil }
+        .onChange(of: store.session) { _, _ in
+            guard !importing, result != nil || previewID != nil else { return }
+            previewID = nil
+            result = nil
+            issue = "Settings were reloaded. Preview this preset again."
+        }
     }
 
     private var readyInput: PresetInput? {
-        guard !importing, let result, result.preview.ready,
+        guard !importing, let result, result.preview.ready, result.session == store.session,
               !bindings.isEmpty, result.input.bindings == bindings,
               result.input.text.utf8.elementsEqual(text.utf8),
               bindings.allSatisfy({ !$0.isEmpty && store.catalog.targets[$0] != nil }) else { return nil }
@@ -144,7 +150,7 @@ struct PresetImport: View {
     }
 
     private func checkPreview() {
-        guard !importing, !text.isEmpty else { return }
+        guard !importing, !text.isEmpty, let session = store.session else { return }
         let id = UUID(), request = PresetInput(text: text, bindings: bindings)
         result = nil
         issue = nil
@@ -153,13 +159,13 @@ struct PresetImport: View {
             guard previewID == id else { return }
             defer { if previewID == id { previewID = nil } }
             do {
-                let preview: PresetPreview = try await store.engine.call("previewPreset", request.args)
-                guard previewID == id else { return }
+                let preview: PresetPreview = try await store.engine.call("previewPreset", request.args, session: session)
+                guard previewID == id, store.session == session else { return }
                 if preview.roles != roles {
                     roles = preview.roles
                     bindings = Array(repeating: "", count: roles.count)
                 }
-                result = (preview, request)
+                result = (preview, request, session)
             } catch {
                 guard previewID == id else { return }
                 issue = error.localizedDescription
@@ -168,18 +174,18 @@ struct PresetImport: View {
     }
 
     private func create() {
-        guard let request = readyInput else { return }
+        guard let request = readyInput, let session = result?.session else { return }
         importing = true
         issue = nil
         Task {
             defer { importing = false }
             do {
-                store.catalog = try await store.engine.call("importPreset", request.args)
+                try await store.writeCatalog("importPreset", request.args, session: session)
                 store.notice = "Route created disabled. Use Edit in Routes to enable it when ready."
                 dismiss()
             } catch {
                 result = nil
-                issue = error.localizedDescription
+                issue = error is EngineDisconnected ? store.issue : error.localizedDescription
             }
         }
     }

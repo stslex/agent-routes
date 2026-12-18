@@ -120,7 +120,9 @@ def main():
                     return
                 except FileNotFoundError:
                     pass
-                return subprocess.run([*command, "-gj", str(app), "--args", "--tray"], check=True)
+                # Leave the current app focused. --tray already suppresses the
+                # window, so Launch Services need not hide the whole process.
+                return subprocess.run([*command, "-g", str(app), "--args", "--tray"], check=True)
             history.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
             config.atomic(history.STATE / "show", "routes" if args.routes else "panel")
             return subprocess.run([*command, str(app)], check=True)

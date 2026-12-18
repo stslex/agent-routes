@@ -3,14 +3,15 @@ import SwiftUI
 
 @main
 @MainActor
-final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
     let store = Store()
     let updates = Updates()
     private var window: NSWindow!
     private var item: NSStatusItem?
     private let popover = NSPopover()
     private var lock: FileHandle?
-    private var background = CommandLine.arguments.contains("--tray")
+    private let background: Bool
+    private var lifecycle: WindowLifecycle
     private var state: URL {
         let env = ProcessInfo.processInfo.environment
         let root = env["XDG_STATE_HOME"] ?? ""
@@ -20,9 +21,17 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return base.appendingPathComponent("agent-routes")
     }
 
+    override init() {
+        let trayLaunch = CommandLine.arguments.contains("--tray")
+        self.background = trayLaunch
+        self.lifecycle = WindowLifecycle(background: trayLaunch)
+        super.init()
+    }
+
     static func main() {
         let app = NSApplication.shared
         let delegate = Application()
+        if delegate.background { app.setActivationPolicy(.accessory) }
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
     }
@@ -33,9 +42,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         try? fm.createDirectory(at: state, withIntermediateDirectories: true)
         let fd = open(state.appendingPathComponent("panel.lock").path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else {
-            let alert = NSAlert()
-            alert.messageText = "Cannot open the Agent Routes state directory."
-            alert.runModal()
+            if !background {
+                let alert = NSAlert()
+                alert.messageText = "Cannot open the Agent Routes state directory."
+                alert.runModal()
+            }
             NSApp.terminate(nil)
             return
         }
@@ -57,20 +68,25 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.delegate = self
         popover.behavior = .transient
+        popover.delegate = self
         popover.contentViewController = NSHostingController(rootView: Indicator(store: store, updates: updates))
-        if !background { show(.activity) } else { NSApp.setActivationPolicy(.accessory) }
+        if !background, let requested = consumeShowRequest() {
+            lifecycle.syncPage(requested)
+        }
+        apply(lifecycle.launch(hidden: NSApp.isHidden))
+        // Opening an existing panel must not wait on an engine request.
+        Task {
+            while !Task.isCancelled {
+                if let page = consumeShowRequest() { show(page) }
+                syncCatalogIfLoaded()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
         Task {
             await store.load()
-            if background && !store.catalog.tray { NSApp.terminate(nil); return }
             var nextCheck = Date.distantPast
             while !Task.isCancelled {
-                let flag = state.appendingPathComponent("show")
-                if let request = try? String(contentsOf: flag, encoding: .utf8) {
-                    try? fm.removeItem(at: flag)
-                    show(request == "routes" ? .routes : .activity)
-                }
                 await store.refresh()
-                updateItem()
                 if updates.automatic && Date() >= nextCheck {
                     updates.check()
                     nextCheck = Date().addingTimeInterval(6 * 3600)
@@ -80,53 +96,124 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    func updateItem() {
-        if store.catalog.tray {
-            if item == nil {
-                item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-                item?.button?.target = self
-                item?.button?.action = #selector(toggle)
-                item?.button?.imagePosition = .imageLeading
+    private func consumeShowRequest() -> Page? {
+        let flag = state.appendingPathComponent("show")
+        guard let request = try? String(contentsOf: flag, encoding: .utf8) else { return nil }
+        try? FileManager.default.removeItem(at: flag)
+        return WindowLifecycle.page(forShowRequest: request)
+    }
+
+    private func syncCatalogIfLoaded() {
+        guard store.hasCatalog else { return }
+        apply(lifecycle.catalogUpdated(tray: store.catalog.tray))
+    }
+
+    private func ensureStatusItem() {
+        guard item == nil else { return }
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item?.button?.target = self
+        item?.button?.action = #selector(toggle)
+        item?.button?.imagePosition = .imageLeading
+    }
+
+    private func refreshStatusItemAppearance() {
+        guard let button = item?.button else { return }
+        let count = store.snapshot.active
+        let symbol = store.snapshot.failed ? "exclamationmark.triangle" : "arrow.triangle.branch"
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: store.catalog.name)
+        button.title = (count > 0 ? " \(count)" : "") + (updates.available == nil ? "" : " ↑")
+        button.toolTip = "\(store.catalog.name) · \(count) active"
+    }
+
+    private func apply(_ effects: [WindowLifecycle.Effect]) {
+        for effect in effects {
+            switch effect {
+            case .setPage(let page):
+                if store.page != page { store.page = page }
+            case .setActivationPolicy(let policy):
+                NSApp.setActivationPolicy(policy == .regular ? .regular : .accessory)
+            case .scheduleReveal(let token):
+                // Give AppKit a turn to finish any activation policy transition.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.lifecycle.completeReveal(token: token) else { return }
+                    if NSApp.isHidden { NSApp.unhide(nil) }
+                    if self.window.isMiniaturized { self.window.deminiaturize(nil) }
+                    self.window.makeKeyAndOrderFront(nil)
+                    NSApp.activate()
+                    if !NSApp.isActive { self.window.orderFrontRegardless() }
+                }
+            case .showStatusItem:
+                ensureStatusItem()
+                refreshStatusItemAppearance()
+            case .updateStatusItem:
+                refreshStatusItemAppearance()
+            case .removeStatusItem:
+                if let item {
+                    NSStatusBar.system.removeStatusItem(item)
+                    self.item = nil
+                }
+            case .showPopover(let activate):
+                guard let button = item?.button else {
+                    apply(lifecycle.popoverDidClose())
+                    return
+                }
+                if activate { NSApp.activate() }
+                popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            case .closePopover:
+                if popover.isShown {
+                    popover.performClose(nil)
+                } else {
+                    apply(lifecycle.popoverDidClose())
+                }
+            case .terminate:
+                NSApp.terminate(nil)
             }
-            let count = store.snapshot.active
-            let symbol = store.snapshot.failed ? "exclamationmark.triangle" : "arrow.triangle.branch"
-            item?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: store.catalog.name)
-            item?.button?.title = (count > 0 ? " \(count)" : "") + (updates.available == nil ? "" : " ↑")
-            item?.button?.toolTip = "\(store.catalog.name) · \(count) active"
-        } else if let item {
-            NSStatusBar.system.removeStatusItem(item)
-            self.item = nil
         }
     }
 
     @objc func toggle() {
-        guard let button = item?.button else { return }
-        if popover.isShown { popover.performClose(nil) }
-        else { popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY) }
+        apply(lifecycle.togglePopover())
     }
 
     func show(_ page: Page) {
-        popover.performClose(nil)
-        background = false
-        store.page = page
-        NSApp.setActivationPolicy(.regular)
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        apply(lifecycle.requestShow(page))
+    }
+
+    func popoverWillClose(_ notification: Notification) {
+        guard let closing = notification.object as? NSPopover, closing === popover else { return }
+        apply(lifecycle.popoverWillClose())
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSPopover, closed === popover else { return }
+        apply(lifecycle.popoverDidClose())
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { show(store.page) }
-        return true
+        guard window != nil else { return true }
+        lifecycle.syncPage(store.page)
+        apply(lifecycle.reopen(requestedPage: consumeShowRequest()))
+        return false
+    }
+
+    func applicationDidUnhide(_ notification: Notification) {
+        guard window != nil, lifecycle.windowOpen, !window.isVisible else { return }
+        lifecycle.syncPage(store.page)
+        apply(lifecycle.reopen(requestedPage: consumeShowRequest()))
     }
 
     func windowWillClose(_ notification: Notification) {
-        if store.catalog.tray { NSApp.setActivationPolicy(.accessory) }
-        else { NSApp.terminate(nil) }
+        guard let closed = notification.object as? NSWindow, closed === window else { return }
+        syncCatalogIfLoaded()
+        apply(lifecycle.windowWillClose())
     }
 
     @objc func settings() { show(.preferences) }
     @objc func check() { settings(); updates.check() }
-    @objc func navigate(_ sender: NSMenuItem) { show(Page.allCases[sender.tag]) }
+    @objc func navigate(_ sender: NSMenuItem) {
+        guard Page.allCases.indices.contains(sender.tag) else { return }
+        show(Page.allCases[sender.tag])
+    }
 
     func setMenu() {
         let main = NSMenu()
