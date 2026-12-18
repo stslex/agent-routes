@@ -78,7 +78,7 @@ struct ConnectionView: View {
             message = ""
             var args = ["host": host, "integration": key]
             if !project.isEmpty { args["project"] = project }
-            let value: ConnectionReport? = try? await store.engine.call("test_connection", args, session: store.session)
+            let value: ConnectionReport? = try? await store.probe("test_connection", args, session: store.session)
             guard !Task.isCancelled else { return }
             report = value
             message = value == nil ? "Reload the integration and repeat the local checks." : ""
@@ -90,7 +90,7 @@ struct ConnectionView: View {
         busy = true
         defer { busy = false }
         do {
-            let result: ModelDiscovery = try await store.engine.call(
+            let result: ModelDiscovery = try await store.probe(
                 "confirm_connection", ["integration": key, "confirmed": true], session: store.session
             )
             message = result.choices.first?.source == .confirmed

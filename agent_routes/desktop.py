@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
 )
 
-from . import analytics, config, history, hosts, jobs, permissions, presets
+from . import activity, analytics, config, history, hosts, jobs, permissions, presets
 from . import panel as operations
 
 
@@ -297,7 +297,7 @@ class Panel(QMainWindow):
         if runs != self._snapshot:
             self._snapshot = runs
             rows = [worker_row(r, w) for r in runs for w in r["workers"]]
-            self._rows = sorted(rows, key=lambda row: not row["live"])
+            self._rows = sorted(rows, key=activity.display_order)
             self.historyChanged.emit()
         count = sum(row["live"] for row in self._rows)
         queued = sum(row["live"] and row["state"] == "queued" for row in self._rows)

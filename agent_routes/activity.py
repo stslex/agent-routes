@@ -138,6 +138,13 @@ def event_window(run, number, limit=100, *, count=None):
     return list(log.steps[number])[:limit], log.totals[number]
 
 
+def display_order(row, created=None):
+    """Keep running work visible, then show waiting batches oldest first."""
+    if row["state"] == "queued":
+        return (1, row["started"] if created is None else created)
+    return (2 if row["state"] in history.DONE else 0, 0)
+
+
 def elapsed(run, worker, end):
     if worker.get("never_started"):
         return 0

@@ -78,7 +78,7 @@ enum PanelGeometry {
 
 extension NSStatusBarButton {
     func displayActivity(_ snapshot: Snapshot, name: String, hasUpdate: Bool) {
-        let label = "\(name) · \(snapshot.activitySummary)"
+        let label = "\(name) · \(snapshot.activitySummary)" + (snapshot.failed ? " · Failed" : "")
         image = NSImage(systemSymbolName: snapshot.statusSymbol, accessibilityDescription: label)
         title = snapshot.statusTitle + (hasUpdate ? " ↑" : "")
         toolTip = label
@@ -183,7 +183,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     }
 
     private func syncCatalogIfLoaded() {
-        guard store.hasCatalog else { return }
+        guard store.hasCatalog else {
+            // History can be read independently while settings are unavailable.
+            refreshStatusItemAppearance()
+            return
+        }
         apply(lifecycle.catalogUpdated(tray: store.catalog.tray))
     }
 

@@ -73,6 +73,26 @@ class SessionTest(unittest.TestCase):
         self.session = panel.Session()
         self.catalog = self.session.handle({"action": "load"})
 
+    def test_activity_pins_selected_run_across_recent_cutoff(self):
+        settings = config.defaults()
+        settings.projects[str(self.home)] = True
+        config.save(settings)
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
+            runs = [jobs.start("work-glm", self.home, "review", [jobs.Task(goal="check")])
+                    for _ in range(27)]
+        for i, run in enumerate(runs):
+            state = "working" if i == 0 else "queued" if i == 26 else "done"
+            jobs.event(jobs.directory(run["id"], 1), "state", state=state)
+            os.utime(jobs.directory(run["id"]) / "run.json", (1000 + i, 1000 + i))
+        key = runs[0]["id"]
+        rows = self.session.snapshot()["workers"]
+        self.assertEqual([w["state"] for w in rows[:2]], ["working", "queued"])
+        jobs.event(jobs.directory(key, 1), "state", state="done")
+        self.session.refresh = 0
+        rows = self.session.handle({"action": "activity", "selected_run": key})["workers"]
+        self.assertEqual((rows[-1]["run"], rows[-1]["state"]), (key, "done"))
+        self.assertNotIn(key, [w["run"] for w in self.session.snapshot()["workers"]])
+
     def test_stale_catalog_and_rename(self):
         previous = panel.Session()
         previous.handle({"action": "load"})

@@ -543,6 +543,26 @@ class PanelTest(unittest.TestCase):
         (worker / "result.json").write_text("broken")
         self.assertEqual(self.panel.inspect(key, 1)["steps"], partial["steps"])
 
+    def test_long_incomplete_review_keeps_report_reachable(self):
+        self.panel.resize(870, 540)
+        self.panel.timer.stop()
+        run = "0123456789abcdef"
+        detail = {
+            "count": 64, "completed": 1, "review_incomplete": True, "report": "Response",
+            "missingReviewers": ", ".join(f"Long reviewer name {n} (cancelled)" for n in range(63)),
+        }
+        with patch("agent_routes.desktop.operations.inspect", return_value=detail):
+            self.panel._rows = [{
+                "key": run + "/1", "run": run, "worker": 1, "name": "First", "task": "Review",
+                "state": "done", "live": False, "phase": "review", "started": time.time(),
+            }]
+            self.panel.historyChanged.emit()
+            self.app.processEvents()
+            self.click("tab-report")
+            self.assertTrue(self.find_item("missingReviewers").property("truncated"))
+            self.assertGreater(self.find_item("inspector-scroll").height(), 40)
+            self.assertEqual(self.find_item("worker-report").property("text"), "Response")
+
     def test_queued_worker_presentation_and_cancellation(self):
         from agent_routes.desktop import badge
 

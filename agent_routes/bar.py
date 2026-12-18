@@ -41,7 +41,12 @@ def summarize(runs, now: float, *, details=False) -> dict:
                 row.update(activity.details(run, worker))
             if row["tool"] not in activity.ACTIONS:
                 row["tool"] = "tool" if row["tool"] else ""
-            (active if running else recent).append(row)
+            if running:
+                # Keep the ordering key out of the public, minimal feed.
+                active.append((activity.display_order(worker, run["created"]), row))
+            else:
+                recent.append(row)
+    active = [row for _, row in sorted(active, key=lambda pair: pair[0])]
     return {
         "active": len(active),
         "failed": failed,

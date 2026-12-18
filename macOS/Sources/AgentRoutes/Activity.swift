@@ -94,14 +94,21 @@ struct Activity: View {
                 search.isEmpty || [$0.origin, $0.name, $0.task, $0.state].joined(separator: " ")
                     .localizedCaseInsensitiveContains(search)
             }
+            let running = rows.filter { $0.live && !$0.isQueued }
+            let queued = rows.filter { $0.live && $0.isQueued }
+            let recent = rows.filter { !$0.live }
             HSplitView {
                 List(selection: Binding(get: { store.selection }, set: { id in
                     if let row = store.snapshot.workers.first(where: { $0.id == id }) { store.select(row) }
                 })) {
-                    workerSection("Running", rows: rows.filter { $0.live && !$0.isQueued })
-                    workerSection("Queued", rows: rows.filter { $0.live && $0.isQueued })
-                    workerSection("Recent", rows: rows.filter { !$0.live })
-                }.listStyle(.inset).frame(minWidth: 250, idealWidth: 310, maxWidth: 440)
+                    workerSection("Running", rows: running)
+                    workerSection("Queued", rows: queued)
+                    workerSection("Recent", rows: recent)
+                }
+                // Rebuild only when the section structure changes. Moving the
+                // same row between new sections can reenter NSTableView layout.
+                .id([running.isEmpty, queued.isEmpty, recent.isEmpty])
+                .listStyle(.inset).frame(minWidth: 250, idealWidth: 310, maxWidth: 440)
                 if let selected = store.selected {
                     Inspector(worker: selected, store: store).id(selected.id).frame(minWidth: 390)
                 } else {
@@ -166,6 +173,10 @@ struct WorkerLine: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(worker.name).fontWeight(.semibold)
+                    if worker.live {
+                        Text(worker.assignment).font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary).layoutPriority(1)
+                    }
                     Spacer()
                     Text(worker.isQueued ? "Queued" : worker.elapsed)
                         .monospacedDigit().foregroundStyle(.secondary).layoutPriority(1)
@@ -216,7 +227,7 @@ struct Inspector: View {
                 Text(worker.task).font(.title2.weight(.semibold)).textSelection(.enabled)
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 7) {
                     field("Origin", worker.origin)
-                    field("Worker", "\(worker.name)  ·  \(worker.model ?? "—")  ·  \(worker.effort)")
+                    field("Worker", "\(worker.name) #\(worker.worker)  ·  \(worker.model ?? "—")  ·  \(worker.effort)")
                     field("Run", "\(worker.phase.capitalized)  ·  \(completed)/\(count) done  ·  \(worker.run)")
                     if worker.phase == "review" {
                         field("Review role", worker.review_role?.capitalized ?? "General")

@@ -38,6 +38,18 @@ final class EngineRecoveryTests: XCTestCase {
                         echo '{"value":{"workers":[{"key":"run/1","run":"run","worker":1,"host":"Codex","name":"Hermes","project":"Example","route":"Mixed","task":"Check","phase":"review","effort":"high","state":"done","used":0,"size":0,"started":0,"duration":2,"live":false,"count":1,"completed":1,"locked":false,"steps":[]}],"failed":false}}'
                     else echo '{"value":{"workers":[],"failed":false}}'
                     fi ;;
+                *'"action":"models"'*)
+                    touch probing
+                    i=0
+                    while [ "$i" -lt 100 ]; do
+                        i=$((i + 1))
+                        [ -f stopped ] && break
+                        sleep 0.03
+                    done
+                    if [ -f stopped ]; then echo '{"value":true}'
+                    else echo '{"value":false}'
+                    fi ;;
+                *'"action":"stop"'*) touch stopped; echo '{"value":true}' ;;
                 *'"action":"inspect"'*)
                     if [ -f inspect-disconnect ]; then exit 1; fi
                     if [ -f failed ]; then cat retry-state; continue; fi
@@ -59,6 +71,25 @@ final class EngineRecoveryTests: XCTestCase {
         try Data(script.utf8).write(to: client)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: client.path)
         return (Engine(executable: client, environment: ["FIXTURE": directory.path]), directory)
+    }
+
+    @MainActor
+    func testModelProbeDoesNotSerializeActivityAndStopBehindIt() async throws {
+        let (engine, directory) = try fixture()
+        for flag in ["loaded", "worker"] { try Data().write(to: directory.appendingPathComponent(flag)) }
+        let store = Store(engine: engine)
+        await store.load()
+        let lookup = Task { try await store.probe("models", [:], session: store.session) as Bool }
+        for _ in 0..<100 {
+            if FileManager.default.fileExists(atPath: directory.appendingPathComponent("probing").path) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("probing").path))
+        await store.refresh()
+        XCTAssertEqual(store.selection, "run/1")
+        store.perform("stop", ["run": "run", "worker": 1])
+        let stopped = try await lookup.value
+        XCTAssertTrue(stopped)
     }
 
     @MainActor

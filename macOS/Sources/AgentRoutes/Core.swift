@@ -206,6 +206,7 @@ struct Worker: Decodable, Identifiable {
         return isQueued ? "Cancel queued task" : "Stop worker"
     }
     var origin: String { "\(host)  →  \(project)  ·  \(route)" }
+    var assignment: String { "#\(worker) · \(run.prefix(6))" }
     var color: Color {
         switch state {
         case "done": return .green
@@ -443,7 +444,26 @@ enum Page: String, CaseIterable, Identifiable {
 @MainActor
 final class Store: ObservableObject {
     let engine: Engine
+    // A client may take seconds to answer discovery. Keep the primary pipe
+    // available for activity, inspection and cancellation during that time.
+    private lazy var probes = Engine(executable: engine.executable, environment: engine.environment)
     init(engine: Engine = Engine()) { self.engine = engine }
+
+    func probe<T: Decodable & Sendable>(_ action: String, _ args: [String: Any], session expected: UUID?) async throws -> T {
+        guard let expected, session == expected,
+              ["models", "test_connection", "confirm_connection"].contains(action) else {
+            throw Problem("Reload settings before checking this integration.")
+        }
+        let token = UUID()
+        let saved: Catalog = try await probes.call("load", session: token)
+        try Task.checkCancellation()
+        guard session == expected, saved == catalog else {
+            throw Problem("Settings changed. Review the saved integration and try again.")
+        }
+        let result: T = try await probes.call(action, args, session: token)
+        guard session == expected, saved == catalog else { throw Problem("Settings changed during the check.") }
+        return result
+    }
     @Published var catalog = Catalog()
     @Published private(set) var hasCatalog = false
     var loaded: Bool { session != nil }
@@ -544,8 +564,10 @@ final class Store: ObservableObject {
         guard !loading else { return }
         let session = self.session
         do {
-            let current: Snapshot = try await engine.call("activity", session: session)
-            guard self.session == session else { return }
+            let pinned = selected?.run
+            let args = pinned.map { ["selected_run": $0] } ?? [:]
+            let current: Snapshot = try await engine.call("activity", args, session: session)
+            guard self.session == session, pinned == selected?.run else { return }
             snapshot = current
             setReadIssue(.activity, nil)
             if selected == nil, selection != snapshot.workers.first?.id {

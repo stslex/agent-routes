@@ -227,7 +227,7 @@ class Session:
         self.refresh = 0
         self.stamp = None
 
-    def snapshot(self):
+    def snapshot(self, selected_run=None):
         try:
             stamp = history.RUNS.stat().st_mtime_ns
         except FileNotFoundError:
@@ -248,8 +248,16 @@ class Session:
                 ]
             except (FileNotFoundError, ValueError):
                 self.refresh = 0
-                return self.snapshot()
-        rows = [worker_row(r, w) for r in self.runs for w in r["workers"]]
+                return self.snapshot(selected_run)
+        runs = self.runs
+        # A long run can leave the recent window just as the user selects it.
+        # Retain it only for that selection, without expanding the history cache.
+        if selected_run and not any(r["id"] == selected_run for r in runs):
+            try:
+                runs = [*runs, history.status(selected_run)]
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+        rows = [worker_row(r, w) for r in runs for w in r["workers"]]
         failed = (
             any(
                 w["state"] in {"failed", "interrupted"} for w in self.runs[0]["workers"]
@@ -258,7 +266,7 @@ class Session:
             else False
         )
         return {
-            "workers": sorted(rows, key=lambda row: not row["live"]),
+            "workers": sorted(rows, key=activity.display_order),
             "failed": failed,
         }
 
@@ -321,7 +329,7 @@ class Session:
             return preview(request["project"], request["route"], request["host"], request["phase"],
                            catalog=self.catalog)
         if action == "activity":
-            return self.snapshot()
+            return self.snapshot(request.get("selected_run"))
         if action == "analytics":
             return analytics.display()
         run, number = request["run"], request["worker"]

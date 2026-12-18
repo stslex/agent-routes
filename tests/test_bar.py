@@ -53,8 +53,15 @@ class TestBar(unittest.TestCase):
         self.assertEqual((result["active"], result["failed"], result["phase"]), (3, 0, "implement"))
         self.assertEqual(
             [(w["run"], w["worker"]) for w in result["workers"]],
-            [("b", 2), ("b", 3), ("c", 1), ("a", 1), ("a", 2), ("b", 1)],
+            [("b", 2), ("c", 1), ("b", 3), ("a", 1), ("a", 2), ("b", 1)],
         )
+
+    def test_running_phase_precedes_newer_queued_batches(self):
+        batches = [run("a", "queued", phase="review"), run("b", "queued"), run("c", "working")]
+        batches[0]["created"] += 1
+        result = bar.summarize(batches, 1100)
+        self.assertEqual(result["phase"], "implement")
+        self.assertEqual([row["run"] for row in result["workers"]], ["c", "b", "a"])
 
     def test_never_truncate_active(self):
         runs = [

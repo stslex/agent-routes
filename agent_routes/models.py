@@ -49,11 +49,18 @@ async def _catalogue(process):
         if not isinstance(data["data"], list) or len(data["data"]) > 100:
             raise ValueError("Unexpected model page")
         for model in data["data"]:
+            if not isinstance(model, dict):
+                continue
             value = model.get("model") or model.get("id")
             options = model.get("supportedReasoningEfforts") or []
+            if not isinstance(options, list):
+                options = []
             levels = [x.get("reasoningEffort") if isinstance(x, dict) else x for x in options]
-            choices[value] = _choice(value, "listing", model.get("displayName"),
-                                     [x for x in ("none", "minimal", *LEVELS) if x in levels])
+            try:
+                choices[value] = _choice(value, "listing", model.get("displayName"),
+                                         [x for x in ("none", "minimal", *LEVELS) if x in levels])
+            except ValueError:
+                continue
         cursor = data.get("nextCursor")
         if cursor is None:
             return list(choices.values())

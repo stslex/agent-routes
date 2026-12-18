@@ -367,7 +367,8 @@ Item {
                     objectName: "missingReviewers"
                     visible: !!view.progress.review_incomplete
                     y: workerProgress.y + workerProgress.height + 4; width: parent.width
-                    font.pixelSize: 11; color: Skin.error; wrapMode: Text.Wrap; elide: Text.ElideNone
+                    font.pixelSize: 11; color: Skin.error; wrapMode: Text.Wrap
+                    maximumLineCount: 2; elide: Text.ElideRight; showFull: true
                     text: "Incomplete review" + (view.detail.missingReviewers ? " · Missing: " + view.detail.missingReviewers : "")
                     Accessible.role: Accessible.StaticText
                     Accessible.name: text

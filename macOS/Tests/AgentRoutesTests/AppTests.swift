@@ -261,6 +261,7 @@ final class AppTests: XCTestCase {
         """.utf8))
         XCTAssertEqual(snapshot.menu.count, 8)
         XCTAssertEqual(snapshot.menu.map(\.worker), [7, 8, 1, 2, 3, 4, 5, 6])
+        XCTAssertEqual(snapshot.menu.map(\.assignment).prefix(2), ["#7 · run", "#8 · run"])
         XCTAssertEqual(snapshot.statusTitle, " 2")
         XCTAssertEqual(snapshot.activitySummary, "2 running · 6 queued")
         XCTAssertEqual(snapshot.statusSymbol, "arrow.triangle.branch")

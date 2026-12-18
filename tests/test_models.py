@@ -48,7 +48,8 @@ for line in sys.stdin:
         first = call["params"]["cursor"] is None
         row = {"model": "exact" if first else "other", "displayName": "Duplicate",
                "supportedReasoningEfforts": [{"reasoningEffort": "medium"}]}
-        result = {"data": [row], "nextCursor": "next" if first else None}
+        result = {"data": [None, {"model": "bad id"}, row, {"id": "x"*101}],
+                  "nextCursor": "next" if first else None}
     print(json.dumps({"id": call["id"], "result": result}), flush=True)
 """):
             result = models.discover("hermes", codex_login=True, refresh=True)

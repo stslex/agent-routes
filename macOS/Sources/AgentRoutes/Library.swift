@@ -611,7 +611,7 @@ private struct Editor: View {
         guard models.pending == request, modelLookup == request.lookup, !Task.isCancelled else { return }
         let result: Result<ModelDiscovery, Error>
         do {
-            result = .success(try await store.engine.call("models", request.args, session: request.lookup.session))
+            result = .success(try await store.probe("models", request.args, session: request.lookup.session))
         } catch { result = .failure(error) }
         guard modelLookup == request.lookup, !Task.isCancelled else { return }
         models.finish(request, result: result)

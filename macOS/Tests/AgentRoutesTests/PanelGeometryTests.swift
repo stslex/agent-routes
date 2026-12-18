@@ -139,6 +139,8 @@ extension PanelGeometryTests {
         defer { NSStatusBar.system.removeStatusItem(item) }
         let button = try XCTUnwrap(item.button)
         button.imagePosition = .imageLeading
+        button.displayActivity(Snapshot(failed: true), name: "Test", hasUpdate: false)
+        XCTAssertEqual(button.toolTip, "Test · 0 active · Failed")
         button.displayActivity(store.snapshot, name: "Test", hasUpdate: false)
         try await Task.sleep(for: .milliseconds(500))
         let bar = try XCTUnwrap(button.window)
