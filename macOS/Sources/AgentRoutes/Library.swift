@@ -5,10 +5,16 @@ private struct Edit: Identifiable {
     let original: String?
 }
 
+private enum PresetFlow: String, Identifiable {
+    case importing, exporting
+    var id: Self { self }
+}
+
 struct Library: View {
     @ObservedObject var store: Store
     @State private var edit: Edit?
     @State private var install: Host?
+    @State private var preset: PresetFlow?
 
     var body: some View {
         Form {
@@ -32,6 +38,12 @@ struct Library: View {
                     Button("Sync Route Skills") { store.perform("sync") }
                 }
                 Text("Enabled routes create explicit commands in ~/.agents/skills. Refresh your host session after changing a command.").foregroundStyle(.secondary)
+                Section("Portable presets") {
+                    HStack {
+                        Button("Import Preset…") { preset = .importing }
+                        Button("Export Preset…") { preset = .exporting }.disabled(store.catalog.routes.isEmpty)
+                    }.buttonStyle(.bordered)
+                }
             case .targets:
                 Section("Worker clients") {
                     ForEach(store.catalog.targets.keys.sorted(), id: \.self) { key in
@@ -91,6 +103,12 @@ struct Library: View {
         }
         .sheet(item: $edit) { entry in
             Editor(store: store, original: entry.original, label: singular)
+        }
+        .sheet(item: $preset) { flow in
+            switch flow {
+            case .importing: PresetImport(store: store)
+            case .exporting: PresetExport(store: store)
+            }
         }
         .alert("Install Agent Routes in \(install?.name ?? "")?", isPresented: Binding(
             get: { install != nil }, set: { if !$0 { install = nil } }
@@ -303,6 +321,12 @@ private struct Editor: View {
                                 }
                             }.accessibilityLabel("Review focus for \(name)")
                         }
+                        if let overrides = route.member_effort[id], !overrides.isEmpty {
+                            let effort = Integration.Phase.allCases.compactMap { phase in
+                                overrides[phase.rawValue].map { "\(phase.label): \($0)" }
+                            }.joined(separator: "  ·  ")
+                            Text("Route effort overrides · \(effort)").font(.callout).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 Menu("Add Integration") {
@@ -313,6 +337,12 @@ private struct Editor: View {
                         }
                     }
                 }.disabled(route.members.count >= min(store.catalog.targets.count, 4))
+            }
+            if !route.public_instructions.isEmpty {
+                Section("Public instructions · for reference only") {
+                    Text(verbatim: route.public_instructions).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }

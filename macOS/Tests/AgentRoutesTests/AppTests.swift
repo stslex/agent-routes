@@ -24,6 +24,49 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(route.review_policy, "always")
         XCTAssertEqual(route.review_mode, "independent")
         XCTAssertTrue(route.review_roles.isEmpty)
+        XCTAssertTrue(route.member_effort.isEmpty)
+        XCTAssertEqual(route.public_instructions, "")
+    }
+
+    func testEditingImportedRoutePreservesPresetData() throws {
+        let instructions = "Review migration safety.\nKeep API compatibility."
+        let data = Data(#"""
+        {"name":"Imported","members":["first","second"],"limit":2,"enabled":false,
+         "member_effort":{"first":{"implement":"high","investigate":"medium","review":"xhigh"}},
+         "public_instructions":"Review migration safety.\nKeep API compatibility."}
+        """#.utf8)
+        let decoder = JSONDecoder()
+        var route = try decoder.decode(Route.self, from: data)
+        route.name = "Renamed"
+        route.members.swapAt(0, 1)
+        let saved = try decoder.decode(Route.self, from: JSONEncoder().encode(route))
+        XCTAssertEqual(saved.name, "Renamed")
+        XCTAssertEqual(saved.members, ["second", "first"])
+        XCTAssertFalse(saved.enabled)
+        XCTAssertEqual(saved.member_effort, ["first": ["implement": "high", "investigate": "medium", "review": "xhigh"]])
+        XCTAssertEqual(saved.public_instructions, instructions)
+    }
+
+    func testRemovingMemberDropsOnlyItsRouteEffortOverride() {
+        let effort = ["implement": "high", "investigate": "medium", "review": "xhigh"]
+        var route = Route()
+        route.members = ["first", "second"]
+        route.member_effort = ["first": effort, "second": effort]
+        route.removeMember("first")
+        XCTAssertEqual(route.members, ["second"])
+        XCTAssertEqual(route.member_effort, ["second": effort])
+    }
+
+    func testDecodesSharedPortablePreview() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("tests/fixtures/portable-preview.json"))
+        let preview = try JSONDecoder().decode(PresetPreview.self, from: data)
+        XCTAssertEqual(preview.roles, ["correctness", "architecture"])
+        XCTAssertFalse(preview.ready)
+        XCTAssertTrue(preview.summary.contains("2. architecture → Unbound"))
+        XCTAssertTrue(preview.summary.contains("implement high · investigate medium · review high"))
+        XCTAssertTrue(preview.summary.hasSuffix("Check migration safety and backwards compatibility."))
     }
 
     func testRouteRoleRoundTripKeepsRolesByMemberID() throws {

@@ -78,17 +78,22 @@ struct Route: Codable, Equatable {
     var review_policy = "always"
     var review_mode = "independent"
     var review_roles: [String: String] = [:]
+    var member_effort: [String: [String: String]] = [:]
+    var public_instructions = ""
 
     static let reviewRoleOptions = ["correctness", "architecture", "security", "testing", "performance"]
 
     mutating func removeMember(_ id: String) {
         members.removeAll { $0 == id }
         review_roles[id] = nil
+        member_effort[id] = nil
     }
 }
 
 extension Route {
-    private enum CodingKeys: CodingKey { case name, members, limit, enabled, review_policy, review_mode, review_roles }
+    private enum CodingKeys: CodingKey {
+        case name, members, limit, enabled, review_policy, review_mode, review_roles, member_effort, public_instructions
+    }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -99,6 +104,8 @@ extension Route {
         review_policy = try fields.decodeIfPresent(String.self, forKey: .review_policy) ?? "always"
         review_mode = try fields.decodeIfPresent(String.self, forKey: .review_mode) ?? "independent"
         review_roles = try fields.decodeIfPresent([String: String].self, forKey: .review_roles) ?? [:]
+        member_effort = try fields.decodeIfPresent([String: [String: String]].self, forKey: .member_effort) ?? [:]
+        public_instructions = try fields.decodeIfPresent(String.self, forKey: .public_instructions) ?? ""
     }
 }
 

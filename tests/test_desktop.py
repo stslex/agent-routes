@@ -2,6 +2,7 @@
 
 import fcntl
 import importlib.util
+import json
 import os
 import tempfile
 import time
@@ -48,6 +49,89 @@ class PanelTest(unittest.TestCase):
         self.slug = self.editor.findChild(QObject, "slug")
         self.label = self.editor.findChild(QObject, "label")
         self.app.processEvents()
+
+    def test_preset_bridge_matches_shared_panel_fixture(self):
+        fixtures = Path(__file__).with_name("fixtures")
+        text = (fixtures / "portable-route.json").read_text()
+        expected = json.loads((fixtures / "portable-preview.json").read_text())
+        self.assertEqual(self.panel.previewPreset(text, []), expected)
+        bindings = ["neon", "glm"]
+        self.assertTrue(self.panel.previewPreset(text, bindings)["ready"])
+        self.assertEqual(self.panel.importPreset(text, bindings), "")
+        self.assertEqual(json.loads(self.panel.exportPreset("review-mixed")), json.loads(text))
+        self.assertFalse(self.panel.catalog["routes"]["review-mixed"]["enabled"])
+        self.assertFalse(self.panel.previewPreset(text, bindings)["ready"])
+        self.assertTrue(self.panel.importPreset(text, bindings))
+
+    def test_preset_copy_preview_bind_edit_and_enable(self):
+        from PySide6.QtTest import QTest
+
+        self.panel.resize(870, 540)
+        notes = "Keep\u00a0spaces\u2028and\u2029separators"
+        self.panel.settings.routes["work-mixed"].public_instructions = notes
+        config.save(self.panel.settings)
+        self.click("nav-routes")
+        self.click("routes-export-preset")
+        self.click("export-route-work-mixed")
+        self.click("export-copy")
+        clipboard = self.app.clipboard()
+        data = json.loads(clipboard.text())
+        self.assertEqual(data["public_instructions"], notes)
+        data["id"] = "imported"
+        self.click("presets-tab-import")
+        clipboard.setText(json.dumps(data, ensure_ascii=False))
+        self.click("import-paste")
+        self.click("import-preview-button")
+        create = self.find_item("import-apply")
+        self.assertFalse(create.isEnabled())
+        self.click("binding-role-0-glm")
+        self.click("binding-role-1-glm")
+        self.assertFalse(create.isEnabled())
+        self.click("binding-role-1-neon")
+        self.assertTrue(create.isEnabled())
+        self.assertIn(notes, self.find_item("import-preview-summary").property("text"))
+        # A text edit discards the previous bindings and the ready result.
+        self.find_item("import-json").setProperty("text", json.dumps(data, indent=2))
+        QTest.qWait(80)
+        self.assertFalse(create.isEnabled())
+        self.find_item("presets-form").setProperty("contentY", 0)
+        self.click("import-preview-button")
+        self.click("binding-role-0-glm")
+        self.click("binding-role-1-neon")
+        self.click("import-apply")
+        imported = config.load().routes["imported"]
+        self.assertFalse(imported.enabled)
+        self.root.edit("imported")
+        self.click_in_form("route-enabled")
+        self.editor.commit(False)
+        self.assertEqual(self.editor.property("issue"), "")
+        imported.enabled = True
+        self.assertEqual(config.load().routes["imported"], imported)
+        self.assertEqual(json.loads(self.panel.exportPreset("imported")), data)
+
+    def test_preset_keyboard_paste_and_late_skill_conflict(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        self.click("nav-routes")
+        self.click("routes-import-preset")
+        QTest.qWait(260)
+        value = json.loads((Path(__file__).with_name("fixtures") / "portable-route.json").read_text())
+        value["public_instructions"] = "One\u00a0two\u2028three"
+        self.app.clipboard().setText(json.dumps(value, ensure_ascii=False))
+        entry = self.find_item("import-json")
+        entry.forceActiveFocus()
+        QTest.keyClick(self.panel.view, Qt.Key_V, Qt.ControlModifier)
+        self.assertEqual(json.loads(entry.property("text")), value)
+        self.click("import-preview-button")
+        self.click("binding-role-0-glm")
+        self.click("binding-role-1-neon")
+        (self.home / ".agents/skills/review-mixed").mkdir(parents=True)
+        self.click("import-apply")
+        self.assertFalse(self.find_item("import-apply").isEnabled())
+        self.assertFalse(self.find_item("import-preview-status").isVisible())
+        self.assertTrue(self.find_item("presets-issue").property("text"))
+        self.assertNotIn("review-mixed", config.load().routes)
 
     def close_panel(self):
         self.panel.close()

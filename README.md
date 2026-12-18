@@ -39,6 +39,15 @@ Alternatively use Python 3.12+ in a virtual environment and `pip install '.[desk
 3. In **Routes**, choose the integrations, order, label and parallelism. Active routes use explicit skills in `~/.agents/skills`. The `sync` step above creates or refreshes these commands.
 4. Open **MCP hosts** and click **Install MCP** beside a detected app. Reopen the chat. Installation alone grants no new project rights. The list shows local configuration status. Check live connections in your client.
 
+### Move a route between Linux and macOS
+
+1. In **Routes**, export a saved preset and review the JSON before copying. Check the ID and public instructions for private information. The [example preset](tests/fixtures/portable-route.json) shows exactly which fields travel.
+2. On the other machine, open the preset import in **Routes**, paste the JSON and preview it. If a route or skill already uses the ID, edit `id` in the JSON and preview again. Existing routes stay intact.
+3. Choose a different local integration for each position. Check the phase effort overrides and the local provider account before creating the route. An incompatible effort blocks import. Adjust the preset or select another integration.
+4. Open the disabled route and enable it when ready. Check **Projects** before running it. The preset carries no project grants, provider profiles or account credentials. Existing local grants still apply.
+
+The imported effort levels apply only to this route. Other routes keep their own settings. Public instructions are notes for the person importing the preset. See the [portable route contract](docs/PORTING.md#portable-routes) for validation and compatibility details.
+
 ### Rename a route or integration
 
 Open **Routes** or **Integrations** and edit the existing entry. **Display name** changes the label. **Route ID** changes the command, for example from `$work-neon` to `$work-neon-astra`. Save and refresh the host's skills. Update any scripts that refer to the old ID. **Integration ID** updates all route memberships, including disabled routes. Existing runs retain their recorded names. Neither change grants additional project access.

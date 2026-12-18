@@ -85,10 +85,14 @@ def transport(ca, *, prepare=True):
     return tls, hashlib.sha256(data).hexdigest()
 
 
+def uses_openai_responses(selected):
+    return selected.get("provider") == "openai-api" and selected.get("api_mode") == "codex_responses"
+
+
 def provider_settings(profile, model):
     config = yaml.safe_load((profile / "config.yaml").read_text())
     selected = config["model"]
-    if selected["provider"] == "openai-api" and selected.get("api_mode") == "codex_responses":
+    if uses_openai_responses(selected):
         if selected["base_url"].rstrip("/") != OPENAI_API or selected["default"] != model:
             raise ValueError("Check the OpenAI API endpoint and Hermes model")
         # A profile's API key must never be forwarded to a configurable gateway.

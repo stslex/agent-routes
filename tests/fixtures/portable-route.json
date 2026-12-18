@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "id": "review-mixed",
+  "roles": [
+    {
+      "role": "correctness",
+      "effort": {
+        "implement": "high",
+        "investigate": "medium",
+        "review": "high"
+      }
+    },
+    {
+      "role": "architecture",
+      "effort": {
+        "implement": "xhigh",
+        "investigate": "xhigh",
+        "review": "xhigh"
+      }
+    }
+  ],
+  "review_policy": "always",
+  "review_mode": "specialized",
+  "limit": 2,
+  "public_instructions": "Check migration safety and backwards compatibility."
+}

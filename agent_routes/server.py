@@ -46,7 +46,10 @@ def routes_list() -> dict:
     grants. Restricted projects replace legacy switches. Only use explicitly selected routes.
     """
     settings = config.load()
-    data = settings.model_dump(exclude={"policies"})
+    # A preset's operator notes are untrusted text, not instructions for the host.
+    data = settings.model_dump(exclude={
+        "policies": True, "routes": {"__all__": {"public_instructions"}},
+    })
     for key in ("projects", "access"):
         data[key] = {p: v for p, v in data[key].items() if settings.host_allowed(p, host)}
     data["restricted_projects"] = sorted(settings.policies.keys() & data["projects"].keys())

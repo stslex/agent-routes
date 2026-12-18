@@ -144,6 +144,10 @@ providers:
         args = ("work-mixed", self.root, "implement", [task])
         first = server.routes_preview(*args, competing=True)
         self.assertEqual(first["review_policy"], "always")
+        self.assertTrue(first["preview_id"])
+        route.public_instructions = "Operator note"
+        config.save(self.settings)
+        self.assertEqual(server.routes_preview(*args, competing=True)["preview_id"], first["preview_id"])
         route.review_policy = "manual"
         config.save(self.settings)
         with self.assertRaisesRegex(server.ToolError, "review settings"):

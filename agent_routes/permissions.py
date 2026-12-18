@@ -202,6 +202,29 @@ def denial(settings, project, key, recipient=None):
     return ""
 
 
+def effort_issue(target, levels, recipient=None):
+    """Share known Responses constraints between local preset binding and launch."""
+    if (
+        target.kind != "hermes" or target.codex_login
+        or target.model not in ("gpt-5.2", "gpt-5.2-2025-12-11") or "max" not in levels
+    ):
+        return ""
+    if recipient is None:
+        # A preset check needs the provider mode only. Leave credential resolution
+        # and login errors to the per-project launch preview.
+        profile = discovery.hermes_profile(config.HOME, target.profile)
+        try:
+            selected = yaml.safe_load((profile / "config.yaml").read_text())["model"]
+            responses = relay.uses_openai_responses(selected)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, yaml.YAMLError):
+            return ""
+    else:
+        responses = recipient.openai_responses
+    if responses:
+        return "Choose an effort up to xhigh for GPT-5.2."
+    return ""
+
+
 def assess(settings, project, specs, *, prepare=False):
     """Resolve each integration once per batch, using the same grants for preview and launch."""
     result = {}
@@ -217,11 +240,8 @@ def assess(settings, project, specs, *, prepare=False):
         if blocked := denial(settings, project, key, item):
             item.issue = blocked
             item.denied = True
-        elif (
-            item.openai_responses and target.model in ("gpt-5.2", "gpt-5.2-2025-12-11")
-            and spec["level"] == "max" and not item.issue
-        ):
-            item.issue = "Choose an effort up to xhigh for GPT-5.2."
+        elif not item.issue and (problem := effort_issue(target, [spec["level"]], item)):
+            item.issue = problem
         elif not item.issue and not discovery.which(
             "opencode" if target.kind == "zai" else target.kind
         ):

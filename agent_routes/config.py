@@ -9,7 +9,14 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
 from . import discovery
 
@@ -21,6 +28,11 @@ Name = Annotated[str, Field(min_length=1, max_length=65, pattern=r"^[^\x00-\x1f]
 Level = Literal["low", "medium", "high", "xhigh", "max", "default"]
 Phase = Literal["implement", "investigate", "review"]
 ReviewRole = Literal["correctness", "architecture", "security", "testing", "performance"]
+ReviewPolicy = Literal["always", "manual"]
+ReviewMode = Literal["independent", "specialized"]
+PublicInstructions = Annotated[
+    str, StringConstraints(strip_whitespace=False, max_length=4000, pattern=r"^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$")
+]
 Grant = Literal["codex", "opencode", "zai", "host-opencode", "host-zcode"]
 
 
@@ -40,6 +52,13 @@ class Target(Schema):
 
     def level(self, phase: Phase) -> Level:
         return self.phase_effort.get(phase, self.effort if phase == "implement" else self.deep)
+
+    def check_effort(self, overrides):
+        # Reuse the same provider constraints without changing the shared integration.
+        try:
+            Target.model_validate({**self.model_dump(), "phase_effort": overrides})
+        except ValidationError as exc:
+            raise ValueError(exc.errors()[0]["msg"].removeprefix("Value error, ")) from None
 
     @model_validator(mode="before")
     @classmethod
@@ -76,15 +95,22 @@ class Route(Schema):
     members: list[Slug] = Field(min_length=1, max_length=4)
     limit: int = Field(default=2, ge=1, le=6)
     enabled: bool = True
-    review_policy: Literal["always", "manual"] = "always"
-    review_mode: Literal["independent", "specialized"] = "independent"
+    review_policy: ReviewPolicy = "always"
+    review_mode: ReviewMode = "independent"
     review_roles: dict[Slug, ReviewRole] = {}
+    member_effort: dict[Slug, dict[Phase, Level]] = {}
+    public_instructions: PublicInstructions = ""
 
     @model_validator(mode="after")
     def check_roles(self):
         if not self.review_roles.keys() <= set(self.members):
             raise ValueError("Assign review roles only to members of this route")
+        if not self.member_effort.keys() <= set(self.members):
+            raise ValueError("Assign effort only to members of this route")
         return self
+
+    def level(self, member: str, target: Target, phase: Phase) -> Level:
+        return self.member_effort.get(member, {}).get(phase, target.level(phase))
 
     def role(self, member: str) -> ReviewRole | None:
         return self.review_roles.get(member) if self.review_mode == "specialized" else None
@@ -133,6 +159,11 @@ class Settings(Schema):
                 raise ValueError(f"{key}: choose distinct existing integrations")
             if len(route.members) > route.limit:
                 raise ValueError(f"{key}: raise parallelism to include each integration")
+            for member, overrides in route.member_effort.items():
+                try:
+                    self.targets[member].check_effort(overrides)
+                except ValueError as exc:
+                    raise ValueError(f"Route ${key} · {member} effort override · {exc}") from None
         if (self.access.keys() | self.policies.keys()) - self.projects.keys():
             raise ValueError("Permissions require an existing project")
         if any(not Path(p).is_absolute() for p in self.projects):
@@ -176,7 +207,14 @@ def write_json(path, data):
 
 def save(settings):
     checked = Settings.model_validate(settings.model_dump())
-    write_json(CONFIG, checked.model_dump())
+    data = checked.model_dump()
+    # Older engines reject unknown fields. Keep ordinary catalogs readable until
+    # they contain settings that an older engine would lose on the next save.
+    for route in data["routes"].values():
+        for field in ("member_effort", "public_instructions"):
+            if not route[field]:
+                del route[field]
+    write_json(CONFIG, data)
 
 
 def edit_entry(settings, group, original, key, data):
@@ -192,6 +230,11 @@ def edit_entry(settings, group, original, key, data):
         raise ValueError("Use 1–40 lowercase letters, digits or hyphens, starting with a letter.")
     if key != original and key in entries:
         raise ValueError("This ID is already in use.")
+    if group == "routes":
+        # An older UI can omit fields it cannot decode. Never silently clear them.
+        for field in ("member_effort", "public_instructions"):
+            if entries[original][field] and field not in data:
+                raise ValueError("Update the panel before editing a portable route.")
     entries[original] = data
     if key != original:
         values[group] = {
@@ -202,9 +245,10 @@ def edit_entry(settings, group, original, key, data):
                 policy["workers"].pop(original, None)
             for route in values["routes"].values():
                 route["members"] = [key if m == original else m for m in route["members"]]
-                roles = route["review_roles"]
-                if original in roles:
-                    roles[key] = roles.pop(original)
+                for field in ("review_roles", "member_effort"):
+                    mapping = route[field]
+                    if original in mapping:
+                        mapping[key] = mapping.pop(original)
     return Settings.model_validate(values)
 
 
@@ -332,6 +376,20 @@ def save_catalog(settings, previous):
         _sync(settings, previous, undo)
         save(settings)
         undo.pop_all()
+
+
+def add_disabled_route(previous, key, route):
+    """A preset import must not generate skills, even for unrelated routes."""
+    with _catalog_lock():
+        if load() != previous:
+            raise ValueError("Settings changed. Reload before importing.")
+        if route.enabled or key in previous.routes or os.path.lexists(HOME / ".agents/skills" / key):
+            raise ValueError("Choose a new ID for the disabled route.")
+        data = previous.model_dump()
+        data["routes"][key] = route.model_dump()
+        checked = Settings.model_validate(data)
+        save(checked)
+        return checked
 
 
 def _sync(settings, previous, undo):

@@ -10,7 +10,8 @@ let
     name = "agent-routes-tests";
     filter =
       path: type:
-      baseNameOf path != "__pycache__" && (type == "directory" || pkgs.lib.hasSuffix ".py" path);
+      baseNameOf path != "__pycache__"
+      && (type == "directory" || pkgs.lib.hasSuffix ".py" path || pkgs.lib.hasSuffix ".json" path);
   };
 in
 {

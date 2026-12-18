@@ -34,6 +34,28 @@ int main(int argc, char **argv) {
 """
 
 
+def check_presets(env):
+    fixtures = Path(__file__).resolve().parents[2] / "tests/fixtures"
+    text = (fixtures / "portable-route.json").read_text()
+    expected = json.loads((fixtures / "portable-preview.json").read_text())
+    key = json.loads(text)["id"]
+    requests = [
+        {"action": "load"},
+        {"action": "previewPreset", "text": text, "bindings": []},
+        {"action": "importPreset", "text": text, "bindings": ["neon", "glm"]},
+        {"action": "exportPreset", "key": key},
+    ]
+    output = subprocess.check_output(
+        [CLI, "_panel"], env=env, cwd="/", text=True, timeout=20,
+        input="".join(json.dumps(request) + "\n" for request in requests),
+    )
+    before, preview, after, exported = [json.loads(line)["value"] for line in output.splitlines()]
+    assert preview == expected
+    route = after["routes"].pop(key)
+    assert not route["enabled"] and route["members"] == ["neon", "glm"]
+    assert after == before and json.loads(exported) == json.loads(text)
+
+
 def main(home):
     paths = home / "bin"
     paths.mkdir()
@@ -78,6 +100,7 @@ def main(home):
     data["targets"]["test"] = {"name": "Fixture", "kind": "codex", "model": "fixture"}
     data["routes"]["test"] = {"name": "Test", "members": ["test"]}
     path.write_text(json.dumps(data))
+    check_presets(env)
     run(CLI, "register")
     run(CLI, "register")
     assert json.loads(run(CLI, "hosts"))[0]["state"] == "installed"

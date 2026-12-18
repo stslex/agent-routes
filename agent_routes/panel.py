@@ -7,7 +7,17 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import activity, clients, config, history, hosts, jobs, permissions, reports
+from . import (
+    activity,
+    clients,
+    config,
+    history,
+    hosts,
+    jobs,
+    permissions,
+    presets,
+    reports,
+)
 
 
 def preview(project, route, host, phase, *, catalog=None):
@@ -241,6 +251,15 @@ class Session:
         action = request["action"]
         if action == "load":
             self.catalog = config.load()
+            return self.catalog.model_dump()
+        if action in ("exportPreset", "previewPreset", "importPreset"):
+            if self.catalog is None:
+                raise ValueError("Reload settings before using presets.")
+            if action == "exportPreset":
+                return presets.export(self.catalog, request["key"])
+            if action == "previewPreset":
+                return presets.preview(self.catalog, request["text"], request["bindings"])
+            self.catalog = presets.apply(self.catalog, request["text"], request["bindings"])
             return self.catalog.model_dump()
         if action == "save":
             if self.catalog is None:

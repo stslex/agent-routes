@@ -87,11 +87,26 @@ Item {
             y: 22; text: library.app.pages[library.page] || ""
             font.pixelSize: 28; font.weight: Font.DemiBold; font.letterSpacing: -.7
         }
-        Button {
-            anchors.right: parent.right; y: 23
-            primary: true
-            text: library.preferences ? "Edit preferences" : "+   Add " + library.kinds[library.page]
-            onClicked: library.app.edit("")
+        Row {
+            anchors.right: parent.right; y: 23; spacing: 8
+            Button {
+                objectName: "routes-export-preset"
+                visible: library.page === 1
+                text: "Export"
+                onClicked: library.app.openPresets("export")
+            }
+            Button {
+                objectName: "routes-import-preset"
+                visible: library.page === 1
+                text: "Import"
+                onClicked: library.app.openPresets("import")
+            }
+            Button {
+                objectName: "library-add"
+                primary: true
+                text: library.preferences ? "Edit preferences" : "+   Add " + library.kinds[library.page]
+                onClicked: library.app.edit("")
+            }
         }
         Type {
             y: 70; width: parent.width; color: Skin.quiet; wrapMode: Text.Wrap

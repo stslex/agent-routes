@@ -107,7 +107,7 @@ def _assign(settings, project, route, phase, tasks, competing, *, prepare=False)
                 "task": task.model_dump(),
                 "target": target.model_dump(),
                 "integration": key,
-                "level": target.level(phase),
+                "level": r.level(key, target, phase),
                 "review_role": r.role(key) if phase == "review" else None,
             }
         )
@@ -146,7 +146,7 @@ def _evaluate(settings, project, route, phase, tasks, base, competing, host, *, 
     sections = (
         [host, project, route, phase, competing, base if phase == "review" else None,
          [spec["task"] for spec in specs]],
-        [settings.routes[route].model_dump(),
+        [settings.routes[route].model_dump(exclude={"public_instructions"}),
          [[spec["integration"], spec["target"], spec["level"]] for spec in specs]],
         [policy.model_dump() if policy else None, {k: item.fingerprint for k, item in recipients.items()}],
     )
@@ -171,7 +171,7 @@ def _review_plan(settings, route, phase):
         # A follow-up is a separate host decision and needs its own permissions check.
         plan["reviewers"] = [
             {"integration": key, "review_role": selected.role(key),
-             "effort": settings.targets[key].level("review")}
+             "effort": selected.level(key, settings.targets[key], "review")}
             for key in selected.members
         ]
     return plan

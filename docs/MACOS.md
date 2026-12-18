@@ -15,6 +15,8 @@ The native SwiftUI and AppKit application runs on macOS 14 or newer. It includes
 
 The menu shows only workers started through this MCP server. The origin reads **host → project · route**. A click opens the full inspector. The menu excludes absolute paths, goals, provider errors, credentials and report text. Use safe task titles.
 
+To [move routes between machines](../README.md#move-a-route-between-linux-and-macos), open **Routes → Portable presets**. Use **Export Preset** to inspect and copy JSON, or **Import Preset** to preview it and select local integrations. A Linux Antigravity login does not transfer to the Mac. Check the local authentication method and budget in **Projects** before running the new route.
+
 The CLI is also usable directly. Adjust the prefix to match your installation.
 
 ```sh

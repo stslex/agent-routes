@@ -15,6 +15,12 @@ FocusScope {
     property alias reviewPolicy: policyControl.value
     property alias reviewMode: modeControl.value
     property var reviewRoles: ({})
+    property var memberEffort: ({})
+    property string publicInstructions: ""
+    readonly property var overrideMembers: members.filter(m => {
+        const eff = memberEffort[m]
+        return !!eff && typeof eff === "object" && Object.keys(eff).length > 0
+    })
     property bool codexLogin: false
     property bool effortsTouched: false
     readonly property bool prefs: group === "preferences"
@@ -132,6 +138,8 @@ FocusScope {
         reviewPolicy = src.review_policy === "manual" ? "manual" : "always"
         reviewMode = src.review_mode === "specialized" ? "specialized" : "independent"
         reviewRoles = Object.assign({}, src.review_roles || {})
+        memberEffort = Object.assign({}, src.member_effort || {})
+        publicInstructions = src.public_instructions || ""
         choices = Object.keys(cfg.targets)
         form.contentY = 0
         shown = true
@@ -173,7 +181,9 @@ FocusScope {
                 limit: limit.value,
                 review_policy: reviewPolicy,
                 review_mode: reviewMode,
-                review_roles: reviewRoles
+                review_roles: reviewRoles,
+                member_effort: memberEffort,
+                public_instructions: publicInstructions
             } : targetData
         const operation = remove ? "remove" : adding ? "add" : "edit"
         issue = app.bridge.saveEntry(group, remove ? key : slug.text, operation, data, key)
@@ -208,9 +218,24 @@ FocusScope {
         if (members.includes(member)) {
             members = members.filter(v => v !== member)
             setRole(member, "")
+            clearMemberEffort(member)
         } else {
             members = members.concat([member])
         }
+    }
+    function clearMemberEffort(member) {
+        if (!Object.prototype.hasOwnProperty.call(memberEffort, member)) return
+        const next = Object.assign({}, memberEffort)
+        delete next[member]
+        memberEffort = next
+    }
+    function formatMemberEffort(eff) {
+        if (!eff || typeof eff !== "object") return ""
+        const parts = []
+        if (eff.implement) parts.push("Implement " + eff.implement)
+        if (eff.investigate) parts.push("Investigate " + eff.investigate)
+        if (eff.review) parts.push("Review " + eff.review)
+        return parts.join(" · ")
     }
     function setRole(member, role) {
         const next = Object.assign({}, reviewRoles)
@@ -704,8 +729,70 @@ FocusScope {
                         }
                     }
                 }
+                Column {
+                    objectName: "route-effort-overrides"
+                    visible: editor.routes && editor.overrideMembers.length > 0
+                    width: parent.width; spacing: 8
+                    Type { text: "Route effort overrides"; color: Skin.quiet; font.pixelSize: 12 }
+                    Type {
+                        width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
+                        color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
+                        text: "Imported phase efforts override integration defaults for these members."
+                    }
+                    Repeater {
+                        model: editor.overrideMembers
+                        delegate: Rectangle {
+                            id: effortEntry
+                            required property string modelData
+                            readonly property var eff: editor.memberEffort[effortEntry.modelData] || ({})
+                            readonly property string targetName: editor.cfg.targets?.[effortEntry.modelData]?.name || ""
+                            objectName: "route-effort-" + effortEntry.modelData
+                            width: fields.width
+                            height: effortBody.implicitHeight + 16
+                            radius: 8; color: Skin.paper
+                            border.color: Skin.hair
+                            Column {
+                                id: effortBody
+                                x: 10; y: 8; width: parent.width - 20; spacing: 4
+                                Type {
+                                    width: parent.width; font.pixelSize: 12; font.weight: Font.Medium
+                                    text: effortEntry.targetName
+                                        ? effortEntry.targetName + " (" + effortEntry.modelData + ")"
+                                        : effortEntry.modelData
+                                }
+                                Type {
+                                    objectName: "route-effort-text-" + effortEntry.modelData
+                                    width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
+                                    mono: true; font.pixelSize: 11; color: Skin.quiet
+                                    text: editor.formatMemberEffort(effortEntry.eff)
+                                }
+                            }
+                        }
+                    }
+                }
+                Column {
+                    objectName: "route-public-instructions"
+                    visible: editor.routes && !!editor.publicInstructions
+                    width: parent.width; spacing: 7
+                    Type { text: "Public instructions · informational only"; color: Skin.quiet; font.pixelSize: 12 }
+                    Rectangle {
+                        width: parent.width
+                        height: instructionsText.implicitHeight + 16
+                        radius: 8; color: Skin.paper
+                        border.color: Skin.hair
+                        Type {
+                            id: instructionsText
+                            objectName: "route-public-instructions-text"
+                            x: 10; y: 8; width: parent.width - 20
+                            wrapMode: Text.Wrap; elide: Text.ElideNone
+                            textFormat: Text.PlainText
+                            font.pixelSize: 12; lineHeight: 1.35; color: Skin.ink
+                            text: editor.publicInstructions
+                        }
+                    }
+                }
                 NumberField { id: limit; title: "Parallel workers"; visible: editor.routes }
-                Toggle { id: enabledRoute; text: "Enable route in connected hosts"; visible: editor.routes }
+                Toggle { id: enabledRoute; objectName: "route-enabled"; text: "Enable route in connected hosts"; visible: editor.routes }
             }
         }
         Type {

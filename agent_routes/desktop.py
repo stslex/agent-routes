@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
 )
 
-from . import clients, config, history, hosts, jobs, permissions
+from . import clients, config, history, hosts, jobs, permissions, presets
 from . import panel as operations
 
 
@@ -106,6 +106,27 @@ class Panel(QMainWindow):
     def preview(self, project, route, host, phase):
         return operations.preview(project, route, host, phase, catalog=self.settings)
 
+    @Slot(str, result=str)
+    def exportPreset(self, key):
+        return presets.export(self.settings, key) if key in self.settings.routes else ""
+
+    @Slot(result=str)
+    def pastePreset(self):
+        return presets.clipboard_text(QApplication.clipboard().text())
+
+    @Slot(str, "QVariantList", result="QVariantMap")
+    def previewPreset(self, text, bindings):
+        return presets.preview(self.settings, text, bindings)
+
+    @Slot(str, "QVariantList", result=str)
+    def importPreset(self, text, bindings):
+        try:
+            self.settings = presets.apply(self.settings, text, bindings)
+        except (ValueError, OSError) as exc:
+            return str(exc)[:280]
+        self._catalog_updated()
+        return ""
+
     @Property("QVariantList", notify=hostsChanged)
     def mcpHosts(self):
         return self._hosts
@@ -155,7 +176,7 @@ class Panel(QMainWindow):
     @Slot(str, str, str, "QVariantMap", str, result=str)
     def saveEntry(self, group, key, operation, data, original=None):
         try:
-            checked = operations.save(self.settings, group, key, operation, data, original)
+            self.settings = operations.save(self.settings, group, key, operation, data, original)
         except ValidationError as exc:
             issue = exc.errors()[0]
             field = str(issue["loc"][-1]).replace("_", " ") if issue["loc"] else ""
@@ -164,11 +185,13 @@ class Panel(QMainWindow):
             )
         except (OSError, ValueError, KeyError) as exc:
             return str(exc)[:280]
-        self.settings = checked
+        self._catalog_updated()
+        return ""
+
+    def _catalog_updated(self):
         self.catalogChanged.emit()
         self._icon = None
         self.refresh()
-        return ""
 
     @Slot(str, int, result="QVariantMap")
     def inspect(self, run_id, number):

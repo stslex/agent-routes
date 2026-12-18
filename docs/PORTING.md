@@ -86,6 +86,22 @@ The host handles follow-up. For implementation, preview and start return `review
 
 In `independent` mode (default) each reviewer gets the shared goal. In `specialized` mode `review_roles` maps member IDs to `correctness`, `architecture`, `security`, `testing` or `performance`. Omit a member for general review. Both modes keep the same read-only snapshot, full filtered diff and group lock. An implementation or investigation never receives a review focus. Once prepared, `routes_status` reports `diff_bytes` per review and per reviewer. This measures the shared file, not consumed tokens. Older runs can omit these fields.
 
+## Portable routes
+
+The [version 1 example](../tests/fixtures/portable-route.json) is the complete export format. Each position in `roles` carries a review focus (or `null` for general review) and the effective effort for all three phases. Position distinguishes reviewers with the same focus. The preset also carries the route ID, parallelism limit, review mode, review policy and public instructions. Review the ID and instructions for private information before sharing. Instructions are plain text for the operator. They never enter generated skills or worker prompts.
+
+Both desktop bridges use the same local operations after loading the catalog.
+
+| Operation | Input | Result |
+|---|---|---|
+| `exportPreset` | `key` | JSON text for inspection before copying |
+| `previewPreset` | `text`, `bindings` | [Preview](../tests/fixtures/portable-preview.json) with role labels, summary and readiness |
+| `importPreset` | Same text and bindings | Updated catalog in the Mac panel, or an empty error string and a catalog notification in Qt |
+
+Start with an empty bindings array. Then supply one local integration ID per position, using an empty string for each unbound slot. Discard outdated previews when the input changes. The engine rejects duplicate JSON keys, unknown versions and fields, occupied IDs, duplicate or missing bindings and incompatible effort levels. An unfinished draft stays in the panel. Saving rechecks the input, then compares the on-disk catalog under the catalog lock. The MCP route list omits the operator's instructions.
+
+Imported routes start disabled. Enabling one later uses the ordinary route editor and existing project permissions. The local display name initially matches the ID. Route-specific `member_effort` takes precedence over integration defaults and follows integration renames. A client editing an imported route must round-trip its overrides and `public_instructions`. The engine blocks edits that omit populated fields. Empty preset fields are omitted on disk. Once populated, they require a compatible engine in every local host sharing this catalog.
+
 ## Compact progress and reviews
 
 The default responses stay compatible. `routes_events(compact=true)` filters routine tool, usage and token events, keeping state transitions, failed or cancelled tools and permission denials. The cursor counts complete journal lines across both modes. Keep the previous cursor if you want to replay the same interval in full. Follow `more` and always advance to the returned cursor, including on an empty page.
