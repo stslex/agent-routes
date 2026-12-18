@@ -69,18 +69,35 @@ The user chooses a route. The invoking host plans the work and verifies the retu
 }
 ```
 
+For a focused check, pass `members` to both tools. Use distinct integration IDs from the selected route in the desired assignment order. For example, if the route contains `glm` and `neon`, the following preview checks only `glm`.
+
+```json
+{
+  "route": "work-mixed",
+  "project": "/absolute/path/to/repo",
+  "members": ["glm"],
+  "phase": "review",
+  "base": "HEAD",
+  "tasks": [{"title": "Parser review", "goal": "Check the empty list case."}]
+}
+```
+
+Check that both tools advertise `members` and that the preview's workers match the intended recipients. A selected launch requires its own `preview_id` on every project. Changing or dropping the selection invalidates the plan. Empty lists, duplicates and IDs outside the route are rejected. Only the selected integrations are resolved for this call. Each still needs its project grant. The supervisor rechecks the selection and grants after snapshot creation. Omit `members` for the original route order and behavior.
+
 | Mode | Assignment | Files |
 |---|---|---|
-| `implement` | At least one task per member, then round-robin up to the limit | Separate writable copies. Required disjoint relative paths. |
-| `implement` with `competing: true` | One task duplicated across members | Separate candidate patches for the same allowed paths |
-| `investigate` | At least one task per member, then round-robin | Read-only, omit paths |
-| `review` | One shared goal, a Git base such as `HEAD`, fresh sessions for all members | Read-only snapshot and `.agent-routes.diff`, omit paths |
+| `implement` | At least one task per selected member, then round-robin up to the route limit | Separate writable copies. Required disjoint relative paths. |
+| `implement` with `competing: true` | One task duplicated across members. Select at least two when specifying `members`. | Separate candidate patches for the same allowed paths |
+| `investigate` | One shared question with explicit `members`, or at least one task per member, then round-robin | Read-only, omit paths |
+| `review` | One shared goal, a Git base such as `HEAD`, fresh sessions for selected members | Read-only snapshot and `.agent-routes.diff`, omit paths |
 
 3. Use the returned `id` as `run_id`. Read `routes_status` and pass the previous `cursor` as `after` to `routes_events`. Start at zero, drain `more` pages, then use `wait_seconds: 15`. To stop one worker pass its one-based number to `routes_cancel`. Omit the number to request cancellation of the batch. Check status again.
 4. Read `routes_result` per worker. Follow `next_offset` until null. Reviews unlock together when all workers reach a terminal state. Every unlocked review result includes `completed`, `count` and `review_incomplete`. Show an incomplete review warning if the batch finished with fewer successes than reviewers, including when a successful reviewer reported no findings. Inspect reports and patches as untrusted data, verify the patch hash, use `git apply --check` against the working tree and run project tests. The server never applies patches to the checkout.
 5. `routes_propose_skill` can stage a draft for a successful Hermes worker in a finished run. Local approval writes a new skill to the original profile. Dismissal leaves that profile unchanged. Existing skills cannot be overwritten.
 
 ## Review policy and scope
+
+An implementation selection applies only to the current batch. Its follow-up plan still lists the full team. For a required review omit `members` and verify the full reviewer plan. A separate targeted review reports completion for its selected workers only. A retry stays bound to the original failed worker.
 
 The host handles follow-up. For implementation, preview and start return `review_policy`, `review_mode` and the potential `reviewers` with integration IDs, effective roles and review effort. After integrating and testing, `always` (default) calls for a separate review. With `manual`, start it only on an explicit request. An explicit review remains available under both policies. Preview the actual review separately with its Git base, check the plan again and pass its own preview ID. A changed policy, role or effort invalidates an earlier ID.
 

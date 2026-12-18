@@ -118,6 +118,71 @@ providers:
             with self.assertRaisesRegex(permissions.PlanError, "Plan changed"):
                 jobs.start(*args, preview_id=isolated["preview_id"])
 
+    def test_select_one_reviewer_checks_only_the_requested_grant_and_login(self):
+        route = self.settings.routes["work-mixed"]
+        route.review_mode = "specialized"
+        route.review_roles = {"neon": "testing"}
+        route.member_effort = {"neon": {"review": "medium"}}
+        del self.policy.workers["glm"]
+        config.save(self.settings)
+        original = config.CONFIG.read_bytes()
+        self.assertFalse(server.routes_preview(*self.args)["allowed"])
+        self.assertFalse(server.routes_preview(*self.args, members=["glm"])["allowed"])
+        with patch.object(permissions, "resolve", wraps=permissions.resolve) as resolve:
+            plan = server.routes_preview(*self.args, members=["neon"])
+            self.assertTrue(plan["allowed"], plan)
+            self.assertEqual(plan["count"], 1)
+            self.assertEqual(plan["workers"][0]["review_role"], "testing")
+            self.assertEqual(plan["workers"][0]["effort"], "medium")
+            run = server.routes_start(*self.args, members=["neon"], preview_id=plan["preview_id"])
+            self.assertEqual(run["members"], ["neon"])
+            self.assertEqual(run["count"], 1)
+            worker, = jobs._prepare_group(run, [jobs.directory(run["id"], 1)])
+            self.assertEqual(worker["spec"]["integration"], "neon")
+            self.assertEqual([c.args[0] for c in resolve.call_args_list], ["neon"] * 3)
+        self.assertEqual(config.CONFIG.read_bytes(), original)
+
+    def test_selection_rejects_nonmembers_duplicates_and_missing_or_changed_preview(self):
+        self.settings.policies.clear()
+        config.save(self.settings)
+        for invalid in ([], ["glm", "glm"], ["missing"]):
+            self.assertFalse(server.routes_preview(*self.args, members=invalid)["allowed"])
+        self.assertFalse(server.routes_preview("work-glm", *self.args[1:], members=["neon"])["allowed"])
+        with self.assertRaisesRegex(server.ToolError, "preview_id"):
+            server.routes_start(*self.args, members=["glm"])
+        for selected, changed in ((["glm"], ["neon"]), (["glm"], None),
+                                  (["glm", "neon"], None), (["glm", "neon"], ["neon", "glm"])):
+            plan = server.routes_preview(*self.args, members=selected)
+            self.assertTrue(plan["allowed"], plan)
+            with self.assertRaisesRegex(server.ToolError, "Plan changed"):
+                server.routes_start(*self.args, members=changed, preview_id=plan["preview_id"])
+        self.assertFalse(history.RUNS.exists())
+
+    def test_selected_implementation_preserves_followup_and_rechecks_after_enqueue(self):
+        args = ("work-mixed", self.root, "implement", [jobs.Task(goal="edit", paths=["one"])])
+        plan = server.routes_preview(*args, members=["glm"])
+        self.assertEqual([r["integration"] for r in plan["reviewers"]], ["glm", "neon"])
+        self.assertEqual(plan["review_policy"], "always")
+        run = server.routes_start(*args, members=["glm"], preview_id=plan["preview_id"])
+        self.assertEqual(run["reviewers"], plan["reviewers"])
+        self.assertEqual(run["count"], 1)
+        del self.policy.workers["glm"]
+        config.save(self.settings)
+        with self.assertRaisesRegex(permissions.PlanError, "disabled"):
+            jobs._prepare_group(run, [jobs.directory(run["id"], 1)])
+
+    def test_shared_investigation_only_with_explicit_members(self):
+        args = ("work-mixed", self.root, "investigate", [jobs.Task(goal="check")])
+        self.assertFalse(server.routes_preview(*args)["allowed"])
+        members = ["neon", "glm"]
+        plan = server.routes_preview(*args, members=members)
+        self.assertTrue(plan["allowed"], plan)
+        run = server.routes_start(*args, members=members, preview_id=plan["preview_id"])
+        workers = jobs._prepare_group(run, [jobs.directory(run["id"], i) for i in (1, 2)])
+        self.assertEqual([w["spec"]["integration"] for w in workers], members)
+        self.assertEqual([w["spec"]["task"]["goal"] for w in workers], ["check", "check"])
+        self.assertTrue(all(not w["spec"]["task"]["paths"] for w in workers))
+
     def test_assignments_and_plan_changes(self):
         task = jobs.Task(goal="fix", paths=["src"])
         args = ("work-mixed", self.root, "implement")

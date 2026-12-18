@@ -90,6 +90,19 @@ For an Antigravity chat, try “Use Agent Routes to run work-neon on this reposi
 
 Try `$work-mixed review my current changes against HEAD` on a permitted project. For a feature, specify the behavior and constraints. For competing implementations ask Codex to compare two isolated candidates with identical acceptance tests.
 
+### Let the host choose workers for one call
+
+Once you select a route, the host can pick one or more of its members per call. For example, ask `$work-mixed Check the parser fix. Choose one reviewer for a small change or get two independent opinions if the compatibility risk is unclear.` The host checks the integration IDs in `routes_list` and passes the same ordered `members` list to `routes_preview` and `routes_start`. Omitting the list uses the whole route.
+
+| Goal | MCP arguments |
+|---|---|
+| Get a second opinion from one agent | `phase="review"`, one member, one goal and a Git base |
+| Investigate the same question independently | `phase="investigate"`, several explicit members and one goal |
+| Compare alternative patches | `phase="implement"`, several members, `competing=true` and one task with paths |
+| Split the work | `phase="implement"`, distinct tasks with disjoint paths in member order |
+
+This [per-call choice](docs/PORTING.md#mcp-contract) leaves saved routes and project permissions unchanged. A targeted check is additional to any required full-team review.
+
 ## Choose a review workflow
 
 In **Routes**, set when to review and how to divide attention. Existing routes keep **always** and **independent**.
@@ -100,7 +113,7 @@ In **Routes**, set when to review and how to divide attention. Existing routes k
 | Feature spanning several concerns | Always | Specialized, for example correctness for one member and architecture for another |
 | High-risk migration | Always | Independent, with the same goal for everyone |
 
-The host integrates the patches and runs checks in either policy. With **always**, it then previews and starts a separate review against the chosen Git base. With **manual**, an explicit review request still works. A review starts fresh sessions for all members. Every member receives the entire filtered diff. Activity shows its size in bytes once the snapshot exists.
+The host integrates the patches and runs checks in either policy. With **always**, it then previews and starts a separate review by the full route against the chosen Git base. With **manual**, an explicit review request still works. A review starts fresh sessions for the requested reviewers. Every reviewer receives the entire filtered diff. Activity shows its size in bytes once the snapshot exists.
 
 Specialized roles are optional. They follow the integration ID when members move. A member without a role performs a general review. Switching back to independent review keeps the saved roles inactive.
 

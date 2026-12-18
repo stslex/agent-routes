@@ -28,7 +28,11 @@ def require_access(run_id):
 
 server = MCPServer(
     "agent-routes",
-    instructions="Use only when the user explicitly selects a route. Never silently reroute.",
+    instructions=(
+        "Use only when the user explicitly selects a route. Never silently reroute. "
+        "Within that route you can choose members per call for a focused check or independent work. "
+        "Use routes_preview first. Keep the full reviewer plan for mandatory follow-up."
+    ),
 )
 read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 start = ToolAnnotations(
@@ -38,6 +42,7 @@ stop = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=
 RunID = Annotated[str, Field(pattern="^[a-f0-9]{16}$")]
 Offset = Annotated[int, Field(ge=0)]
 Worker = Annotated[int, Field(ge=1, le=6)]
+Members = Annotated[list[config.Slug], Field(min_length=1, max_length=4)]
 
 
 @server.tool(annotations=read)
@@ -68,14 +73,19 @@ def routes_preview(
     tasks: Annotated[list[jobs.Task], Field(min_length=1, max_length=6)],
     base: str = "HEAD",
     competing: bool = False,
+    members: Members | None = None,
 ) -> dict:
     """Check a proposed launch locally without creating a snapshot or contacting models.
+    Choose one or more distinct integration IDs from routes_list in assignment order via members.
+    Omit members for the full route. For a second opinion select one reviewer. For independent
+    reads select several members and send one review or investigation goal. For alternative
+    implementations use competing=true and one task with paths.
     For implementation, check review_policy and the potential reviewers. The host starts
     a separate review after integration for always, or only on explicit request for manual.
     Pass identical arguments and the returned preview_id to routes_start. Never bypass
     blockers or infer remaining quota from a model name. Paths only limit patch acceptance.
     """
-    return jobs.preview(route, project, phase, tasks, base, competing, host=host)
+    return jobs.preview(route, project, phase, tasks, base, competing, host=host, members=members)
 
 
 @server.tool(annotations=read)
@@ -117,17 +127,22 @@ def routes_start(
     base: str = "HEAD",
     competing: bool = False,
     preview_id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}(?:[.][a-f0-9]{32}){2}$")] | None = None,
+    members: Members | None = None,
 ) -> dict:
     """Launch a batch in isolated snapshots. Return run id. Use an absolute registered Git root.
-    Call routes_preview first. Supply preview_id to reject a changed plan (required for restricted projects).
-    Supply a goal per integration in route order, repeating round-robin. Give each task a short
+    Pass the same arguments as routes_preview, including members, plus its preview_id.
+    The ID is required for explicit member selection and restricted projects. Omit members for
+    the full route. A focused check cannot replace a required full review. With explicit members
+    one investigation goal goes to each selected member. Otherwise assign tasks in the selected
+    order (default route order), repeating round-robin. Give each task a short
     English title for the local monitor. Omit private details, paths and secrets. Implementation requires
     disjoint relative paths per task. For competing implementations supply one task. For independent
     read-only review supply one goal and a base revision, e.g. HEAD or origin/main.
     Specialized roles change focus only. All reviewers receive the same filtered diff.
     """
     try:
-        return jobs.start(route, project, phase, tasks, base, competing, host=host, preview_id=preview_id)
+        return jobs.start(route, project, phase, tasks, base, competing, host=host,
+                          preview_id=preview_id, members=members)
     except permissions.PlanError as exc:
         raise ToolError(str(exc)) from exc
 

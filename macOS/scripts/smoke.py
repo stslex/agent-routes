@@ -87,21 +87,42 @@ def interrupt_panel(env, home):
             panel.wait()
 
 
+def finish(tool, run):
+    deadline = time.monotonic() + 25
+    while not run["finished"] and time.monotonic() < deadline:
+        time.sleep(0.2)
+        run = tool("status", run_id=run["id"])
+    assert run["finished"], run
+    return run
+
+
+def selected_members(tool, project):
+    for phase, members in (("review", ["test"]), ("implement", ["other", "test"])):
+        task = {"goal": phase + " fixture"}
+        args = {"route": "team", "project": str(project), "phase": phase,
+                "tasks": [task], "members": members}
+        if phase == "implement":
+            task["paths"] = ["file.txt"]
+            args["competing"] = True
+        preview = tool("preview", **args)
+        assert preview["allowed"] and preview["members"] == members, preview
+        assert [w["integration"] for w in preview["workers"]] == members
+        batch = finish(tool, tool("start", **args, preview_id=preview["preview_id"]))
+        assert batch["members"] == members and batch["count"] == batch["completed"] == len(members), batch
+        assert [w["integration"] for w in batch["workers"]] == members
+        if phase == "implement":
+            assert [w["integration"] for w in batch["reviewers"]] == ["fail", "test", "other"]
+            patches = [tool("result", run_id=batch["id"], worker=i)["patch"] for i in (1, 2)]
+            assert patches[0] != patches[1] and Path(patches[0]).read_bytes() == Path(patches[1]).read_bytes()
+
+
 def retry_failed_reviewer(tool, project):
     task = {"goal": "review fixture", "title": "Fixture review"}
     args = {"route": "pair", "project": str(project), "phase": "review", "tasks": [task]}
     preview = tool("preview", **args)
     parent = tool("start", **args, preview_id=preview["preview_id"])
 
-    def finish(run):
-        deadline = time.monotonic() + 25
-        while not run["finished"] and time.monotonic() < deadline:
-            time.sleep(0.2)
-            run = tool("status", run_id=run["id"])
-        assert run["finished"]
-        return run
-
-    original = finish(parent)
+    original = finish(tool, parent)
     assert [worker["state"] for worker in original["workers"]] == ["done", "failed"]
     assert original["review_incomplete"]
     request = {"run_id": parent["id"], "worker": 2, "task": task}
@@ -112,7 +133,7 @@ def retry_failed_reviewer(tool, project):
     assert tool("retry", **request)["id"] == child["id"]
     assert child["parent_run"] == parent["id"] and child["parent_worker"] == 2
     assert child["count"] == 1 and child["workers"][0]["integration"] == "fail"
-    assert finish(child)["workers"][0]["state"] == "failed"
+    assert finish(tool, child)["workers"][0]["state"] == "failed"
     assert tool("status", run_id=parent["id"]) == original
 
 
@@ -161,6 +182,8 @@ def main(home):
     data["routes"]["test"] = {"name": "Test", "members": ["test"]}
     data["targets"]["fail"] = {"name": "Failure", "kind": "codex", "model": "fixture-fail"}
     data["routes"]["pair"] = {"name": "Pair", "members": ["test", "fail"]}
+    data["targets"]["other"] = {"name": "Other", "kind": "codex", "model": "fixture"}
+    data["routes"]["team"] = {"name": "Team", "members": ["fail", "test", "other"], "limit": 3}
     path.write_text(json.dumps(data))
     check_presets(env)
     run(CLI, "register")
@@ -239,6 +262,8 @@ def main(home):
                     )
                     run("git", "apply", "--check", str(patch))
             assert source.read_text() == "dirty\n"
+        selected_members(tool, project)
+        assert source.read_text() == "dirty\n"
         retry_failed_reviewer(tool, project)
         proc.stdin.close()
         assert proc.wait(timeout=10) == 0
@@ -246,8 +271,9 @@ def main(home):
     usage = json.loads(run(CLI, "analytics", "--json"))
     assert usage["routes"]["test"]["runs"] == 3
     assert usage["routes"]["pair"]["runs"] == 2
-    assert usage["integrations"]["test"]["unscored_reports"] == 2
-    print("Bundled MCP passed registration, implementation, review, cancellation and single-worker retry.")
+    assert usage["routes"]["team"]["workers"] == 3
+    assert usage["integrations"]["test"]["unscored_reports"] == 3
+    print("Bundled MCP passed registration, implementation, review, member selection, cancellation and retry.")
 
 
 if __name__ == "__main__":

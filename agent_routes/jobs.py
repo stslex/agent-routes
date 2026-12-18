@@ -72,20 +72,28 @@ def task_label(phase, task, project=None):
     return label
 
 
-def _assign(settings, project, route, phase, tasks, competing, *, prepare=False):
+def _assign(settings, project, route, phase, tasks, competing, *, members=None, prepare=False):
     if str(project) not in settings.projects:
         raise permissions.PlanError("Add this exact repository in Agent Routes → Projects")
     r = settings.routes.get(route)
     if not r or not r.enabled:
         raise permissions.PlanError("Route disabled or unknown. Call routes_list.")
+    selected = r.members if members is None else members
+    if (not isinstance(selected, list) or not selected
+            or any(key not in r.members for key in selected) or len(set(selected)) != len(selected)):
+        raise permissions.PlanError("Choose distinct members of this route from routes_list.")
+    if competing and members is not None and len(selected) < 2:
+        raise permissions.PlanError("Choose at least two members for competing implementations.")
     if not tasks or len(tasks) > r.limit:
         raise permissions.PlanError(f"Provide 1 to {r.limit} tasks")
     if phase == "review" or competing:
         if len(tasks) != 1:
             raise permissions.PlanError("Send one shared goal for review or competing solutions")
-        tasks = tasks * len(r.members)
-    elif len(tasks) < len(r.members):
-        raise permissions.PlanError("Give each integration a task in route order")
+        tasks = tasks * len(selected)
+    elif phase == "investigate" and members is not None and len(tasks) == 1:
+        tasks = tasks * len(selected)
+    elif len(tasks) < len(selected):
+        raise permissions.PlanError("Give each selected integration a task in assignment order")
     if phase != "implement" and (competing or any(t.paths for t in tasks)):
         raise permissions.PlanError("Only implementation tasks can change files")
     seen = []
@@ -101,7 +109,7 @@ def _assign(settings, project, route, phase, tasks, competing, *, prepare=False)
             ):
                 raise permissions.PlanError("Overlapping write assignments. Split them or use competing solutions.")
         seen.extend(map(Path, task.paths))
-        key = r.members[i % len(r.members)]
+        key = selected[i % len(selected)]
         target = settings.targets[key]
         planned.append(
             {
@@ -115,9 +123,9 @@ def _assign(settings, project, route, phase, tasks, competing, *, prepare=False)
     return planned, permissions.assess(settings, str(project), planned, prepare=prepare)
 
 
-def plan(settings, project, route, phase, tasks, competing=False):
+def plan(settings, project, route, phase, tasks, competing=False, *, members=None):
     """Check assignments and grants independently of the coordinating host."""
-    specs, recipients = _assign(settings, project, route, phase, tasks, competing)
+    specs, recipients = _assign(settings, project, route, phase, tasks, competing, members=members)
     permissions.require(recipients, grants_only=True)
     return specs
 
@@ -134,19 +142,25 @@ def _check_preview(expected, current):
     raise permissions.PlanError(f"Plan changed ({', '.join(changes) or 'invalid ID'}). Call routes_preview again.")
 
 
-def _evaluate(settings, project, route, phase, tasks, base, competing, host, *, prepare=False):
+def _evaluate(settings, project, route, phase, tasks, base, competing, host, *, members=None, prepare=False):
     if not Path(project).is_absolute():
         raise permissions.PlanError("Provide the absolute project root")
     if phase == "review" and not base.strip():
         raise permissions.PlanError("Supply the Git base for the review")
     if not settings.host_allowed(project, host):
         raise permissions.PlanError("This host has no access to the project. Check Projects.")
-    specs, recipients = _assign(settings, project, route, phase, tasks, competing, prepare=prepare)
+    specs, recipients = _assign(settings, project, route, phase, tasks, competing,
+                                members=members, prepare=prepare)
     policy = settings.policies.get(project)
     # Separate digests explain stale previews without storing prompts or endpoint strings.
+    request = [host, project, route, phase, competing, base if phase == "review" else None,
+               [spec["task"] for spec in specs]]
+    if members is not None:
+        # A selected run must never silently become a full-route launch, even
+        # when both happen to resolve to the same workers today.
+        request.append(members)
     sections = (
-        [host, project, route, phase, competing, base if phase == "review" else None,
-         [spec["task"] for spec in specs]],
+        request,
         [settings.routes[route].model_dump(exclude={"public_instructions"}),
          [[spec["integration"], identity.target_inputs(spec["target"]), spec["level"]] for spec in specs]],
         [policy.model_dump() if policy else None, {k: item.fingerprint for k, item in recipients.items()}],
@@ -178,13 +192,14 @@ def _review_plan(settings, route, phase):
     return plan
 
 
-def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host="codex", catalog=None):
+def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host="codex", catalog=None,
+            members=None):
     """Read local configuration only. A preview never authorizes a worker."""
     settings = catalog or config.load()
     response = {
         "route": route, "project": project, "phase": phase, "host": host,
         "workers": [], "count": 0, "blockers": [], "allowed": False, "preview_id": None,
-        "quota": "Unknown",
+        "quota": "Unknown", "competing": competing,
         "read_scope": "Filtered repository snapshot including non-ignored untracked files"
         + (" and the same full filtered diff for every reviewer" if phase == "review" else ""),
         "write_scope": "Private copy. Paths limit the accepted patch only."
@@ -205,7 +220,7 @@ def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host=
             else:
                 response["review"] = "No additional round"
         specs, recipients, identity = _evaluate(
-            settings, project, route, phase, tasks, base, competing, host
+            settings, project, route, phase, tasks, base, competing, host, members=members
         )
         sandbox.backend()
     except ValueError as exc:
@@ -213,6 +228,10 @@ def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host=
         return response
     response["count"] = len(specs)
     response["project"] = project
+    if members is not None:
+        response["members"] = members
+        if phase == "review" and len(members) < len(settings.routes[route].members):
+            response["review"] += " · selected reviewers only, additional check"
     if not (Path(project) / ".git").exists():
         response["blockers"].append("Choose an existing Git repository root.")
     for i, spec in enumerate(specs, 1):
@@ -251,14 +270,17 @@ def launch_cli(*args):
     threading.Thread(target=proc.wait, daemon=True).start()
 
 
-def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="codex", preview_id=None):
+def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="codex", preview_id=None,
+          members=None):
     settings = config.load()
     project = _root(project)
     jobs, recipients, identity = _evaluate(
-        settings, str(project), route, phase, tasks, base, competing, host
+        settings, str(project), route, phase, tasks, base, competing, host, members=members
     )
     if str(project) in settings.policies and not preview_id:
         raise permissions.PlanError("Restricted project. Call routes_preview and supply preview_id.")
+    if members is not None and not preview_id:
+        raise permissions.PlanError("For selected members call routes_preview and supply preview_id.")
     permissions.require(recipients, grants_only=preview_id is None)
     if preview_id is not None:
         _check_preview(preview_id, identity)
@@ -267,11 +289,12 @@ def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="c
     backend = sandbox.backend()  # Fail before persisting a task or creating a snapshot.
     if hasattr(backend, "preflight"):
         backend.preflight(jobs)
-    return enqueue(settings, project, route, phase, jobs, recipients, identity, host, base, competing)
+    return enqueue(settings, project, route, phase, jobs, recipients, identity, host, base, competing,
+                   members=members)
 
 
 def enqueue(settings, project, route, phase, jobs, recipients, plan_id, host, base, competing,
-            *, run_id=None, parent=None):
+            *, run_id=None, parent=None, members=None):
     run_id = run_id or uuid.uuid4().hex[:16]
     batch = history.RUNS / run_id
     batch.mkdir(mode=0o700, parents=True)
@@ -315,6 +338,7 @@ def enqueue(settings, project, route, phase, jobs, recipients, plan_id, host, ba
             "count": len(jobs),
             "timeout": settings.timeout_minutes,
             "competing": competing,
+            **({"members": members} if members is not None else {}),
             "base": base if phase == "review" else None,
             **_review_plan(settings, route, phase),
             **(parent or {}),
@@ -622,7 +646,7 @@ def _prepare_group(info, folders):
     settings = config.load()
     specs, recipients, preview_id = _evaluate(
         settings, info["project"], info["route"], info["phase"], tasks,
-        info["base"], info["competing"], info["host"], prepare=True,
+        info["base"], info["competing"], info["host"], members=info.get("members"), prepare=True,
     )
     permissions.require(recipients)
     for row in saved:

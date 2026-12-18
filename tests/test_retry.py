@@ -158,6 +158,19 @@ class RetryTest(unittest.TestCase):
     def confirm(self, preview_id, **kwargs):
         return retry.confirm(self.parent_id, self.failed_worker, self.task, preview_id, **kwargs)
 
+    def test_retry_keeps_selected_reviewer_even_when_it_was_second_in_the_route(self):
+        args = (self.route, self.project, "review", [self.task])
+        plan = jobs.preview(*args, members=["neon"])
+        run = jobs.start(*args, members=["neon"], preview_id=plan["preview_id"])
+        self.parent_id = run["id"]
+        self.failed_worker = 1
+        self.launch.reset_mock()
+        asyncio.run(jobs.work(self.parent_id))
+        child = self.confirm(self.allowed_preview(), confirmed=True)
+        asyncio.run(jobs.work(child["id"]))
+        self.assertEqual([e[1:3] for e in self.executions], [("neon", "testing")] * 2)
+        self.assertEqual(jobs.status(child["id"])["completed"], 1)
+
     def test_confirm_retries_only_the_failed_reviewer(self):
         parent = self.settle_parent()
         original_report = jobs.result(self.parent_id, 1)

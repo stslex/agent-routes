@@ -284,9 +284,18 @@ def initialize():
             save(defaults())
 
 
-def _skill_text(key, *, legacy=False, preview=True, compact=True, policy=True):
+def _skill_text(key, *, legacy=False, preview=True, compact=True, policy=True, selection=True):
     # Quoting prevents IDs such as "null" and "on" from changing type in YAML.
     name = key if legacy else json.dumps(key)
+    dispatch = (
+        "Within this route choose the workers needed for the request. When both tools accept members,\n"
+        "pass the same ordered list of integration IDs to preview and start. Check the preview matches.\n"
+        "For an extra check select one reviewer, or select several for independent opinions. One shared\n"
+        "investigation goal also works with explicit members. For alternative patches use competing=true\n"
+        "with one task. Omit members for the full team, including every required follow-up review.\n"
+        "A focused check never replaces a required review. Respect the user's scope and budget.\n"
+        if preview and compact and policy and selection else ""
+    )
     check = (
         "Call routes_preview with the exact launch arguments. Explain recipients, auth, budget and scope.\n"
         "Stop on blockers. Pass preview_id unchanged to routes_start and preview again if the plan changes.\n"
@@ -318,7 +327,7 @@ description: Explicitly run the configured {key} implementation or review team v
 Use only when the user explicitly selects this route. Keep the invoking host as planner and final reviewer.
 Call routes_list first. Confirm the exact repository and allowed providers. Never enable external
 sharing or change local policy for the user. If blocked, explain the missing selection in Settings.
-{check}Use routes_start with route="{key}", a concrete goal, and the absolute Git root.
+{dispatch}{check}Use routes_start with route="{key}", a concrete goal, and the absolute Git root.
 When the tool accepts it, give each task a concise, non-sensitive English title for local display.
 For implementation split independent parts across the members in order. Specify disjoint write paths
 and a shared contract. For a single-file fix give another member the tests. For competing solutions
@@ -340,10 +349,12 @@ def _generated(path, key):
     # A marker alone cannot distinguish the generated file from a user-edited copy.
     existing = path.read_bytes()
     return any(
-        existing == _skill_text(key, legacy=legacy, preview=preview, compact=compact, policy=policy)
+        existing == _skill_text(key, legacy=legacy, preview=preview, compact=compact, policy=policy,
+                                selection=selection)
         for legacy in (False, True)
-        for preview, compact, policy in (
-            (True, True, True), (True, True, False), (True, False, False), (False, False, False)
+        for preview, compact, policy, selection in (
+            (True, True, True, True), (True, True, True, False), (True, True, False, False),
+            (True, False, False, False), (False, False, False, False)
         )
     )
 

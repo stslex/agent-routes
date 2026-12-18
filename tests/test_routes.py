@@ -456,6 +456,22 @@ class Case(unittest.TestCase):
             [j["integration"] for j in self.plan("work-mixed", "implement", [a, b])], ["glm", "neon"]
         )
 
+    def test_selected_member_order_and_competing_candidates(self):
+        self.settings.targets["other"] = self.settings.targets["glm"].model_copy()
+        self.settings.routes["team"] = config.Route(name="Team", members=["glm", "other", "neon"], limit=3)
+        members = ["neon", "glm"]
+        tasks = [Task(goal=name, paths=[name]) for name in ("one", "two", "three")]
+        args = (self.settings, self.repo, "team", "implement")
+        assigned = jobs.plan(*args, tasks, members=members)
+        self.assertEqual([j["integration"] for j in assigned], ["neon", "glm", "neon"])
+        with self.assertRaisesRegex(ValueError, "Overlapping"):
+            jobs.plan(*args, tasks[:1] * 2, members=members)
+        with self.assertRaisesRegex(ValueError, "at least two"):
+            jobs.plan(*args, tasks[:1], competing=True, members=["glm"])
+        candidates = jobs.plan(*args, tasks[:1], competing=True, members=members)
+        self.assertEqual([j["integration"] for j in candidates], members)
+        self.assertEqual([j["task"] for j in candidates], [tasks[0].model_dump()] * 2)
+
     def test_new_route_and_skill(self):
         s = self.settings
         s.routes["fast"] = config.Route(name="Quick check", members=["glm"])

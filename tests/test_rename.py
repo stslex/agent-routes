@@ -174,6 +174,19 @@ class RenameTest(unittest.TestCase):
             config.sync_skills()
         self.assertEqual(skill.read_bytes(), modified)
 
+    def test_skill_upgrade_explains_selection_and_preserves_local_edits(self):
+        skill = self.skills / "work-glm/SKILL.md"
+        old = config._skill_text("work-glm", selection=False)
+        config.atomic(skill, old)
+        config.sync_skills()
+        self.assertIn("Omit members for the full team", skill.read_text())
+        self.assertIn("competing=true", skill.read_text())
+        edited = old + b"\nKeep this note\n"
+        config.atomic(skill, edited)
+        with self.assertRaisesRegex(ValueError, "edited skill"):
+            config.sync_skills()
+        self.assertEqual(skill.read_bytes(), edited)
+
     def test_manual_policy_upgrades_compact_skill_and_protects_manual_edits(self):
         skill = self.skills / "work-glm/SKILL.md"
         old = config._skill_text("work-glm", policy=False)
