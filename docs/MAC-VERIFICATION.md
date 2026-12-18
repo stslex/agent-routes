@@ -98,3 +98,25 @@ Both independent reviewers returned complete structured reports. Hermes via Code
 ## Follow-up review
 
 The Codex implementation worker supplied the macOS login picker. The Hermes implementation worker using ChatGPT stopped without a patch, so the coordinator completed the CLI diagnostics. Both independent reviewers returned full reports. Hermes and Codex both identified missing signature diagnostics, stale login information in the sheet and a retry that could re-enable profile skills. Hermes flagged misleading advice for restricted projects. Codex identified an overlapping Python environment that could expose profile files. Local regression checks covered the fixes. This Mac's Hermes runtime paths did not overlap the profile or its skills.
+
+## Three reviewers sharing two slots
+
+On 18 December 2026 a temporary route on the Mac above used the packaged MCP server at `915b303` for one read-only review of the changes since `eb991a0`. All three reviewers received the same filtered 490,905-byte diff. Hermes and Codex used the Codex login. Antigravity used Google login through `agy acp`. The table shows seconds since the run was created, using supervisor events.
+
+| Seconds | Observation |
+| ---: | --- |
+| 0.501–0.502 | Hermes and Codex entered preparation. MCP status subsequently showed both working with Antigravity queued. |
+| 307.131 | Hermes finished. |
+| 307.133 | Antigravity entered preparation, taking the free slot while Codex was still working. |
+| 312.838 | Antigravity confirmed `gemini-4-neon` and high effort through ACP. |
+| 312.890 | Codex finished. MCP kept both completed reports locked until the last reviewer stopped. |
+| 1,037.371 | Antigravity finished. MCP unlocked three valid reports with the same snapshot and marked the review complete. |
+
+The old status item counted all three live workers. The [AppKit test](../macOS/Tests/AgentRoutesTests/PanelGeometryTests.swift) now checks the actual button, tooltip and accessibility label with two running and one queued. At 1512 × 948 pt of visible screen space, all controls fit with 0, 1, 3 and 6 rows. The three-row content measured 350 × 368 pt. A separate local AppKit fixture sent clicks to the queued row and the gear. They selected Antigravity in Activity and requested Settings respectively. The [Qt test](../tests/test_desktop.py) covers the tray count, tooltip, group heading and queued cancellation. The README images use synthetic data.
+
+Hermes and Codex each reported eight findings. Antigravity reported six. All three flagged the ordering of running and queued workers. Hermes and Codex also found ambiguous worker labels, delayed cancellation during model discovery and retry reservation failures. Codex and Antigravity identified retries blocked by a change to the concurrency limit alone. The real run exercised the pre-fix version. Regression checks use local fixtures so they can be repeated without sending code to providers.
+
+- [Queue tests](../tests/test_queue.py) cover registration during lock contention, a surviving legacy supervisor, late startup, cancellation during preparation and a live sibling using the same integration.
+- [Mac worker tests](../tests/test_mac_workers.py) use a client that ignores graceful shutdown and keeps its output pipe open. The process group must exit before the next assignment.
+- [Retry tests](../tests/test_retry.py) exercise failed launches, both sides of the race between supervisor startup and replay, and limit changes before and after confirmation.
+- [Engine tests](../macOS/Tests/AgentRoutesTests/EngineRecoveryTests.swift) hold a model query open until the primary panel process sends a stop. The [Qt inspector test](../tests/test_desktop.py) opens the only successful report in a 64-worker review with 63 missing reports.
