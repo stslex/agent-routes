@@ -22,6 +22,7 @@ from . import (
     discovery,
     history,
     permissions,
+    reports,
     sandbox,
     workspace,
 )
@@ -292,30 +293,56 @@ def cancel(run_id, worker=None):
     return {"id": run_id, "requested": worker or "all"}
 
 
-def events(run_id, after, limit):
+def events(run_id, after, limit, *, compact=False):
+    """Keep the cursor in journal lines even when compact pages omit most events."""
+    cursor, rows = after, []
     path = directory(run_id) / "events.jsonl"
-    rows = []
     if path.exists():
-        with path.open() as f:
-            for i, line in enumerate(f, 1):
-                if i > after and line.endswith("\n"):
-                    rows.append(json.loads(line))
-                if len(rows) > limit:
-                    break
-    return {"events": rows[:limit], "cursor": after + min(len(rows), limit), "more": len(rows) > limit}
+        with path.open("rb") as stream:
+            for number, line in enumerate(stream, 1):
+                if number <= after:
+                    continue
+                if not line.endswith(b"\n"):
+                    break  # The writer may still be appending the last event.
+                row = json.loads(line)
+                kind = row.get("event")
+                routine = kind in ("usage", "tokens") or (
+                    kind == "tool" and activity.tool_status(row.get("status")) not in ("failed", "cancelled")
+                )
+                if not compact or not routine:
+                    if len(rows) == limit:
+                        return {"events": rows, "cursor": cursor, "more": True}
+                    rows.append(row)
+                cursor = number
+    return {"events": rows, "cursor": cursor, "more": False}
 
 
-def result(run_id, worker, offset=0):
+class ReviewLocked(ValueError):
+    """The review group still has active workers."""
+
+
+def result(run_id, worker, offset=0, *, compact=False):
     path = directory(run_id, worker)
     run = status(run_id)
     state = run["workers"][worker - 1]
     summary = {}
     if run["phase"] == "review":
         if not run["finished"]:
-            raise ValueError("Wait for all independent reviewers before reading findings")
+            raise ReviewLocked("Wait for all independent reviewers before reading findings")
         summary = {key: run[key] for key in ("review_incomplete", "completed", "count")}
     if state["state"] != "done":
         return {**state, **summary}
+    if compact and run["phase"] == "review":
+        try:
+            data = read_json(path / "result.json")
+            report = data.get("report") if isinstance(data, dict) else None
+        except (OSError, ValueError, RecursionError):
+            report = None
+        return {
+            "worker": worker, "name": state["name"], "state": state["state"],
+            "details": {"run_id": run_id, "worker": worker, "offset": 0, "compact": False},
+            "snapshot": run.get("snapshot"), **summary, **reports.summarize(report),
+        }
     response = read_json(path / "result.json")
     body = response["report"]
     response["report"] = body[offset : offset + 16000]
@@ -430,7 +457,7 @@ def prompt(info, spec):
         "implement": "Edit only assigned paths: "
         + json.dumps(spec["task"]["paths"])
         + ". Report changes and untested assumptions.",
-        "review": f"Read {workspace.worker_root.get()}/.agent-routes.diff and the source. Independently review the full change. Give evidence, path, impact and reproduction for each finding. Report an empty list if there are none.",
+        "review": f"Read {workspace.worker_root.get()}/.agent-routes.diff and the source. Independently review the full change.",
         "investigate": "Read only. Diagnose the issue and provide evidence and a verification plan.",
     }
     tools = (
@@ -452,6 +479,7 @@ def prompt(info, spec):
         + instructions[phase]
         + "\n\n"
         + spec["task"]["goal"]
+        + ("\n\n" + reports.INSTRUCTIONS if phase == "review" else "")
     )
 
 
@@ -478,7 +506,7 @@ async def execute(job, info):
             try:
                 async with asyncio.timeout(90):
                     await agent.connect(target, spec["level"], editable)
-                report = await agent.prompt(prompt(info, spec))
+                report = await agent.prompt(prompt(info, spec), review=info["phase"] == "review")
             finally:
                 await agent.close()
         else:

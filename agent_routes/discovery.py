@@ -34,6 +34,9 @@ def codex_home(home: Path) -> Path:
 
 
 def hermes_profile(home: Path, profile: str) -> Path:
+    # Hermes reserves "default" for its root. Never fall back for a missing named profile.
+    if profile == "default":
+        return home / ".hermes"
     return home / ".hermes/profiles" / profile
 
 

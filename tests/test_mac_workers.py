@@ -209,3 +209,36 @@ class MacWorkers(unittest.TestCase):
             relay.local(relay.CodexLogin("secret", "acct"), "one", "low", "key"),
         ):
             pass
+
+    def test_hermes_responses_api_uses_isolated_key_and_fixed_destination(self):
+        with patch.object(http.client, "HTTPSConnection") as https:
+            login = relay.OpenAIResponses("private", object(), ("127.0.0.1", 8080))
+            conn = https.return_value
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = "text/event-stream"
+            response.read1.side_effect = [b"ok", b""]
+            with relay.local(login, "demo", "high", "local") as port:
+                body = json.dumps({"model": "demo", "store": True, "reasoning": {"effort": "low"}})
+                client = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                client.request("POST", "/v1/responses", body, {"Authorization": "Bearer local"})
+                self.assertEqual(client.getresponse().read(), b"ok")
+                client.close()
+            self.assertEqual(https.call_args.args, login.proxy)
+            conn.set_tunnel.assert_called_once_with("api.openai.com", 443)
+            method, endpoint, data, headers = conn.request.call_args.args
+            self.assertEqual((method, endpoint), ("POST", "/v1/responses"))
+            self.assertEqual(headers["Authorization"], "Bearer private")
+            self.assertNotIn("ChatGPT-Account-ID", headers)
+            self.assertFalse(json.loads(data)["store"])
+            self.assertEqual(json.loads(data)["reasoning"]["effort"], "high")
+
+    def test_api_denial_is_not_a_retryable_gateway_error(self):
+        with patch.object(http.client, "HTTPSConnection") as https:
+            https.return_value.getresponse.return_value.status = 403
+            login = relay.OpenAIResponses("private", object())
+            with self.assertRaisesRegex(ValueError, "OpenAI API"), relay.local(login, "demo", "high", "key") as port:
+                client = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                client.request("POST", "/v1/responses", '{"model":"demo"}', {"Authorization": "Bearer key"})
+                self.assertEqual(client.getresponse().status, 403)
+                client.close()

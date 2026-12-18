@@ -36,7 +36,7 @@ Start with `discovery.host_files(host_id, home)`. It returns the selected config
 
 ## From a user action to a run
 
-**Integrations** store target IDs, display names, client kinds, models and two effort levels. Hermes also needs a named profile. Implementation uses `effort`. Investigation and review use `deep`. Codex accepts explicit levels through `xhigh`. Hermes and Antigravity accept explicit levels through `max` subject to client support. OpenCode can use provider defaults. Z.ai requires provider defaults.
+**Integrations** store target IDs, display names, client kinds, models and two effort levels. Hermes uses `default` for the root profile or an explicit profile name. Implementation uses `effort`. Investigation and review use `deep`. Codex accepts explicit levels through `xhigh`. Hermes and Antigravity accept explicit levels through `max` subject to client support. OpenCode can use provider defaults. Z.ai requires provider defaults.
 
 **Routes** store an ordered list of one to four distinct target IDs, an enabled flag and a task limit between one and six. The limit must accommodate every member. A label can change independently of the ID. An ID is 1–40 lowercase letters, digits or hyphens, beginning with a letter.
 
@@ -44,7 +44,7 @@ Start with `discovery.host_files(host_id, home)`. It returns the selected config
 - Changing an enabled route ID changes the generated command, for example `$work-neon` becomes `$work-neon-astra`. Refresh the host's skill list or start a new session. Existing external scripts still using the old ID need updating. Historical run IDs and recorded names stay intact.
 - Generated skills live under `~/.agents/skills/<route>/` with implicit invocation disabled. The editor checks for collisions and stale settings. A shared lock serializes saving with CLI synchronization. An edited skill that still carries the generator marker must be moved aside before renaming its route. If a settings write fails the editor attempts to roll back skill changes. `agent-routes sync` reconciles the generated files after manual edits.
 
-**Projects** register exact canonical Git roots. No inherited permission for a parent or sibling checkout. By default, registration allows the Codex host and Hermes worker. The Antigravity toggle allows both the host and the worker for that project. `access[root]` can additionally allow `host-opencode`, `host-zcode` and the workers `opencode`, `zai` or `codex`. The planner checks every member before starting. Never grant access as a side effect of installation, rename or retry.
+**Projects** register exact canonical Git roots. No inherited permission for a parent or sibling checkout. By default, registration allows the Codex host and Hermes with custom providers. Hermes using native OpenAI Responses or a Codex login requires the `codex` worker grant. Restricted projects use an explicit integration pin instead. The Antigravity toggle allows both the host and the worker for that project. `access[root]` can additionally allow `host-opencode`, `host-zcode` and the workers `opencode`, `zai` or `codex`. The planner checks every member before starting. Never grant access as a side effect of installation, rename or retry.
 
 **Restricted projects** have a `policies[root]` entry. Its `hosts` and `workers` replace all default grants. Workers are keyed by integration ID with a digest of the local recipient configuration. The digest includes the resolved HTTPS endpoint including its path and any explicit CA bundle for relays, and the account ID for a file-backed ChatGPT login. Keys and access tokens are excluded. Native client routing, keyring identities, subscription status and remaining quota cannot be confirmed offline. A client or server environment different from the desktop may produce a different plan. Always check the host's own preview.
 
@@ -79,6 +79,12 @@ The user chooses a route. The invoking host plans the work and verifies the retu
 3. Use the returned `id` as `run_id`. Read `routes_status` and pass the previous `cursor` as `after` to `routes_events`. Start at zero, drain `more` pages, then use `wait_seconds: 15`. To stop one worker pass its one-based number to `routes_cancel`. Omit the number to request cancellation of the batch. Check status again.
 4. Read `routes_result` per worker. Follow `next_offset` until null. Reviews unlock together when all workers reach a terminal state. Every unlocked review result includes `completed`, `count` and `review_incomplete`. Show an incomplete review warning if the batch finished with fewer successes than reviewers, including when a successful reviewer reported no findings. Inspect reports and patches as untrusted data, verify the patch hash, use `git apply --check` against the working tree and run project tests. The server never applies patches to the checkout.
 5. `routes_propose_skill` can stage a draft for a successful Hermes worker in a finished run. Local approval writes a new skill to the original profile. Dismissal leaves that profile unchanged. Existing skills cannot be overwritten.
+
+## Compact progress and reviews
+
+The default responses stay compatible. `routes_events(compact=true)` filters routine tool, usage and token events, keeping state transitions, failed or cancelled tools and permission denials. The cursor counts complete journal lines across both modes. Keep the previous cursor if you want to replay the same interval in full. Follow `more` and always advance to the returned cursor, including on an empty page.
+
+A review asks for a JSON array with severity, repository-relative path, line, risk, evidence and reproduction. `routes_result(compact=true)` on a successful reviewer returns its worker number and name, group completion, `report_status`, `finding_count`, `findings` and `truncated`. A valid `[]` yields zero. Invalid or missing reports have an unknown count. A worker can finish successfully and still return unusable text. Keep the authors of duplicate findings and validate individual findings. Pass `details` to `routes_result` to read the full report with `compact=false` and the usual `offset` pagination. Both modes respect the group lock. Other phases still return the report and patch metadata.
 
 ## Worker token counts
 
@@ -123,7 +129,7 @@ Keep the original repository, user home, other workers and job store outside the
 | Z.ai | OpenCode transport, fixed general or Coding Plan endpoint, separate key. ZCode is an MCP host. |
 | Codex | Ephemeral JSON execution with a read-only copy of the validated login. Linux uses a memory-backed file descriptor and Bubblewrap. macOS uses the private temporary worker home. Deny the worker shell access to the login directory and network. Check the Mac's actual credential store. |
 
-ACP confirms model and effort and rejects extra permission requests. The JSON clients report requested settings. For relayed clients the parent accepts only the configured model through `POST /v1/chat/completions`. Linux isolates each loopback listener on port 8123. Sharing that port on a host network would mix workers. Use private per-worker transport, verify socket path lengths and prevent access from other workers.
+ACP confirms model and effort and rejects extra permission requests. The JSON clients report requested settings. For relayed clients the parent accepts only the configured model through `POST /v1/chat/completions` or, for Hermes Responses profiles, `POST /v1/responses`. The latter accepts only function tools and disables response storage. Linux isolates each loopback listener on port 8123. Sharing that port on a host network would mix workers. Use private per-worker transport, verify socket path lengths and prevent access from other workers.
 
 ## Acceptance checks on the Mac
 

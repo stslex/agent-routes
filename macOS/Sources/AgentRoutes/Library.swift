@@ -48,7 +48,7 @@ struct Library: View {
                         card(key, URL(fileURLWithPath: key).lastPathComponent, "", key, label)
                     }
                 }
-                Text("By default, Codex can coordinate and Hermes can work. Edit a project to restrict access or preview a route.").foregroundStyle(.secondary)
+                Text("By default, Codex can coordinate and Hermes can use custom providers. Edit a project to restrict access or preview a route.").foregroundStyle(.secondary)
             case .hosts:
                 Section("Local configuration") {
                     ForEach(store.hosts) { host in
@@ -370,7 +370,7 @@ private struct Editor: View {
                     }
                 }
             } else {
-                Section("Codex can coordinate and Hermes can run here") {
+                Section("Codex can coordinate and Hermes can use custom providers") {
                     Toggle("Antigravity host and worker", isOn: $project.allow)
                 }
                 Section("Additional hosts") { grant("host-opencode"); grant("host-zcode") }
@@ -395,7 +395,8 @@ private struct Editor: View {
     }
 
     func grant(_ id: String) -> some View {
-        Toggle(Integration.label(id), isOn: Binding(get: { project.access.contains(id) }, set: { enabled in
+        let label = id == "codex" ? "Codex · OpenAI (includes Hermes OpenAI API)" : Integration.label(id)
+        return Toggle(label, isOn: Binding(get: { project.access.contains(id) }, set: { enabled in
             project.access.removeAll { $0 == id }
             if enabled { project.access.append(id) }
         }))

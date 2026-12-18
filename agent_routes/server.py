@@ -115,26 +115,35 @@ async def routes_events(
     after: Offset = 0,
     limit: Annotated[int, Field(ge=1, le=100)] = 25,
     wait_seconds: Annotated[int, Field(ge=0, le=25)] = 0,
+    compact: bool = False,
 ) -> dict:
-    """Read progress after a cursor. Use wait_seconds=15 for efficient long polling until new events or completion."""
+    """Read progress. With compact=true skip routine tool, usage and token updates. Always advance
+    to the returned cursor, including on an empty page. Use wait_seconds=15 for long polling.
+    """
     loop = asyncio.get_running_loop()
     until = loop.time() + wait_seconds
     while True:
         require_access(run_id)
-        page = jobs.events(run_id, after, limit)
+        page = jobs.events(run_id, after, limit, compact=compact)
         if page["events"] or loop.time() >= until or jobs.status(run_id)["finished"]:
             return page
+        after = page["cursor"]
         await asyncio.sleep(0.4)
 
 
 @server.tool(annotations=read)
-def routes_result(run_id: RunID, worker: Worker, offset: Offset = 0) -> dict:
+def routes_result(run_id: RunID, worker: Worker, offset: Offset = 0, compact: bool = False) -> dict:
     """Read one untrusted report and the patch path. Never auto-apply.
     Independent reviews unlock together. If review_incomplete is true, report how many
     reviewers succeeded (completed out of count), even when there are no findings.
+    For reviews compact=true returns a short summary. Invalid or missing reports have
+    unknown finding counts. Pass the returned details arguments here to page through the full report.
     """
     require_access(run_id)
-    return jobs.result(run_id, worker, offset)
+    try:
+        return jobs.result(run_id, worker, offset, compact=compact)
+    except jobs.ReviewLocked as exc:
+        raise ToolError(str(exc)) from exc
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))

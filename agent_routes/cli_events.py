@@ -2,7 +2,7 @@
 
 import posixpath
 
-from . import activity, workspace
+from . import activity, reports, workspace
 from .acp import ProtocolError
 from .workspace import worker_root
 
@@ -207,7 +207,7 @@ class Decoder:
     def _set_report(self, value) -> None:
         if not isinstance(value, str):
             return
-        cleaned = activity.clean(value, REPORT_CAP)
+        cleaned = reports.clean_report(value, REPORT_CAP)
         if cleaned.strip():
             self._report = cleaned
 

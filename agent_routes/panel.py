@@ -7,7 +7,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import activity, clients, config, history, hosts, jobs, permissions
+from . import activity, clients, config, history, hosts, jobs, permissions, reports
 
 
 def preview(project, route, host, phase, *, catalog=None):
@@ -161,6 +161,21 @@ def inspect(run_id, number):
     try:
         result = history.read_json(path / "result.json")
         data.update(report=result["report"], changed=result.get("files", []))
+        if run["phase"] == "review":
+            status, findings = reports.parse(result["report"])
+            count = len(findings)
+            data["reviewSummary"] = {
+                "valid": f"{count} finding" if count == 1 else f"{count} findings",
+                "invalid": "Unstructured report · check the full text",
+                "missing": "No review report",
+            }[status]
+            if findings:
+                # Both inspectors render plain text. Keep the original JSON in the job store.
+                data["report"] = "\n\n".join(
+                    f"{item['severity'].upper()} · {item['path']}:{item['line']}\n"
+                    f"{item['risk']}\nEvidence · {item['evidence']}\nReproduce · {item['reproduction']}"
+                    for item in findings
+                )
         if "patch" in result:
             data.update(patch=result["patch"], sha256=result.get("sha256"))
     except (OSError, ValueError, KeyError, TypeError):

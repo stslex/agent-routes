@@ -32,7 +32,9 @@ def hermes(directory, stack, target, level, credentials):
     stack.enter_context(relay.serve(socket, credentials, target.model, level))
     profile = directory / "profile"
     profile.mkdir()
-    settings = clients.hermes_settings(target.model, level, RELAY_URL)
+    settings = clients.hermes_settings(
+        target.model, level, RELAY_URL, responses=isinstance(credentials, relay.OpenAIResponses)
+    )
     (profile / "config.yaml").write_text(yaml.safe_dump(settings))
     mounts = [
         "--ro-bind",

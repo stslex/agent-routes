@@ -367,7 +367,9 @@ async def launch(job, target, level, editable, emit, *, credentials=None):
             if kind == "hermes":
                 env["ROUTE_KEY"] = key
                 settings = home / ".hermes/profiles/work/config.yaml"
-                generated = clients.hermes_settings(model, level, base)
+                generated = clients.hermes_settings(
+                    model, level, base, responses=isinstance(credentials, relay.OpenAIResponses)
+                )
                 if target.codex_login:
                     generated["model"]["provider"] = "openai-codex"
                     del generated["providers"]

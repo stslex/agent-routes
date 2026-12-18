@@ -161,14 +161,14 @@ def credentials(target):
     return endpoint, token, tls
 
 
-def hermes_settings(model_id, level, base):
+def hermes_settings(model_id, level, base, *, responses=False):
     model = {"provider": "route", "default": model_id, "base_url": base}
     source = {
         "name": "route",
         "model": model_id,
         "base_url": base,
         "key_env": "ROUTE_KEY",
-        "api_mode": "chat_completions",
+        "api_mode": "codex_responses" if responses else "chat_completions",
         "discover_models": False,
     }
     return {

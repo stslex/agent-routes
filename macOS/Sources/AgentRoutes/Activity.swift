@@ -157,6 +157,8 @@ struct Inspector: View {
     @State private var copied = false
     @State private var stopBatch = false
     @State private var approve = false
+    private var completed: Int { store.details?.completed ?? worker.completed }
+    private var count: Int { store.details?.count ?? worker.count }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -178,7 +180,7 @@ struct Inspector: View {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 7) {
                     field("Origin", worker.origin)
                     field("Worker", "\(worker.name)  ·  \(worker.model ?? "—")  ·  \(worker.effort)")
-                    field("Run", "\(worker.phase.capitalized)  ·  \(worker.completed)/\(worker.count) done  ·  \(worker.run)")
+                    field("Run", "\(worker.phase.capitalized)  ·  \(completed)/\(count) done  ·  \(worker.run)")
                     field("Started", Date(timeIntervalSince1970: worker.started).formatted())
                     field("Tokens", store.details?.tokenSummary ?? worker.tokenSummary ?? "—")
                     if let root = store.details?.root { field("Project", root) }
@@ -189,8 +191,11 @@ struct Inspector: View {
                     }
                 }
                 if let message = worker.error ?? store.details?.issue { Text(message).foregroundStyle(.red).textSelection(.enabled) }
-                if worker.locked {
+                if store.details?.locked ?? worker.locked {
                     Label("Findings unlock when all reviewers finish.", systemImage: "lock").foregroundStyle(.secondary)
+                } else if store.details?.review_incomplete ?? worker.review_incomplete ?? false {
+                    Label("Incomplete review · \(completed)/\(count)", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
                 }
                 if let info = store.details {
                     if let draft = info.draft {
@@ -208,6 +213,7 @@ struct Inspector: View {
                     if let report = info.report {
                         Divider()
                         Text("Report").font(.headline)
+                        if let summary = info.reviewSummary { Text(summary).foregroundStyle(.secondary) }
                         Text(report).textSelection(.enabled)
                         if let patch = info.patch {
                             Text(info.changed?.joined(separator: "\n") ?? "").font(.body.monospaced()).textSelection(.enabled)

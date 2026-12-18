@@ -6,6 +6,7 @@ import posixpath
 import sys
 from contextlib import suppress
 
+from . import reports
 from .activity import clean, tool_status
 from .workspace import worker_root
 
@@ -81,6 +82,7 @@ class Agent:
         self.sid = None
         self.seq = 0
         self.response = []
+        self.after_tool = 0
         self.selected = {}
         self.options = []
         self.usage = {}
@@ -97,6 +99,8 @@ class Agent:
             if data.get("type") == "text":
                 self.response.append(data["text"])
         elif kind in ("tool_call", "tool_call_update"):
+            if kind == "tool_call":
+                self.after_tool = len(self.response)
             raw_id = msg.get("toolCallId")
             call_id = raw_id if isinstance(raw_id, str) and 0 < len(raw_id) <= 512 else None
             if call_id and kind == "tool_call_update":
@@ -216,7 +220,7 @@ class Agent:
             )
         self.emit("ready", model=target.model, effort=level)
 
-    async def prompt(self, text):
+    async def prompt(self, text, *, review=False):
         result = await self.call(
             "session/prompt", sessionId=self.sid, prompt=[{"type": "text", "text": text}]
         )
@@ -224,7 +228,11 @@ class Agent:
             raise ProtocolError("Agent stopped: " + clean(result.get("stopReason"), 60))
         if not self.response:
             raise ProtocolError("Agent returned no final message")
-        return clean("".join(self.response), 128000)
+        if review and self.after_tool:
+            final = "".join(self.response[self.after_tool:])
+            if reports.parse(final)[0] == "valid":
+                return reports.clean_report(final, 128000)
+        return reports.clean_report("".join(self.response), 128000)
 
     async def close(self):
         if self.p.returncode is not None:

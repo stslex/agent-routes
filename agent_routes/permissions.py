@@ -26,6 +26,7 @@ class Recipient:
     destination: str = ""
     issue: str = ""
     denied: bool = False
+    openai_responses: bool = False
     fingerprint: str = ""
     # Only the supervisor uses the credentials, never serialize this object.
     credentials: object = field(default=None, repr=False)
@@ -58,13 +59,18 @@ def _codex(target, recipient, prepare):
 
 
 def _provider(target, recipient, prepare):
+    responses = False
     if target.kind == "hermes":
         recipient.auth = "Hermes profile key"
         profile = discovery.hermes_profile(config.HOME, target.profile)
         if not (profile / "config.yaml").is_file():
             recipient.issue = "Hermes profile configuration is missing."
             return
-        endpoint, token, ca = relay.provider_settings(profile, target.model)
+        endpoint, token, ca, responses = relay.provider_settings(profile, target.model)
+        if responses:
+            recipient.openai_responses = True
+            recipient.auth, recipient.budget = "Hermes OpenAI API key", "OpenAI API"
+            proxy = relay.openai_proxy()
     else:
         recipient.auth = "Provider API key"
         recipient.budget = (
@@ -83,8 +89,11 @@ def _provider(target, recipient, prepare):
     elif not token:
         recipient.issue = "Provider key missing in this environment."
     elif prepare:
-        recipient.credentials = (endpoint, token, tls)
-    return [endpoint.geturl(), bundle]
+        recipient.credentials = (
+            relay.OpenAIResponses(token, tls, proxy) if responses else (endpoint, token, tls)
+        )
+    identity = [endpoint.geturl(), bundle]
+    return [*identity, "openai-api", "responses"] if responses else identity
 
 
 def resolve(key, target, *, prepare=False):
@@ -177,8 +186,12 @@ def denial(settings, project, key, recipient=None):
         if pin != recipient.fingerprint:
             return "Recipient changed. Review it in Projects."
     else:
-        kind = "codex" if target.codex_login else target.kind
+        # Direct OpenAI API access shares the existing OpenAI worker grant.
+        openai = target.codex_login or (recipient and recipient.openai_responses)
+        kind = "codex" if openai else target.kind
         if not settings.allows(project, kind):
+            if recipient and recipient.openai_responses:
+                return "Enable Codex · OpenAI in Projects to use Hermes with the OpenAI API."
             label = {
                 "agy": "Antigravity",
                 "codex": "Codex",
@@ -204,6 +217,11 @@ def assess(settings, project, specs, *, prepare=False):
         if blocked := denial(settings, project, key, item):
             item.issue = blocked
             item.denied = True
+        elif (
+            item.openai_responses and target.model in ("gpt-5.2", "gpt-5.2-2025-12-11")
+            and spec["level"] == "max" and not item.issue
+        ):
+            item.issue = "Choose an effort up to xhigh for GPT-5.2."
         elif not item.issue and not discovery.which(
             "opencode" if target.kind == "zai" else target.kind
         ):

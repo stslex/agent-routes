@@ -309,7 +309,7 @@ FocusScope {
                         width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; lineHeight: 1.32
                         text: editor.strict
                             ? "Only this Git root is registered. Strict policy denies all hosts and workers until explicitly approved below."
-                            : "Only this Git root is registered. Workers receive a filtered copy of its files and a diff for reviews. Codex can coordinate and Hermes can run by default."
+                            : "Workers receive a filtered copy of this Git root and a diff for reviews. Codex can coordinate. Hermes with a custom provider can run by default."
                     }
                     Toggle { id: strictMode; objectName: "strict-policy"; text: "Strict recipient policy" }
                     Column {
@@ -321,7 +321,7 @@ FocusScope {
                         }
                         Repeater {
                             model: [
-                                ["codex","Codex · OpenAI"],["opencode","OpenCode · configured provider"],
+                                ["codex","Codex · OpenAI (includes Hermes OpenAI API)"],["opencode","OpenCode · configured provider"],
                                 ["zai","Z.ai · via OpenCode"],["host-opencode","OpenCode"],["host-zcode","ZCode · Z.ai"]
                             ]
                             delegate: Column {

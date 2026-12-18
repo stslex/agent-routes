@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_routes import config, history, jobs, workspace
+from agent_routes import config, history, jobs, panel, reports, server, workspace
 from agent_routes.acp import Agent, ProtocolError
 from agent_routes.cli_events import Decoder
 from agent_routes.jobs import Task
@@ -101,6 +101,116 @@ class Case(unittest.TestCase):
         self.assertNotIn("review_incomplete", jobs.status(run))
         self.assertEqual(jobs.result(run, 1), {"report": "example", "next_offset": None})
         self.assertEqual(jobs.result(run, 2), jobs.status(run)["workers"][1])
+
+    def test_compact_review_stays_blind_and_preserves_full_report(self):
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
+            key = jobs.start("work-mixed", self.repo, "review", [Task(goal="review")])["id"]
+        first, second = (jobs.directory(key, i) for i in (1, 2))
+        finding = {"severity": "high", "path": "src/main.py", "line": 2, "risk": "Crash",
+                   "evidence": "Unsafe read", "reproduction": "Pass an empty file"}
+        raw = json.dumps([finding])
+        config.write_json(first / "result.json", {"report": raw})
+        jobs.event(first, "state", state="done")
+        for compact in (True, False):
+            with self.assertRaisesRegex(server.ToolError, "independent reviewers"):
+                server.routes_result(key, 1, compact=compact)
+        self.assertNotIn("reviewSummary", panel.inspect(key, 1))
+        jobs.event(second, "state", state="failed", error="Stopped")
+        summary = server.routes_result(key, 1, compact=True)
+        self.assertTrue(summary["review_incomplete"])
+        self.assertEqual((summary["completed"], summary["count"]), (1, 2))
+        self.assertEqual((summary["worker"], summary["name"]), (1, "Hermes"))
+        self.assertEqual(summary["finding_count"], 1)
+        self.assertEqual(server.routes_result(**summary["details"]), server.routes_result(key, 1))
+        self.assertNotIn("evidence", summary["findings"][0])
+        self.assertNotIn("report", summary)
+        self.assertEqual(panel.inspect(key, 1)["reviewSummary"], "1 finding")
+        rendered = panel.inspect(key, 1)["report"]
+        self.assertIn("HIGH · src/main.py:2", rendered)
+        self.assertIn("Evidence · Unsafe read", rendered)
+        self.assertIn("Reproduce · Pass an empty file", rendered)
+        self.assertEqual(server.routes_result(key, 1)["report"], raw)
+        self.assertEqual(server.routes_result(key, 2, compact=True)["state"], "failed")
+        for value, expected in (("[]", "valid"), ("no issues", "invalid"), ("", "missing")):
+            config.write_json(first / "result.json", {"report": value})
+            result = server.routes_result(key, 1, compact=True)
+            self.assertEqual(result["report_status"], expected)
+            self.assertEqual(result["finding_count"], 0 if expected == "valid" else None)
+        (first / "result.json").unlink()
+        self.assertEqual(server.routes_result(key, 1, compact=True)["report_status"], "missing")
+
+    def test_review_adapters_redact_values_and_keep_json_after_progress(self):
+        raw = json.dumps([{
+            "severity": "medium", "path": "a.py", "line": 7, "risk": "Bearer\tfixture-one",
+            "evidence": "unchanged", "reproduction": "token=fixture-two",
+        }], separators=(",", ":"))
+        agent = Agent(None, lambda *a, **k: None)
+        agent.update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Reading"}})
+        agent.update({"sessionUpdate": "tool_call", "toolCallId": "1", "kind": "read"})
+        for chunk in (raw[:5], raw[5:]):
+            agent.update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk}})
+        with patch.object(agent, "call", return_value={"stopReason": "end_turn"}):
+            stored = asyncio.run(agent.prompt("check", review=True))
+        decoder = Decoder("codex", lambda *a, **k: None)
+        decoder.feed({"type": "item.completed", "item": {"type": "agent_message", "text": raw}})
+        self.assertEqual(stored, decoder.finish())
+        self.assertNotIn("fixture", stored)
+        self.assertEqual(json.loads(stored)[0]["evidence"], "unchanged")
+        for report in (raw, stored):
+            self.assertEqual(reports.summarize(report)["findings"][0]["risk"], "[redacted]")
+
+    def test_compact_long_poll_tracks_filtered_lines_and_rechecks_access(self):
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
+            key = jobs.start("work-glm", self.repo, "review", [Task(goal="review")])["id"]
+        worker = jobs.directory(key, 1)
+        jobs.event(worker, "usage", used=1, size=5)
+
+        async def finish(delay):
+            jobs.event(worker, "permission_denied")
+            jobs.event(worker, "state", state="failed", error="No access")
+
+        with patch.object(server.asyncio, "sleep", finish):
+            page = asyncio.run(server.routes_events(key, limit=1, wait_seconds=5, compact=True))
+        self.assertTrue(page["more"])
+        self.assertEqual(page["cursor"], 2)
+        self.assertEqual(page["events"][0]["event"], "permission_denied")
+        last = asyncio.run(server.routes_events(key, after=2, compact=True))
+        self.assertEqual(last["events"][0]["error"], "No access")
+        self.assertEqual(len(asyncio.run(server.routes_events(key))["events"]), 3)
+        self.settings.projects.clear()
+        config.save(self.settings)
+        with self.assertRaisesRegex(ValueError, "Unknown run"):
+            asyncio.run(server.routes_events(key, compact=True))
+        with self.assertRaisesRegex(ValueError, "Unknown run"):
+            server.routes_result(key, 1, compact=True)
+
+    def test_compact_cursor_handles_hidden_tail_and_interrupted_write(self):
+        run, worker = self.token_worker()
+        self.assertEqual(jobs.events(run, 4, 1, compact=True), {"events": [], "cursor": 4, "more": False})
+        jobs.event(worker, "ready", model="fixture", effort="high")
+        jobs.event(worker, "tool", tool="read", files=[], status="completed")
+        jobs.event(worker, "usage", used=1, size=3)
+        jobs.event(worker, "tokens", turn=1, input_tokens=7, output_tokens=2)
+        log = worker.parent / "events.jsonl"
+        with log.open("ab") as f:
+            f.write(b'{"event":"future","note":"\xc3')
+        page = jobs.events(run, 0, 1, compact=True)
+        self.assertEqual([row["event"] for row in page["events"]], ["ready"])
+        self.assertEqual(page["cursor"], 4)
+        self.assertFalse(page["more"])
+        self.assertEqual(jobs.events(run, 1, 1, compact=True), {"events": [], "cursor": 4, "more": False})
+        with log.open("ab") as f:
+            f.write(b'\xa9"}\n')
+        self.assertEqual(jobs.events(run, 4, 1, compact=True)["events"][0]["event"], "future")
+        self.assertEqual(len(jobs.events(run, 0, 10)["events"]), 5)
+        for state in ("running", "failed", "cancelled", "completed"):
+            jobs.event(worker, "tool", tool="read", files=[], status=state)
+        page = jobs.events(run, 5, 1, compact=True)
+        self.assertTrue(page["more"])
+        self.assertEqual((page["cursor"], page["events"][0]["status"]), (7, "failed"))
+        page = jobs.events(run, page["cursor"], 1, compact=True)
+        self.assertEqual((page["cursor"], page["events"][0]["status"]), (9, "cancelled"))
+        self.assertFalse(page["more"])
 
     def token_worker(self, number=1):
         run = f"{number:016x}"

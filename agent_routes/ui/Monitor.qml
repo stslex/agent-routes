@@ -328,6 +328,12 @@ Item {
                                 text: "Run created   " + Qt.locale("en_US").toString(new Date((view.row.started || 0)*1000), "MMM d, yyyy   HH:mm:ss") }
                         }
                     }
+                    Type {
+                        visible: view.tab === 1 && !!text
+                        width: parent.width; wrapMode: Text.Wrap
+                        font.weight: Font.DemiBold
+                        text: view.detail.reviewSummary || ""
+                    }
                     TextEdit {
                         visible: view.tab !== 0
                         width: parent.width; readOnly: true; selectByMouse: true

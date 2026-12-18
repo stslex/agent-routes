@@ -17,6 +17,7 @@ from agent_routes import (
     jobs,
     panel,
     permissions,
+    relay,
     server,
 )
 
@@ -292,6 +293,66 @@ providers:
         self.assertIn("missing", plan["blockers"][0])
         self.assertFalse(plan["allowed"])
         self.assertFalse(history.RUNS.exists())
+
+    def test_default_profile_is_explicit_and_never_used_for_missing_named_profile(self):
+        root = config.HOME / ".hermes"
+        self.assertEqual(discovery.hermes_profile(config.HOME, "default"), root)
+        settings = {"model": {"provider": "openai-api", "api_mode": "codex_responses",
+                              "base_url": relay.OPENAI_API + "/", "default": "demo"}}
+        config.write_json(root / "config.yaml", settings)
+        (root / ".env").write_text("OPENAI_API_KEY=fixture-only\n")
+        target = config.Target(name="Demo", kind="hermes", model="demo", profile="default")
+        preview = permissions.resolve("demo", target)
+        self.assertEqual(preview.budget, "OpenAI API")
+        self.assertIsNone(preview.credentials)
+        prepared = permissions.resolve("demo", target, prepare=True)
+        self.assertIsInstance(prepared.credentials, relay.OpenAIResponses)
+        self.assertEqual(prepared.fingerprint, preview.fingerprint)
+        self.assertNotIn("fixture-only", repr(prepared))
+        for change in ({"profile": "missing"}, {"model": "other"}):
+            self.assertTrue(permissions.resolve("demo", target.model_copy(update=change)).issue)
+        settings["model"]["base_url"] = "https://other.invalid/v1"
+        config.write_json(root / "config.yaml", settings)
+        self.assertFalse(permissions.resolve("demo", target, prepare=True).fingerprint)
+
+    def test_responses_proxy_honors_no_proxy_and_rejects_nonlocal_servers(self):
+        os.environ["HTTPS_PROXY"] = "http://127.0.0.1:8080"
+        self.assertEqual(relay.openai_proxy(), ("127.0.0.1", 8080))
+        os.environ["NO_PROXY"] = "api.openai.com"
+        self.assertIsNone(relay.openai_proxy())
+        del os.environ["NO_PROXY"]
+        os.environ["HTTPS_PROXY"] = "http://elsewhere.invalid:8080"
+        with self.assertRaises(ValueError):
+            relay.openai_proxy()
+
+    def test_native_openai_uses_openai_grant_and_selected_phase_effort(self):
+        root = config.HOME / ".hermes"
+        config.write_json(root / "config.yaml", {"model": {
+            "provider": "openai-api", "api_mode": "codex_responses",
+            "base_url": relay.OPENAI_API, "default": "gpt-5.2",
+        }})
+        os.environ["OPENAI_API_KEY"] = "fixture"
+        self.settings.targets["api"] = config.Target(
+            name="API", kind="hermes", profile="default", model="gpt-5.2"
+        )
+        self.settings.routes["api"] = config.Route(name="API", members=["api"])
+        self.settings.policies.clear()
+        args = ("api", self.root, "review", [jobs.Task(goal="review")])
+        self.assertIn("Codex", jobs.preview(*args, catalog=self.settings)["blockers"][0])
+        config.save(self.settings)
+        with self.assertRaisesRegex(permissions.PlanError, "Codex"):
+            jobs.start(*args)
+        self.assertFalse(history.RUNS.exists())
+        self.settings.access[self.root] = ["codex"]
+        self.assertIn("effort", jobs.preview(*args, catalog=self.settings)["blockers"][0])
+        task = jobs.Task(goal="edit", paths=["a.py"])
+        self.assertTrue(jobs.preview("api", self.root, "implement", [task], catalog=self.settings)["allowed"])
+        self.settings.targets["api"].deep = "high"
+        self.assertTrue(jobs.preview(*args, catalog=self.settings)["allowed"])
+        self.settings.access.clear()
+        pin = permissions.recipients(self.settings)["api"]["fingerprint"]
+        self.settings.policies[self.root] = config.ProjectPolicy(hosts=["codex"], workers={"api": pin})
+        self.assertTrue(jobs.preview(*args, catalog=self.settings)["allowed"])
 
     def test_opencode_preview_defers_database_lookup_and_checks_endpoint(self):
         target = config.Target(kind="opencode", name="Test", model="office/test")

@@ -60,6 +60,9 @@ struct Step: Decodable {
 }
 
 struct Details: Decodable {
+    let locked, review_incomplete: Bool?
+    let completed, count: Int?
+    let reviewSummary: String?
     let root, report, draft, patch, sha256, issue, tokenSummary: String?
     let steps: [Step]?
     let changed: [String]?
@@ -71,6 +74,7 @@ struct Worker: Decodable, Identifiable {
     let model, tool, error, proposal, tokenSummary: String?
     let worker, count, completed, used, size, duration: Int
     let live, locked: Bool
+    let review_incomplete: Bool?
     let started: Double
     let steps: [Step]
     var id: String { key }

@@ -158,6 +158,19 @@ class RenameTest(unittest.TestCase):
             self.assertFalse((self.skills / key).exists())
             key, settings = new_key, updated
 
+    def test_upgrade_preview_template_to_compact_without_losing_manual_edits(self):
+        skill = self.skills / "work-glm/SKILL.md"
+        previous = config._skill_text("work-glm", compact=False)
+        config.atomic(skill, previous)
+        config.sync_skills()
+        self.assertIn("compact=true", skill.read_text())
+        self.assertIn("routes_preview", skill.read_text())
+        modified = previous + b"\nKeep this note\n"
+        config.atomic(skill, modified)
+        with self.assertRaisesRegex(ValueError, "edited skill"):
+            config.sync_skills()
+        self.assertEqual(skill.read_bytes(), modified)
+
     def test_failed_enable_leaves_preexisting_empty_directory_usable(self):
         config.sync_skills()
         dest = self.skills / "paused"
