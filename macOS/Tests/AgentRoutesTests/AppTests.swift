@@ -252,14 +252,18 @@ final class AppTests: XCTestCase {
             """
             {"key":"run/\(index)","run":"run","worker":\(index),"host":"Codex","name":"Hermes",
              "project":"Example","route":"Mixed","task":"Check","phase":"review","effort":"high",
-             "state":"working","used":0,"size":0,"started":0,"duration":2,"live":\(index < 9),
-             "count":6,"completed":0,"locked":true,"steps":[]}
+             "state":"\(index < 7 ? "queued" : "working")","used":0,"size":0,"started":0,"duration":2,"live":\(index < 9),
+             "count":9,"completed":0,"locked":true,"steps":[]}
             """
         }
         let snapshot = try JSONDecoder().decode(Snapshot.self, from: Data("""
         {"workers":[\(values.joined(separator: ","))],"failed":false}
         """.utf8))
         XCTAssertEqual(snapshot.menu.count, 8)
+        XCTAssertEqual(snapshot.menu.map(\.worker), [7, 8, 1, 2, 3, 4, 5, 6])
+        XCTAssertEqual(snapshot.statusTitle, " 2")
+        XCTAssertEqual(snapshot.activitySummary, "2 running · 6 queued")
+        XCTAssertEqual(snapshot.statusSymbol, "arrow.triangle.branch")
         XCTAssertEqual(snapshot.menu.first?.origin, "Codex  →  Example  ·  Mixed")
         XCTAssertNil(snapshot.menu.first?.review_role)
         XCTAssertNil(snapshot.menu.first?.diff_bytes)
@@ -279,6 +283,10 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(snapshot.active, 1)
         XCTAssertTrue(worker.isQueued)
         XCTAssertEqual(snapshot.activitySummary, "0 running · 1 queued")
+        XCTAssertEqual(snapshot.statusTitle, "")
+        XCTAssertEqual(snapshot.statusSymbol, "clock")
+        XCTAssertEqual(Snapshot().statusSymbol, "arrow.triangle.branch")
+        XCTAssertEqual(Snapshot(workers: [worker], failed: true).statusSymbol, "exclamationmark.triangle")
         XCTAssertEqual(worker.symbol, "clock")
         XCTAssertEqual(worker.stopActionTitle, "Cancel queued task")
         XCTAssertEqual(worker.args["run"] as? String, "run")

@@ -76,6 +76,16 @@ enum PanelGeometry {
     }
 }
 
+extension NSStatusBarButton {
+    func displayActivity(_ snapshot: Snapshot, name: String, hasUpdate: Bool) {
+        let label = "\(name) · \(snapshot.activitySummary)"
+        image = NSImage(systemSymbolName: snapshot.statusSymbol, accessibilityDescription: label)
+        title = snapshot.statusTitle + (hasUpdate ? " ↑" : "")
+        toolTip = label
+        setAccessibilityLabel(label)
+    }
+}
+
 @main
 @MainActor
 final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
@@ -186,12 +196,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     }
 
     private func refreshStatusItemAppearance() {
-        guard let button = item?.button else { return }
-        let count = store.snapshot.active
-        let symbol = store.snapshot.failed ? "exclamationmark.triangle" : "arrow.triangle.branch"
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: store.catalog.name)
-        button.title = (count > 0 ? " \(count)" : "") + (updates.available == nil ? "" : " ↑")
-        button.toolTip = "\(store.catalog.name) · \(count) active"
+        item?.button?.displayActivity(store.snapshot, name: store.catalog.name, hasUpdate: updates.available != nil)
     }
 
     private func apply(_ effects: [WindowLifecycle.Effect]) {

@@ -21,7 +21,7 @@ final class PanelGeometryTests: XCTestCase {
         let button = NSRect(x: 680, y: 315, width: 20, height: 20)
         let size = IndicatorLayout.contentSize(in: visible, below: button, rowCount: 12, hasUpdate: true)
         XCTAssertGreaterThan(size.width, 0)
-        XCTAssertLessThan(size.width, visible.width)
+        XCTAssertLessThanOrEqual(size.width + 26, visible.width)
         XCTAssertGreaterThan(size.height, 0)
         XCTAssertLessThan(size.height, button.minY - visible.minY)
     }
@@ -124,15 +124,22 @@ extension PanelGeometryTests {
             if page == .routes { XCTAssertNotNil(window.toolbar) }
         }
 
-        let sample = #"{"key":"run/1","run":"run","worker":1,"host":"Codex","name":"Example","project":"Sample","route":"Mixed","task":"Check","phase":"review","effort":"high","state":"done","used":0,"size":0,"started":0,"duration":2,"live":false,"count":1,"completed":1,"locked":false,"steps":[]}"#
-        let workers = try (1...6).map {
-            try JSONDecoder().decode(Worker.self, from: Data(sample.replacingOccurrences(
-                of: "run/1", with: "run/\($0)").utf8))
+        func sample(_ index: Int, state: String) throws -> Worker {
+            let live = state != "done"
+            let row = """
+            {"key":"run/\(index)","run":"run","worker":\(index),"host":"Codex","name":"Example",
+             "project":"Sample","route":"Mixed","task":"Check","phase":"review","effort":"high",
+             "state":"\(state)","used":0,"size":0,"started":0,"duration":2,"live":\(live),
+             "count":\(live ? 3 : 6),"completed":\(live ? 0 : 6),"locked":\(live),"steps":[]}
+            """
+            return try JSONDecoder().decode(Worker.self, from: Data(row.utf8))
         }
-        let item = NSStatusBar.system.statusItem(withLength: 24)
+        let workers = try (1...6).map { try sample($0, state: "done") }
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         defer { NSStatusBar.system.removeStatusItem(item) }
         let button = try XCTUnwrap(item.button)
-        button.title = "T"
+        button.imagePosition = .imageLeading
+        button.displayActivity(store.snapshot, name: "Test", hasUpdate: false)
         try await Task.sleep(for: .milliseconds(500))
         let bar = try XCTUnwrap(button.window)
         let visible = try XCTUnwrap(bar.screen?.visibleFrame)
@@ -144,8 +151,20 @@ extension PanelGeometryTests {
             popover, below: button, store: store, updates: updates, activate: false
         ))
         defer { lifetime.cancel(); popover.close() }
-        for count in [6, 0, 1, 6] {
-            store.snapshot.workers = Array(workers.prefix(count))
+        for count in [6, 0, 1, 3, 6] {
+            if count == 3 {
+                store.snapshot.workers = try (1...3).map { try sample($0, state: $0 == 3 ? "queued" : "working") }
+                button.displayActivity(store.snapshot, name: "Test", hasUpdate: true)
+                XCTAssertEqual(button.title, " 2 ↑")
+                XCTAssertEqual(button.toolTip, "Test · 2 running · 1 queued")
+                XCTAssertEqual(button.accessibilityLabel(), button.toolTip)
+                XCTAssertEqual(store.snapshot.menu.map(\.worker), [1, 2, 3])
+            } else {
+                store.snapshot.workers = Array(workers.prefix(count))
+            }
+            button.displayActivity(store.snapshot, name: "Test", hasUpdate: false)
+            XCTAssertNotNil(button.image)
+            XCTAssertEqual(button.title, count == 3 ? " 2" : "")
             try await Task.sleep(for: .milliseconds(300))
             XCTAssertEqual(popover.contentSize, IndicatorLayout.contentSize(
                 in: visible, below: anchor, rowCount: count, hasUpdate: false

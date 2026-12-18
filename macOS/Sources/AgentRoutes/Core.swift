@@ -234,11 +234,27 @@ struct Snapshot: Decodable {
     var workers: [Worker] = []
     var failed = false
     var active: Int { workers.filter(\.live).count }
-    var activitySummary: String {
-        let queued = workers.filter { $0.live && $0.isQueued }.count
-        return queued == 0 ? "\(active) active" : "\(active - queued) running · \(queued) queued"
+    var queued: Int { workers.filter { $0.live && $0.isQueued }.count }
+    var running: Int { active - queued }
+    var activitySummary: String { activityCounts.joined(separator: " · ") }
+    var activityCounts: [String] {
+        let waiting = queued
+        return waiting == 0 ? ["\(active) active"] : ["\(active - waiting) running", "\(waiting) queued"]
     }
-    var menu: [Worker] { Array(workers.prefix(max(6, active))) }
+    var statusSymbol: String {
+        if failed { return "exclamationmark.triangle" }
+        return running == 0 && queued > 0 ? "clock" : "arrow.triangle.branch"
+    }
+    var statusTitle: String {
+        let count = running
+        return count == 0 ? "" : " \(count)"
+    }
+    var menu: [Worker] {
+        let live = workers.filter(\.live)
+        var rows = live.filter { !$0.isQueued } + live.filter(\.isQueued)
+        if rows.count < 6 { rows += workers.lazy.filter { !$0.live }.prefix(6 - rows.count) }
+        return rows
+    }
 }
 
 struct Problem: LocalizedError {

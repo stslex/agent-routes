@@ -31,7 +31,7 @@ def system_colors():
     return {k: v for k, v in palette.items() if isinstance(v, str) and QColor.isValidColorName(v)}
 
 
-def badge(count, failure, ink):
+def badge(count, failure, ink, queued=0):
     image = QPixmap(64, 64)
     image.fill(Qt.GlobalColor.transparent)
     with QPainter(image) as p:
@@ -43,6 +43,10 @@ def badge(count, failure, ink):
             font.setPixelSize(min(48, 86 // len(text)))
             p.setFont(font)
             p.drawText(QRect(0, 0, 64, 64), Qt.AlignmentFlag.AlignCenter, text)
+        elif queued:
+            p.drawEllipse(7, 7, 50, 50)
+            p.drawLine(32, 16, 32, 32)
+            p.drawLine(32, 32, 44, 38)
         else:
             for x, y in [(14, 14), (50, 14), (32, 50)]:
                 p.drawEllipse(x - 7, y - 7, 14, 14)
@@ -296,7 +300,7 @@ class Panel(QMainWindow):
             self._rows = sorted(rows, key=lambda row: not row["live"])
             self.historyChanged.emit()
         count = sum(row["live"] for row in self._rows)
-        queued = sum(row["state"] == "queued" for row in self._rows)
+        queued = sum(row["live"] and row["state"] == "queued" for row in self._rows)
         failed = bool(runs) and any(
             w["state"] in {"failed", "interrupted"} for w in runs[0]["workers"]
         )
@@ -306,7 +310,7 @@ class Panel(QMainWindow):
         if self._icon != signature:
             self._icon = signature
             self.setWindowTitle(self.settings.name)
-            icon = badge(count, failed, ink)
+            icon = badge(count - queued, failed, ink, queued)
             self.setWindowIcon(icon)
             self.tray.setIcon(icon)
             self.tray.setToolTip(

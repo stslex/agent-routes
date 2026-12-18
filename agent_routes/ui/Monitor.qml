@@ -162,10 +162,12 @@ Item {
                             width: parent.width; height: 44
                             Type {
                                 x: 21; y: 6; height: 36; caps: true
+                                objectName: "activity-group-" + group.index
                                 text: !group.task.live ? "Recent" : !view.queuedCount ? "Running"
-                                    : view.queuedCount === view.app.running ? "Queued" : "Active & queued"
+                                    : (view.app.running - view.queuedCount) + " running · " + view.queuedCount + " queued"
                             }
                             Type {
+                                visible: !group.task.live || !view.queuedCount
                                 anchors.right: parent.right; anchors.rightMargin: 21; y: 6; height: 36
                                 color: Skin.muted; mono: true
                                 text: String(group.task.live ? view.app.running : view.rows.length-view.app.running).padStart(2,"0")

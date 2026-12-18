@@ -544,6 +544,8 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(self.panel.inspect(key, 1)["steps"], partial["steps"])
 
     def test_queued_worker_presentation_and_cancellation(self):
+        from agent_routes.desktop import badge
+
         self.panel.resize(870, 540)
         self.panel.timer.stop()
         run = "0123456789abcdef"
@@ -557,9 +559,19 @@ class PanelTest(unittest.TestCase):
             patch("agent_routes.desktop.operations.inspect", return_value={"count": 2, "completed": 0}),
             patch.object(jobs, "cancel") as cancel,
         ):
-            self.panel._rows = [active, queued]
+            with patch("agent_routes.desktop.badge", wraps=badge) as draw:
+                self.panel._rows = [queued]
+                self.panel._refresh_workers()
+                self.assertEqual(draw.call_args.args[0], 0)
+                self.assertEqual(draw.call_args.args[3], 1)
+                self.assertIn("0 running · 1 queued", self.panel.tray.toolTip())
+                self.panel._rows = [active, queued]
+                self.panel._refresh_workers()
+                self.assertEqual(draw.call_args.args[0], 1)
+                self.assertIn("1 running · 1 queued", self.panel.tray.toolTip())
             self.panel.historyChanged.emit()
             self.click(f"activity-worker-{run}/2")
+            self.assertEqual(self.find_item("activity-group-0").property("text"), "1 running · 1 queued")
             self.assertTrue(self.find_item(f"activity-state-{run}/2").property("text").startswith("Queued"))
             self.assertEqual(self.find_item("workerState").property("text"), "Queued")
             note = self.find_item("workerQueueNote")

@@ -23,8 +23,9 @@ struct Dashboard: View {
                 HStack(spacing: 7) {
                     Circle().fill(store.snapshot.failed ? .orange : store.snapshot.active > 0 ? .green : Color.secondary.opacity(0.5))
                         .frame(width: 8, height: 8)
-                    Text(store.snapshot.active == 0 ? "No active workers" : store.snapshot.activitySummary)
-                        .foregroundStyle(.secondary)
+                    Text(store.snapshot.active == 0 ? "No active workers" :
+                         store.snapshot.activityCounts.joined(separator: "\n"))
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button { Task { await store.load(); await store.refresh(reloadDetails: true) } } label: {
                         Image(systemName: "arrow.clockwise")
@@ -340,9 +341,11 @@ enum IndicatorLayout {
         let body = rowCount == 0 ? minimumBodyHeight : min(415, CGFloat(rowCount) * 88)
         let desiredHeight = controlsHeight(hasUpdate: hasUpdate) + body
         let belowButton = min(anchor.minY, visibleFrame.maxY) - visibleFrame.minY
-        // Leave room for the arrow and AppKit's popover chrome, in addition to the content.
-        return NSSize(width: max(1, min(350, floor(visibleFrame.width - 24))),
-                      height: max(1, min(desiredHeight, floor(belowButton - 32))))
+        // The popover window measured 26 pt wider than its content on macOS.
+        // Reserve room on both axes for the arrow and AppKit's window chrome.
+        let chrome: CGFloat = 32
+        return NSSize(width: max(1, min(350, floor(visibleFrame.width - chrome))),
+                      height: max(1, min(desiredHeight, floor(belowButton - chrome))))
     }
 }
 
