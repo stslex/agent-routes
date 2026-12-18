@@ -10,7 +10,7 @@ from contextlib import suppress
 
 import yaml
 
-from . import agy_probe, clients, config, discovery, jsonc, relay
+from . import __version__, agy_probe, clients, config, discovery, jsonc, relay
 
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, yaml.YAMLError)
 LEVELS = ("low", "medium", "high", "xhigh", "max")
@@ -40,7 +40,7 @@ async def _catalogue(process):
                 return frame["result"]
         raise ValueError("Missing response")
 
-    await request(1, "initialize", clientInfo={"name": "agent-routes", "version": "0.4.0"})
+    await request(1, "initialize", clientInfo={"name": "agent-routes", "version": __version__})
     await send(method="initialized", params={})
     cursor = None
     seen, choices = set(), {}

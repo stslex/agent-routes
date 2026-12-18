@@ -17,7 +17,7 @@ The default package and `#agent-routes` select the same derivation. The default 
 
 ## Update the panel and MCP together
 
-The Linux Qt panel and MCP server use the same packaged route queue. To try the branch before a tagged release, run `nix run --refresh github:stslex/agent-routes/codex/mac-roadmap -- panel`. For a persistent install, update the pinned source revision or flake input, rebuild the profile and restart the panel and host. Check `agent-routes hosts` for registrations pointing to an older store path. Existing route limits control parallelism, including when a route has more members than slots.
+The Linux Qt panel and MCP server use the same packaged route queue. To run the [0.5 release](https://github.com/stslex/agent-routes/releases/tag/nix-v0.5.0), use `nix run github:stslex/agent-routes/nix-v0.5.0 -- panel`. For a persistent install, update the pinned source revision or flake input, rebuild the profile and restart the panel and host. Check `agent-routes hosts` for registrations pointing to an older store path. Existing route limits control parallelism, including when a route has more members than slots.
 
 ## Publish the Linux flake
 
@@ -30,11 +30,11 @@ The Linux Qt panel and MCP server use the same packaged route queue. To try the 
 
 The tag makes a revision addressable by Nix as soon as it is pushed. A successful CI run adds the GitHub Release with a source archive containing the locked flake and a `SHA256SUMS` file. The build job has read-only repository access. Only the release job has write access. It rechecks the tag against the tested commit, uses `gh release create --verify-tag --latest=false` and never runs the application. This workflow publishes source. It does not host a binary cache or change a user's installed revision.
 
-When preparing a release, verify the version, commit the source and lockfile, and check the release commit locally first. Push a dedicated tag when ready. For example, if the project version is `0.4.0` and this tag is unused, the commands would be
+When preparing a release, verify the version, commit the source and lockfile, and check the release commit locally first. Push a dedicated tag when ready. For example, if the project version is `0.5.0` and this tag is unused, the commands would be
 
 ```sh
-git tag -a nix-v0.4.0 -m 'Agent Routes for Nix 0.4.0'
-git push origin refs/tags/nix-v0.4.0
+git tag -a nix-v0.5.0 -m 'Agent Routes for Nix 0.5.0'
+git push origin refs/tags/nix-v0.5.0
 ```
 
 Use a separate workflow and tag family such as `macos-v*` for macOS signing and distribution. Ordinary branch pushes and macOS tags do not trigger this workflow. A failed release job leaves the tag in place. Inspect the failed check before retrying. Use a new version for a different source revision.
@@ -44,11 +44,11 @@ Use a separate workflow and tag family such as `macos-v*` for macOS signing and 
 Replace the example tag with a published tag or a reviewed commit SHA.
 
 ```sh
-nix run github:stslex/agent-routes/nix-v0.4.0 -- doctor
-nix build github:stslex/agent-routes/nix-v0.4.0#agent-routes
+nix run github:stslex/agent-routes/nix-v0.5.0 -- doctor
+nix build github:stslex/agent-routes/nix-v0.5.0#agent-routes
 ```
 
-A consuming flake can pin `inputs.agent-routes.url = "github:stslex/agent-routes/nix-v0.4.0";` and select `inputs.agent-routes.packages.x86_64-linux.default`. Review and retain the consuming lockfile. Existing callers can supply their own package set via [default.nix](../default.nix).
+A consuming flake can pin `inputs.agent-routes.url = "github:stslex/agent-routes/nix-v0.5.0";` and select `inputs.agent-routes.packages.x86_64-linux.default`. Review and retain the consuming lockfile. Existing callers can supply their own package set via [default.nix](../default.nix).
 
 ```nix
 import source {

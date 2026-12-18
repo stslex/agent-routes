@@ -10,7 +10,7 @@ Agent Routes connects your coding assistant to local worker CLIs through a stdio
 
 ## Install
 
-You need Git and a signed-in CLI for each worker you choose. Start with one. **For queue support, use a build from this checkout or a release that includes the queue.** Update the panel and the host’s MCP command together.
+You need Git and a signed-in CLI for each worker you choose. Start with one. **Route queues are available in the 0.5 releases.** Update the panel and the host’s MCP command together.
 
 ### macOS 14 or later
 
@@ -26,7 +26,7 @@ Move the extracted app or `dist/Agent Routes.app` to a stable location such as `
 
 ### Linux
 
-With Nix flakes on x86_64 Linux, run these commands from the repository root.
+With Nix flakes on x86_64 Linux, launch the [Linux release](https://github.com/stslex/agent-routes/releases/tag/nix-v0.5.0) with `nix run github:stslex/agent-routes/nix-v0.5.0 -- panel`. To build a local checkout, run these commands from the repository root.
 
 ```sh
 nix build .#agent-routes

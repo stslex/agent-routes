@@ -6,7 +6,7 @@ import posixpath
 import sys
 from contextlib import suppress
 
-from . import reports
+from . import __version__, reports
 from .activity import clean, tool_status
 from .workspace import worker_root
 
@@ -198,7 +198,7 @@ class Agent:
             "initialize",
             protocolVersion=1,
             clientCapabilities={},
-            clientInfo={"name": "agent-routes", "version": "0.4.0"},
+            clientInfo={"name": "agent-routes", "version": __version__},
         )
         if init.get("protocolVersion") != 1:
             raise ProtocolError("ACP protocol v1 is required")
