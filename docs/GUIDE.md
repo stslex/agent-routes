@@ -1,0 +1,190 @@
+# Agent Routes user guide
+
+See the [quick start](../README.md) for your first review or the [macOS guide](MACOS.md) for the native app. The examples below use the `agent-routes` command. On macOS, substitute the [CLI inside the installed bundle](MACOS.md#window-and-background-behavior). On Linux, use the installed command or `./result/bin/agent-routes` after a Nix build.
+
+- [Linux setup](#run-locally-on-linux) · [Host registration](#connect-a-host) · [Project access](#preview-and-restrict-a-project)
+- [Worker accounts](#add-a-worker) · [Model IDs](#choose-a-model) · [One-off worker selection](#let-the-host-choose-workers-for-one-call)
+- [Review workflows](#choose-a-review-workflow) · [Move presets](#move-a-route-between-linux-and-macos) · [Rename commands](#rename-a-route-or-integration)
+- [Activity and MCP tools](#monitor-and-control) · [Retry a worker](#retry-one-worker) · [Usage and findings](#inspect-local-usage-and-review-quality) · [Privacy](#boundaries)
+
+## Starter routes
+
+A fresh configuration contains the following editable examples. Check your saved members and model settings before using a command.
+
+| Skill | Implementation | Review |
+|---|---|---|
+| `$work-glm` | Hermes at high, up to three at a time | Hermes at max |
+| `$work-neon` | Antigravity at xhigh, up to two at a time | Antigravity at xhigh |
+| `$work-mixed` | One task per integration | Two independent reviews of the same snapshot |
+
+These presets are editable. A review starts fresh sessions with a read-only filesystem. The coordinator receives their reports after all sessions finish. ACP clients confirm model and effort. JSON workers display the requested values. A gateway may have different routing or limits.
+
+In **Routes**, add as many distinct integrations as you need and set the concurrent worker limit separately. With eight reviewers and a limit of two, two start and six wait. Each free slot goes to the next queued worker. All launches of that route share the slots on this machine. Other routes run independently. You can cancel waiting workers in **Activity** or through MCP.
+
+Existing routes keep their saved `limit` as the parallelism setting. Adding members leaves it unchanged. Raising the limit lets waiting workers use the new slots. Lowering it lets running workers finish before the queue admits more. Update the panel and restart the host's MCP server together before saving a larger route.
+
+## Run locally on Linux
+
+Target platform is Linux with Git, Bubblewrap, user namespaces, Bash, socat, xdg-dbus-proxy and a native client for each selected integration. The desktop uses Qt 6 and a StatusNotifierItem-compatible tray. The English Qt Quick interface follows the system palette and can use local Ryoku colors.
+
+On x86_64 Linux with flakes enabled, use the locked checkout.
+
+```sh
+nix build .#agent-routes
+./result/bin/agent-routes init
+./result/bin/agent-routes doctor
+./result/bin/agent-routes sync
+./result/bin/agent-routes panel
+```
+
+Alternatively use Python 3.12+ in a virtual environment and `pip install '.[desktop]'`. Keep your client executables on PATH. The Linux sandbox needs binaries and their dependencies under standard system directories or the Nix store. This version was exercised on NixOS with Hermes 1.0.2, Antigravity 1.5.33, OpenCode 2.5.1 and Codex CLI 0.178.0.
+
+1. In **Integrations**, edit the Hermes target to match a profile and its actual model ID. Use `default` for `~/.hermes` or the name under `~/.hermes/profiles/` for a named profile. Antigravity uses the native client login through the desktop keyring. Run the native login beforehand.
+2. In **Projects**, select an exact Git root. By default, Codex can coordinate and Hermes can use custom providers. Enable **Codex · OpenAI** for Hermes with the OpenAI API, or pin the specific integration in a strict policy. The Antigravity switch permits sending project files and review diffs to Google and starting routes from Antigravity. OpenCode and ZCode have separate host switches. Additional workers require their own grants. Enabling OpenCode workers trusts the selected global provider, including later changes to its endpoint.
+3. In **Routes**, choose the integrations, order, label and parallelism. Active routes use explicit skills in `~/.agents/skills`. The `sync` step above creates or refreshes these commands.
+4. Open **MCP hosts** and click **Install MCP** beside a detected app. Reopen the chat. Installation alone grants no new project rights. The list shows local configuration status. Check live connections in your client.
+
+### Move a route between Linux and macOS
+
+1. In **Routes**, export a saved preset and review the JSON before copying. Check the ID and public instructions for private information. The [example preset](../tests/fixtures/portable-route.json) shows exactly which fields travel.
+2. On the other machine, open the preset import in **Routes**, paste the JSON and preview it. If a route or skill already uses the ID, edit `id` in the JSON and preview again. Existing routes stay intact.
+3. Choose a different local integration for each position. Check the phase effort overrides and the local provider account before creating the route. An incompatible effort blocks import. Adjust the preset or select another integration.
+4. Open the disabled route and enable it when ready. Check **Projects** before running it. The preset carries no project grants, provider profiles or account credentials. Existing local grants still apply.
+
+The imported effort levels apply only to this route. Other routes keep their own settings. Public instructions are notes for the person importing the preset. See the [portable route contract](PORTING.md#portable-routes) for validation and compatibility details.
+
+### Rename a route or integration
+
+Open **Routes** or **Integrations** and edit the existing entry. **Display name** changes the label. **Route ID** changes the command, for example from `$work-neon` to `$work-neon-astra`. Save and refresh the host's skills. Update any scripts that refer to the old ID. **Integration ID** updates all route memberships, including disabled routes. Existing runs retain their recorded names. Neither change grants additional project access.
+
+## Inspect local usage and review quality
+
+Open **Activity → Analytics** or run `agent-routes analytics` for a summary of finished runs by route, integration, model and budget. Use `agent-routes analytics --json` for per-counter coverage, review counts and dated API estimates. Missing readings stay unknown. Analytics reads local history on demand without contacting providers.
+
+After a review unlocks, open its report in Activity to label findings or use `agent-routes findings RUN_ID WORKER` to list them with their IDs. Mark one confirmed occurrence of a defect and label other occurrences as duplicates.
+
+```sh
+agent-routes findings "$run" 1 --set "$id" confirmed
+agent-routes findings "$run" 2 --set "$other_id" duplicate
+```
+
+Use `false_positive` for a rejected finding or `unchecked` to clear a decision. Decisions stay separate from the original reports. [Accounting and evidence](PORTING.md#accounting-and-evidence) explains optional rate cards, coordinator readings and the limits of these numbers.
+
+## Connect a host
+
+| Host | User configuration | CLI alternative |
+|---|---|---|
+| Codex | `$CODEX_HOME/config.toml` or `~/.codex/config.toml` | `agent-routes register` |
+| [Antigravity](https://antigravity.google/docs/mcp/) | `~/.gemini/config/mcp_config.json` | `agent-routes register --host agy` |
+| [OpenCode 2](https://opencode.ai/docs/mcp-servers) | `$XDG_CONFIG_HOME/opencode/opencode.jsonc` or existing JSON file | `agent-routes register --host opencode` |
+| [ZCode](https://zcode.z.ai/en/docs/mcp-services) | `~/.zcode/cli/config.json` | `agent-routes register --host zcode` |
+
+Use `agent-routes hosts` to inspect detection. The installer preserves unrelated entries and comments. It stops for disabled, customized, managed or ambiguous files. If ZCode would stop loading shared servers from `~/.agents/mcp.json`, import them in ZCode first. The CLI accepts `--command /absolute/path/to/agent-routes` for a stable launcher and also synchronizes skills. For a manual registration use the same host flag on `agent-routes mcp`. The unqualified command selects the Codex host. On default projects Codex sees every host’s runs. Restricted projects limit each permitted host to its own runs. Removing a project also hides its past runs from MCP. The local panel still shows history. Processes running as the same OS user can access local files.
+
+## Add a worker
+
+- **[Antigravity](https://antigravity.google/docs/ide/extensions/acp/)** runs through `agy acp`. On macOS choose [Google login (agy) or Gemini API key](MACOS.md#antigravity-with-google-sign-in). On Linux use the native login with the desktop keyring. Check the model and effort available to that specific account.
+- **[Hermes](https://hermesagent.com/docs/user-guide/features/acp) with Codex login** on macOS uses the [Codex account relay](MACOS.md#run-codex-and-hermes-together). This shares ChatGPT quota with Codex. For API billing, turn off **Use Codex CLI login** and select the intended profile.
+- **Hermes with a profile** supports a named custom HTTPS Chat Completions provider with a key variable. For OpenAI Responses, select the profile whose `model` uses `provider: openai-api`, `api_mode: codex_responses` and `base_url: https://api.openai.com/v1`. Copy the actual `model.default` value into the integration. Provide `OPENAI_API_KEY` in the profile's `.env` or the MCP environment. This spends OpenAI API credit. Choose effort levels supported by your model for both implementation and review. For example, [GPT-5.2](https://developers.openai.com/api/docs/models/gpt-5.2) accepts `high` and `xhigh` and rejects `max`. A missing named profile blocks the launch. The OpenAI API relay respects `NO_PROXY` and supports a loopback HTTP CONNECT proxy via `HTTPS_PROXY`.
+
+- **[Codex](https://developers.openai.com/codex/noninteractive/)** uses `codex exec --json`, a file-backed Codex login, the selected model ID and explicit effort through xhigh. The isolated client mounts the login file read-only. Its shell is denied access to that directory and the network. Refresh your login in Codex if needed.
+- **OpenCode 2** uses `opencode run --standalone --format json`. Choose `provider/model` from a global OpenAI-compatible provider with an HTTPS base URL. The worker uses one Chat Completions endpoint. Provider plugins, aliases, OAuth and arbitrary request overrides are unsupported. Use default effort unless your endpoint accepts `reasoning_effort`. An extra CA bundle can be supplied with `AGENT_ROUTES_OPENCODE_CA`.
+- **[Z.ai](https://docs.z.ai/devpack/tool/opencode)** runs in OpenCode 2. Use `zai-coding-plan/model` for a Coding Plan or `zai/model` for the general API. Both use model defaults. Use the corresponding OpenCode API login or `ZAI_API_KEY`. With OpenCode 2, the relay reads the active key for that single integration using the local CLI. ZCode desktop login is separate.
+
+OpenCode workers have a generated minimal configuration. A local relay holds the real API key outside the worker. Only the selected provider and model are used. OpenCode and Codex workers start without your usual MCP servers.
+
+For an Antigravity chat, try “Use Agent Routes to run work-neon on this repository for a read-only investigation.” The same route names work across connected hosts.
+
+Try `$work-mixed review my current changes against HEAD` on a permitted project. For a feature, specify the behavior and constraints. For competing implementations ask Codex to compare two isolated candidates with identical acceptance tests.
+
+### Let the host choose workers for one call
+
+Once you select a route, the host can pick one or more of its members per call. For example, ask `$work-mixed Check the parser fix. Choose one reviewer for a small change or get two independent opinions if the compatibility risk is unclear.` The host checks the integration IDs in `routes_list` and passes the same ordered `members` list to `routes_preview` and `routes_start`. Omitting the list uses the whole route.
+
+| Goal | MCP arguments |
+|---|---|
+| Get a second opinion from one agent | `phase="review"`, one member, one goal and a Git base |
+| Investigate the same question independently | `phase="investigate"`, several explicit members and one goal |
+| Compare alternative patches | `phase="implement"`, several members, `competing=true` and one task with paths |
+| Split the work | `phase="implement"`, distinct tasks with disjoint paths in member order |
+
+This [per-call choice](PORTING.md#mcp-contract) leaves saved routes and project permissions unchanged. A targeted check is additional to any required full-team review.
+
+## Choose a review workflow
+
+In **Routes**, set when to review and how to divide attention. Existing routes keep **always** and **independent**.
+
+| Workflow | After implementation | Review mode |
+|---|---|---|
+| Small fix with focused tests | Manual, using a single-member route | Review only on request |
+| Feature spanning several concerns | Always | Specialized, for example correctness for one member and architecture for another |
+| High-risk migration | Always | Independent, with the same goal for everyone |
+
+The host integrates the patches and runs checks in either policy. With **always**, it then previews and starts a separate review by the full route against the chosen Git base. With **manual**, an explicit review request still works. A review starts fresh sessions for the requested reviewers. Every reviewer receives the entire filtered diff. Activity shows its size in bytes once the snapshot exists.
+
+Specialized roles are optional. They follow the integration ID when members move. A member without a role performs a general review. Switching back to independent review keeps the saved roles inactive.
+
+In **Integrations**, choose effort separately for implementation, investigation and review. For example, use high for investigation and xhigh for review on a model that supports both. These settings apply to workers. The coordinating host chooses its own effort.
+
+## Choose a model
+
+Open **Integrations** and choose the client and login method. Pick a model or paste the exact ID into **Model ID**. An example is a starting point. A saved default comes from local configuration. A listing tells you what the client advertises. Only a successful selector check confirms the requested model and effort for that session. None of these guarantees remaining quota. Check all three phase efforts and any route overrides before saving.
+
+| Worker | Where to get the ID |
+| --- | --- |
+| Codex or Hermes with Codex login | Use the saved Codex model or choose **Refresh models** to query [App Server model/list](https://developers.openai.com/codex/app-server/). Copy the ID alongside the display name. |
+| Antigravity | Check `agy models --help` for CLI support. Refresh reads ACP selectors using the selected login in an empty workspace. The IDs can differ between logins. |
+| Hermes profile | Use `default` for the main profile. Copy `model.default` from its config.yaml for Responses. Custom providers also allow compatible model IDs from their provider configuration. |
+| OpenCode | Use a compatible global `provider/model` entry. Keep all segments in nested IDs. |
+| Z.ai | Paste `zai-coding-plan/<id>` for the Coding Plan or `zai/<id>` for separate API billing. |
+
+Opening the form reads local settings only. Refresh may contact the account provider and consume quota. Manual IDs remain editable offline. For CLI output use `agent-routes models codex` or `agent-routes models hermes --profile default`. Add `--refresh` only when you intend to query the client. Discovery never sends the project or an inference prompt.
+
+## Retry one worker
+
+Select a failed worker in **Activity** after its run finishes. **Retry worker** shows the original recipient and the next step. The previous request may already have incurred charges. Ask the original coordinating host to call `routes_retry_preview` with run ID, worker number and the exact original task (goal, title and ordered paths). The application retains a digest of those inputs. If the task is unavailable, request a new plan for separate approval.
+
+Review the billing source, recipient, model, effort and scope. On explicit approval only, call `routes_retry` with the same arguments, preview ID and `confirmed=true`. The preview expires after ten minutes. Reuse the same confirmation after a lost reply. A single child runs in a fresh workspace and links to the original. No successful sibling is called again. The old review remains incomplete. Check each attempt separately in Activity. Legacy attempts without a verified identity and changed inputs require a fresh plan.
+
+The supervisor compares the Git tree, a digest of worker-visible file bytes, paths and executable bits, and for review the resolved base tree and exact filtered diff digest. It checks grants again before dispatch. Credentials, prompts and repositories are excluded from the retry record. The current Antigravity keyring account cannot be reliably identified, so that sign-in mode requires a new separately approved run. API credentials are never fingerprinted. A recipient fingerprint identifies the configured destination, model and login mode, and can include a stable account ID when the client supplies one.
+
+## Preview and restrict a project
+
+Open **Projects**, edit a saved repository and choose a route, host and phase under **Route preview**. **Check route** shows a typical assignment using saved permissions. The MCP tool `routes_preview` checks the exact tasks, including patch paths and competing assignments. Neither preview creates a snapshot, invokes a model or reserves quota. A client login or provider quota can still fail at launch.
+
+Turn on **Strict recipient policy** (Mac **Restrict hosts and integrations**) to replace the default permissions. Select coordinating hosts and individual worker integrations separately. Empty selections deny access. Review the displayed destination before granting access. Gateway paths appear as short fingerprints because they can contain secrets. Changes to the integration ID, model, profile, login method, configured endpoint or custom CA bundle require approval again. Disabling restrictions restores the default switches. Existing projects keep their settings until edited.
+
+The desktop can grant a known destination even if its key is only available to the MCP process. Local checks can read login and provider files. Keys and raw endpoint URLs stay out of MCP results. The actual launch needs valid credentials.
+
+Refresh generated skills with `agent-routes sync` and restart the MCP client after upgrading. Pass the returned `preview_id` with the same arguments to `routes_start`. Restricted projects require it. If the plan changes, preview again and inspect the differences. The supervisor rechecks the entire group after building the snapshot and before launching workers.
+
+## Monitor and control
+
+- `agent-routes panel` opens the activity list and settings. Activity keeps every running worker visible alongside the 25 most recent runs. Select a worker to inspect its project, task, up to 100 recent tool events, context use when reported by the client, final report and patch path. You can stop an individual worker. A proposed Hermes skill is a local draft until approved in the panel. Existing skills cannot be overwritten.
+- Activity shows input and output tokens reported by Codex CLI or returned through the Hermes, OpenCode and Z.ai relays. A dash means the count is unknown. A zero is a reported value. Partial counts can survive a failed or cancelled run. Context shows how much of the context window is occupied and can decrease after compaction. Worker counts exclude the coordinating host and stay out of both bar feeds.
+- Review reports unlock together when all reviewers have stopped. If any reviewer failed, was cancelled or was interrupted, the Qt and macOS panels show **Incomplete review** with the number of successful reviewers. Check `review_incomplete`, `completed` and `count` in `routes_status` and each unlocked `routes_result` before interpreting an empty report.
+- For a quieter MCP feed, use `routes_events(compact=true)`. Keep its cursor even when the page is empty. For a review use `routes_result(compact=true)` per worker, then request the original report with `compact=false` for evidence or unrecognized output. Only a valid empty list means the reviewer reported no findings.
+- `agent-routes tray` starts the indicator without showing a window. Its badge counts running workers. The tooltip lists queued workers separately. A clock indicates that all live workers are waiting. Disable the separate tray icon in **Preferences** when using a desktop bar plugin.
+- `agent-routes bar` prints a compact JSON snapshot. Add `--watch` for line-delimited updates. The JSON field `active` includes queued workers. Count entries with `state` equal to `queued` separately to reproduce the tray count. The feed includes live workers first, then recent results. It includes route and integration labels and file basenames. Treat those as local data. Project paths, prompts, model IDs, full reports and raw errors stay out of this feed.
+- `agent-routes bar --watch --details` additionally includes project basenames, short task titles, context use and the five latest tool events per worker. Only use this feed with a trusted local display. MCP calls are identified when the client marks them. No tool arguments are shown.
+- Each task can include a single-line `title` of up to 80 characters. Choose a safe public-facing label. If omitted, the worker uses a phase or an assigned filename. Older entries show the phase and a short run ID. The monitor never uses the goal as a title.
+- `agent-routes panel --routes` opens route settings directly.
+- `agent-routes status [RUN_ID]` returns JSON. `agent-routes cancel RUN_ID [WORKER]` requests cancellation.
+### MCP tools
+
+| Step | Tools | What to keep |
+| --- | --- | --- |
+| Plan | `routes_list`, `routes_diagnose`, `routes_preview` | Integration IDs, scope, recipients and the exact plan’s preview ID |
+| Run | `routes_start`, `routes_status`, `routes_events`, `routes_cancel` | Run ID, worker numbers and event cursor |
+| Inspect | `routes_result`, `routes_propose_skill` | Full reports, reviewed patches and optional local Hermes skill drafts |
+| Recover | `routes_retry_preview`, `routes_retry` | Original task and fresh confirmation for one eligible failed worker |
+
+See the [MCP contract](PORTING.md#mcp-contract) for arguments, examples and result pagination.
+
+## Boundaries
+
+The settings file lives at `$XDG_CONFIG_HOME/agent-routes/config.json`. Reports, patches and metadata live under `$XDG_STATE_HOME/agent-routes/runs`. Defaults follow XDG. Keep these private. Delete finished run directories when no longer needed. Running jobs also have temporary working copies. Abrupt termination may leave copies behind. Native clients and model providers have their own retention policies.
+
+A worker sees a copy of tracked and non-ignored untracked material, including eligible files under `.codex-attachments/`. Common secret paths, symlinks, generated folders and files over 16 MiB are skipped. This filter cannot detect every embedded secret. Review the project before granting access. The original checkout stays outside the worker mount. Implementation workers can edit their whole copy. Patches are rejected if changes exceed assigned paths. The coordinator applies reviewed changes and runs project checks.
+
+Hermes uses a per-run profile with read-only skills and a local relay restricted to the configured model and API endpoint. Profile history and external MCP integrations are excluded. On Linux, Antigravity uses an isolated home, native login, a filtered keyring bus and network access. Read the separate [macOS worker boundary](MACOS.md#worker-boundary) for Keychain access and API login. The adapters request native file edits for implementation and decline extra approval requests. Do not treat this as a sandbox for hostile code.

@@ -6,7 +6,7 @@ For the shipped SwiftUI and AppKit interface, worker differences, and build inst
 
 1. Install the checkout in a Python 3.12+ virtual environment with `python -m pip install -e '.[desktop]'`. Use a disposable home and test projects. Avoid installing MCP entries into live clients during development.
 2. Run `agent-routes doctor`, `agent-routes hosts`, `agent-routes panel --routes` and `agent-routes bar --details`. These cover discovery, the settings editor and the menu bar data source without a model call.
-3. Reuse the [existing interface](../README.md#monitor-and-control) and Python backend. Wire up desktop launching, client discovery and local state first. Verify the permissions screen before connecting a host.
+3. Reuse the [existing interface](GUIDE.md#monitor-and-control) and Python backend. Wire up desktop launching, client discovery and local state first. Verify the permissions screen before connecting a host.
 4. Add a worker backend only after testing filesystem, network, credential and process isolation. Until then `routes_start` raises a platform error before creating a run. Keep inspection and settings available.
 5. Package and sign the macOS app independently. The [Linux flake](NIX.md) and its release job can stay unchanged.
 
@@ -48,7 +48,7 @@ Start with `discovery.host_files(host_id, home)`. It returns the selected config
 
 **Restricted projects** have a `policies[root]` entry. Its `hosts` and `workers` replace all default grants. Workers are keyed by integration ID with a digest of the local recipient configuration. The digest includes the resolved HTTPS endpoint including its path and any explicit CA bundle for relays, and the account ID for a file-backed ChatGPT login. Keys and access tokens are excluded. Native client routing, keyring identities, subscription status and remaining quota cannot be confirmed offline. A client or server environment different from the desktop may produce a different plan. Always check the host's own preview.
 
-**MCP hosts** shows installed, available, missing, managed, disabled and conflicting entries. Install only on explicit request. Preserve comments and unrelated settings, check for changes before replacing a file and stop on ambiguous, symlinked or managed destinations. See the [host paths and CLI flags](../README.md#connect-a-host). The unqualified `mcp` command selects Codex. Only on currently registered default projects may Codex see other hosts' runs. For restricted projects, all hosts need a current host grant and may only inspect or act on their own runs. This is application-level filtering. Another process running as the same OS user can access local files.
+**MCP hosts** shows installed, available, missing, managed, disabled and conflicting entries. Install only on explicit request. Preserve comments and unrelated settings, check for changes before replacing a file and stop on ambiguous, symlinked or managed destinations. See the [host paths and CLI flags](GUIDE.md#connect-a-host). The unqualified `mcp` command selects Codex. Only on currently registered default projects may Codex see other hosts' runs. For restricted projects, all hosts need a current host grant and may only inspect or act on their own runs. This is application-level filtering. Another process running as the same OS user can access local files.
 
 ## MCP contract
 
@@ -186,7 +186,7 @@ Keep one indicator process. `panel.lock` and the `show` file let a second invoca
 
 For a separate menu bar client, consume `agent-routes bar --watch --details` as one JSON document per changed line. A one-shot `bar` without flags can return `{"active":0,"failed":0,"phase":"idle","workers":[]}`.
 
-- Display all active workers first, then recent entries up to six total when space remains. `failed` counts failures and interruptions in the newest run. Group by `run` and `worker`.
+- The JSON field `active` counts all live workers. Subtract the number in state `queued` for the running count on the badge. Display running workers first, then queued workers, then recent entries up to six total when space remains. `failed` counts failures and interruptions in the newest run. Group by `run` and `worker`.
 - The base feed includes route and worker labels, phase, state, effort, action, file basename and elapsed seconds. The trusted details feed adds project basename, short task label, tool status, usage, start time and up to five recent steps. Use the phase fallback if a title is absent. Never display the goal as the title.
 - Keep prompts, raw arguments, full paths, model IDs, provider errors, reports and credentials out of the bar feed. Use the local panel for details. Keep status reading independent of Qt and provider processes.
 
