@@ -356,7 +356,7 @@ class AnalyticsTest(unittest.TestCase):
 
     def test_launch_records_integration_and_budget_from_the_approved_plan(self):
         settings = config.defaults()
-        settings.projects[str(self.home)] = True
+        settings.projects[str(self.home.resolve())] = True
         config.save(settings)
         with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
             job = jobs.start(

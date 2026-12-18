@@ -209,6 +209,14 @@ class ClientTest(unittest.TestCase):
             self.assertEqual(clients.credentials(target)[1], "direct")
             read.assert_not_called()
 
+    def test_disposable_hermes_sessions_disable_background_title_requests(self):
+        for responses in (False, True):
+            with self.subTest(responses=responses):
+                profile = clients.hermes_settings(
+                    "demo", "high", "http://127.0.0.1:31789/v1", responses=responses
+                )
+                self.assertIs(profile["auxiliary"]["title_generation"]["enabled"], False)
+
     def test_worker_settings_follow_backend_paths_and_endpoint(self):
         base = "http://127.0.0.1:31789/v1"
         profile = clients.hermes_settings("demo", "high", base)

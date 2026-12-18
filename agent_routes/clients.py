@@ -175,6 +175,8 @@ def hermes_settings(model_id, level, base, *, responses=False):
         "model": model,
         "providers": {"route": source},
         "agent": {"reasoning_effort": level},
+        # A disposable ACP session needs no paid title request after its final answer.
+        "auxiliary": {"title_generation": {"enabled": False}},
         "platform_toolsets": {"acp": ["file", "skills", "no_mcp"]},
         "memory": {"memory_enabled": False, "user_profile_enabled": False},
     }
