@@ -16,6 +16,23 @@ from agent_routes import acp, config, jobs, mac_sandbox, relay
 
 
 class MacWorkers(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "macOS process guard")
+    def test_unresponsive_acp_client_releases_the_guard_and_pipe(self):
+        async def exercise():
+            # A local fixture ignores stdin EOF and holds stdout after cancellation.
+            async with mac_sandbox.guarded(
+                ["-p", "(version 1)(allow default)", "/bin/sh", "-c", "echo ready; exec /bin/sleep 15"],
+                {}, self.home,
+            ) as proc:
+                self.assertEqual(await proc.stdout.readline(), b"ready\n")
+                agent = acp.Agent(proc, None)
+                agent.sid = "fixture"
+                await agent.close()
+            self.assertIsNotNone(proc.returncode)
+            self.assertEqual(await proc.stdout.read(), b"")
+
+        asyncio.run(asyncio.wait_for(exercise(), timeout=5))
+
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.object(config, "HOME", self.home))

@@ -248,6 +248,9 @@ class Agent:
         return reports.clean_report("".join(self.response), 128000)
 
     async def close(self):
+        # Only attempt a graceful protocol shutdown here. The surrounding
+        # sandbox owns forced teardown. Killing the macOS guard alone can
+        # leave the client holding stdout and Process.wait() blocked forever.
         if self.p.returncode is not None:
             return
         with suppress(Exception):
@@ -256,7 +259,3 @@ class Agent:
                     await self.send(method="session/cancel", params={"sessionId": self.sid})
                 self.p.stdin.close()
                 await self.p.wait()
-        if self.p.returncode is None:
-            with suppress(ProcessLookupError):
-                self.p.kill()
-            await self.p.wait()

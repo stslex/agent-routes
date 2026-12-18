@@ -81,7 +81,9 @@ def _parent(run_id, worker, task, host):
 
 
 def _check(run, saved, task, batch, *, prepare=False):
-    settings = jobs._launch_settings(run) if prepare else config.load()
+    # Compare against the original scheduling limit in all three stages.
+    # Admission still reads the current live limit.
+    settings = config.load()
     project, key = run["project"], saved["integration"]
     route = settings.routes.get(run["route"])
     if not settings.host_allowed(project, run["host"]) or not route or not route.enabled or key not in route.members:
@@ -98,7 +100,8 @@ def _check(run, saved, task, batch, *, prepare=False):
     backend = sandbox.backend()
     if hasattr(backend, "preflight"):
         backend.preflight([spec])
-    current = identity.record({**run, "timeout": settings.timeout_minutes}, spec, recipients[key], settings, batch)
+    current = identity.record({**run, "timeout": settings.timeout_minutes}, spec, recipients[key],
+                              jobs._launch_settings(run, settings), batch)
     if problem := identity.reason(saved, current):
         raise permissions.PlanError(problem + " Request a new run with separate approval.")
     return settings, spec, recipients, current
@@ -118,6 +121,21 @@ def _lock(folder):
         yield
 
 
+def claim_child(info):
+    """Do not start if a replay rolled back or replaced this pending reservation."""
+    folder = history.directory(info["parent_run"], info["parent_worker"])
+    with _lock(folder):
+        path = folder / "retry.json"
+        if not path.exists():
+            return False
+        receipt = history.read_json(path)
+        if receipt["child"] != info["id"]:
+            return False
+        if receipt.get("pending"):
+            config.write_json(path, {"child": info["id"]})
+        return True
+
+
 def _existing_child(folder):
     """Reconcile an interrupted reservation while holding the parent worker lock."""
     receipt = folder / "retry.json"
@@ -129,8 +147,8 @@ def _existing_child(folder):
         raise permissions.PlanError(INVALID)
     if not data.get("pending"):
         return child
-    # enqueue marks the receipt final before it can launch the supervisor.
-    # Only an unlaunched, partial one-worker batch can be rolled back.
+    # A supervisor must claim the receipt under this same lock before doing
+    # any work. A late process cannot claim a rolled-back reservation.
     batch = history.RUNS / child
     if batch.is_symlink() or (batch / "1").is_symlink() or (batch / "running").exists():
         raise permissions.PlanError(INVALID)
@@ -218,5 +236,7 @@ def dispatch(info, stored, batch):
         raise permissions.PlanError(INVALID)
     if any(info[k] != run[k] for k in ("phase", "project", "base", "route", "competing", "snapshot")):
         raise permissions.PlanError(INVALID)
-    _, spec, recipients, current = _check(run, saved, task, batch, prepare=True)
-    return {**info, "spec": spec, "identity": current, "credentials": recipients[spec["integration"]].credentials}
+    settings, spec, recipients, _ = _check(run, saved, task, batch, prepare=True)
+    recipient = recipients[spec["integration"]]
+    current = identity.record(info, spec, recipient, jobs._launch_settings(info, settings), batch)
+    return {**info, "spec": spec, "identity": current, "credentials": recipient.credentials}

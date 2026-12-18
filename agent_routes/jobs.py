@@ -147,7 +147,8 @@ def _check_preview(expected, current):
     raise permissions.PlanError(f"Plan changed ({', '.join(changes) or 'invalid ID'}). Call routes_preview again.")
 
 
-def _evaluate(settings, project, route, phase, tasks, base, competing, host, *, members=None, prepare=False):
+def _evaluate(settings, project, route, phase, tasks, base, competing, host, *, members=None, prepare=False,
+              cancelled=None):
     if not Path(project).is_absolute():
         raise permissions.PlanError("Provide the absolute project root")
     if phase == "review" and not base.strip():
@@ -168,7 +169,8 @@ def _evaluate(settings, project, route, phase, tasks, base, competing, host, *, 
         request,
         [settings.routes[route].model_dump(exclude={"public_instructions"}),
          [[spec["integration"], identity.target_inputs(spec["target"]), spec["level"]] for spec in specs]],
-        [policy.model_dump() if policy else None, {k: item.fingerprint for k, item in recipients.items()}],
+        [policy.model_dump() if policy else None,
+         {k: item.fingerprint for k, item in recipients.items()} | (cancelled or {})],
     )
     plan_id = ".".join(permissions.digest(section)[:32] for section in sections)
     return specs, recipients, plan_id
@@ -309,7 +311,8 @@ def enqueue(settings, project, route, phase, jobs, recipients, plan_id, host, ba
         job = batch / str(i)
         job.mkdir()
         target = spec["target"]
-        write_json(job / "spec.json", {**spec, "preview_id": plan_id})
+        write_json(job / "spec.json", {**spec, "preview_id": plan_id,
+                                       "recipient_fingerprint": recipients[spec["integration"]].fingerprint})
         write_json(
             job / "status.json",
             {
@@ -340,7 +343,7 @@ def enqueue(settings, project, route, phase, jobs, recipients, plan_id, host, ba
             "name": settings.routes[route].name,
             "project": str(project),
             "phase": phase,
-            "created": now,
+            "created": time.time(),
             "count": len(jobs),
             "timeout": settings.timeout_minutes,
             "competing": competing,
@@ -350,17 +353,20 @@ def enqueue(settings, project, route, phase, jobs, recipients, plan_id, host, ba
             **(parent or {}),
         },
     )
-    if parent:
-        folder = directory(parent["parent_run"], parent["parent_worker"])
-        write_json(folder / "retry.json", {"child": run_id})
     try:
         launch_cli("_worker", run_id)
     except OSError:
+        if parent:
+            # The caller holds the retry lock and can roll back this reservation.
+            raise permissions.PlanError("Could not start the supervisor. Retry the confirmation.") from None
         for i in range(1, len(jobs) + 1):
             folder = batch / str(i)
             (folder / "spec.json").unlink(missing_ok=True)
             event(folder, "state", state="failed", error="Could not start the supervisor.")
         raise permissions.PlanError("Could not start the supervisor. Check Activity.") from None
+    if parent:
+        folder = directory(parent["parent_run"], parent["parent_worker"])
+        write_json(folder / "retry.json", {"child": run_id})
     if settings.tray:
         launch_cli("tray")
     return status(run_id)
@@ -371,15 +377,16 @@ def _cancelled(job):
 
 
 def cancel(run_id, worker=None):
-    info = status(run_id)
     if worker is not None:
-        directory(run_id, worker)
+        # A late supervisor can look interrupted before it acquires its lock.
+        # Always record the request against the actual assignment.
+        (directory(run_id, worker) / "cancel").touch()
     else:
         # Publish one stop signal before writing per-worker markers for older supervisors.
         (directory(run_id) / "cancel").touch()
-    for w in info["workers"]:
-        if w["state"] not in DONE and (worker is None or worker == w["worker"]):
-            (directory(run_id, w["worker"]) / "cancel").touch()
+        for w in status(run_id)["workers"]:
+            if w["state"] not in DONE:
+                (directory(run_id, w["worker"]) / "cancel").touch()
     return {"id": run_id, "requested": worker or "all"}
 
 
@@ -628,9 +635,10 @@ def failure(exc):
     return f"{type(exc).__name__}. Check configuration, client login and available disk space."
 
 
-def _launch_settings(info):
+def _launch_settings(info, settings=None):
     """Pin only the scheduling field for comparison with the approved plan."""
-    settings = config.load()
+    if settings is None:
+        settings = config.load()
     key = info["route"]
     route = settings.routes.get(key)
     if route and route.limit != info.get("parallelism", route.limit):
@@ -712,11 +720,18 @@ def _prepare_group(info, folders):
     shared = info["phase"] == "review" or info["competing"]
     tasks = [Task.model_validate(spec["task"]) for spec in (saved[:1] if shared else saved)]
     settings = _launch_settings(info)
+    needed = {row["integration"] for row, folder in zip(saved, folders, strict=True)
+              if not _cancelled(folder)}
+    # Keep the original preview binding for a cancelled-only recipient, even
+    # if its login has disappeared. Never exempt a live sibling using that ID.
+    cancelled = {row["integration"]: row["recipient_fingerprint"] for row in saved
+                 if row["integration"] not in needed and "recipient_fingerprint" in row}
     specs, recipients, preview_id = _evaluate(
         settings, info["project"], info["route"], info["phase"], tasks,
         info["base"], info["competing"], info["host"], members=info.get("members"), prepare=True,
+        cancelled=cancelled,
     )
-    permissions.require(recipients)
+    permissions.require({key: recipients[key] for key in needed})
     for row in saved:
         _check_preview(row["preview_id"], preview_id)
     # Preflight the whole group. Dispatch must resolve the same identity again after admission.
@@ -765,9 +780,16 @@ async def _dispatch(batch, info, jobs, workers):
 
 async def work(run_id):
     batch = directory(run_id)
+    info = read_json(batch / "run.json")
+    if "parent_run" in info:
+        from . import retry
+
+        # Serialize startup with confirmation replay, including a coordinator
+        # exit between spawning this process and finalizing the receipt.
+        if not retry.claim_child(info):
+            return
     with (batch / "running").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        info = read_json(batch / "run.json")
         jobs = [batch / str(i) for i in range(1, info["count"] + 1)]
         try:
             if all(_cancelled(job) for job in jobs):

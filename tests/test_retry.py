@@ -268,6 +268,64 @@ class RetryTest(unittest.TestCase):
         self.launch.assert_called_once_with("_worker", child["id"])
         self.assertEqual(self.confirm(ticket, confirmed=True)["id"], child["id"])
 
+    def test_limit_only_change_before_and_after_confirmation(self):
+        self.settle_parent()
+        self.settings.routes[self.route].limit = 1
+        ticket = self.allowed_preview()
+        self.settings.routes[self.route].limit = 3
+        child = self.confirm(ticket, confirmed=True)
+        self.assertEqual(child["parallelism"], 3)
+        self.settings.routes[self.route].limit = 4
+        asyncio.run(jobs.work(child["id"]))
+        self.assertEqual(jobs.status(child["id"])["completed"], 1)
+
+    def test_launch_failure_allows_replay_without_retaining_task(self):
+        self.settle_parent()
+        ticket = self.allowed_preview()
+        self.launch.side_effect = OSError("fixture spawn failure")
+        with self.assertRaises(permissions.PlanError):
+            self.confirm(ticket, confirmed=True)
+        self.assert_no_retained_goal()
+        self.launch.reset_mock(side_effect=True)
+        self.assert_no_retry()
+        child = self.confirm(ticket, confirmed=True)
+        asyncio.run(jobs.work(child["id"]))
+        self.assertEqual(jobs.status(child["id"])["completed"], 1)
+
+    def test_replay_wins_race_against_unclaimed_supervisor(self):
+        self.settle_parent()
+        ticket = self.allowed_preview()
+        self.launch.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.confirm(ticket, confirmed=True)
+        original = history.status(self.launch.call_args.args[1])
+        self.launch.reset_mock(side_effect=True)
+        child = self.confirm(ticket, confirmed=True)
+        self.assertFalse(retry.claim_child(original))
+        self.assertFalse((history.RUNS / original["id"]).exists())
+        asyncio.run(jobs.work(child["id"]))
+        self.assertEqual(self.confirm(ticket, confirmed=True)["id"], child["id"])
+        self.assert_no_retained_goal()
+
+    def test_supervisor_claims_after_coordinator_exit(self):
+        self.settle_parent()
+        ticket = self.allowed_preview()
+        original = jobs.write_json
+
+        def interrupt(path, data):
+            if path.name == "retry.json":
+                raise KeyboardInterrupt
+            return original(path, data)
+
+        with patch.object(jobs, "write_json", interrupt), self.assertRaises(KeyboardInterrupt):
+            self.confirm(ticket, confirmed=True)
+        child = self.launch.call_args.args[1]
+        asyncio.run(jobs.work(child))
+        self.assertEqual(self.confirm(ticket, confirmed=True)["id"], child)
+        self.assertEqual(jobs.status(child)["completed"], 1)
+        self.launch.assert_called_once_with("_worker", child)
+        self.assert_no_retained_goal()
+
     def test_database_auth_label_does_not_change_auth_mode(self):
         self.recipients["neon"].auth = "Provider API key"
         self.settle_parent()

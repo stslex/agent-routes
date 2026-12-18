@@ -143,6 +143,34 @@ class QueueTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first(0, 1), 1)
         self.assertEqual(second(0, 1), 1)
 
+    def test_registration_order_survives_first_claim_lock_contention(self):
+        self.settings.routes["team"].limit = 1
+        a, b = [history.directory(self.start()) for _ in range(2)]
+        for batch in (a, b):
+            running = self.enterContext((batch / "running").open("a"))
+            fcntl.flock(running, fcntl.LOCK_EX)
+        first = self.enterContext(queueing.admission(a, "team", 1))
+        with (history.RUNS / ".queues/team/lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIsNone(first(0, 1))
+        second = self.enterContext(queueing.admission(b, "team", 1))
+        self.assertEqual(second(0, 1), 0)
+        self.assertEqual(first(0, 1), 1)
+        first(0, 0)
+        self.assertEqual(second(0, 1), 1)
+
+    def test_old_supervisor_holds_capacity_until_exit(self):
+        self.settings.routes["team"].limit = 1
+        older, newer = [history.directory(self.start(members=self.keys[:1])) for _ in range(2)]
+        data = history.read_json(older / "run.json")
+        del data["parallelism"]
+        config.write_json(older / "run.json", data)
+        with (older / "running").open("a") as running:
+            fcntl.flock(running, fcntl.LOCK_EX)
+            claim = self.enterContext(queueing.admission(newer, "team", 1))
+            self.assertEqual(claim(0, 1), 0)
+        self.assertEqual(claim(0, 1), 1)
+
     async def test_changed_limit_releases_waiters_then_drains_without_interrupting(self):
         route = self.settings.routes["team"]
         route.limit = 1
@@ -188,6 +216,42 @@ class QueueTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([w["state"] for w in result["workers"]], ["failed", "cancelled"])
         result["created"] -= 300
         self.assertEqual(panel.worker_row(result, result["workers"][1])["duration"], 0)
+
+    async def test_cancel_before_slow_supervisor_acquires_lock(self):
+        run = self.start(members=self.keys[:2])
+        path = history.directory(run) / "run.json"
+        data = history.read_json(path)
+        data["created"] -= 30
+        config.write_json(path, data)
+        self.assertEqual(history.status(run)["workers"][1]["state"], "interrupted")
+        server.routes_cancel(run, 2)
+        await jobs.work(run)
+        self.assertEqual(self.started, [(run, 1)])
+        self.assertEqual(history.status(run)["workers"][1]["state"], "cancelled")
+
+    async def test_cancelled_client_failure_does_not_block_sibling(self):
+        run = self.start(members=self.keys[:2])
+        server.routes_cancel(run, 2)
+
+        def assess(key, target, *, prepare=False):
+            item = self.resolve(key, target, prepare=prepare)
+            if key == self.keys[1]:
+                item.issue = "Missing client"
+                item.fingerprint = ""
+            return item
+
+        with patch.object(permissions, "resolve", assess):
+            await jobs.work(run)
+        self.assertEqual(self.started, [(run, 1)])
+        self.assertEqual(history.status(run)["workers"][1]["state"], "cancelled")
+
+    async def test_cancelled_assignment_does_not_exempt_live_sibling_on_same_integration(self):
+        run = self.start(phase="investigate", members=self.keys[:1], tasks=[jobs.Task(goal="check")] * 2)
+        server.routes_cancel(run, 2)
+        with patch.object(permissions, "resolve", return_value=permissions.Recipient("Other", "Changed")):
+            await jobs.work(run)
+        self.assertEqual(self.started, [])
+        self.assertEqual([w["state"] for w in history.status(run)["workers"]], ["failed", "cancelled"])
 
     async def test_fifo_between_runs_reaps_dead_owner_and_leaves_other_routes_free(self):
         self.settings.routes["team"].limit = 1
