@@ -18,6 +18,7 @@ from pydantic import Field, field_validator
 from . import activity, clients, config, discovery, history, sandbox, workspace
 from .acp import Agent, ProtocolError
 from .activity import clean
+from .cli_events import MAX_TOKENS, TOKEN_SUBSETS, token_counts
 from .config import Schema, Target, write_json
 from .history import DONE, directory, read_json, status
 
@@ -260,6 +261,36 @@ def decide(run_id, worker, accept):
     event(job, "state", proposal="saved" if accept else "dismissed")
 
 
+def _record_tokens(current, data):
+    """Fold an ordered worker stream once, ignoring already recorded ordinals."""
+    summary = current.get("tokens")
+    if not isinstance(summary, dict) or type(summary.get("turns")) is not int:
+        summary = {"turns": 0, "partial": False}
+    last = summary["turns"]
+    turn = data.get("turn")
+    if type(turn) is not int or not last < turn <= MAX_TOKENS:
+        return None
+
+    delta = token_counts(data)
+    gap = turn != last + 1
+    summary["turns"] = turn
+    if gap:
+        summary["partial"] = True
+    for total, subset in TOKEN_SUBSETS.items():
+        if total in delta:
+            summary[total] = summary.get(total, 0) + delta[total]
+        else:
+            summary["partial"] = True
+        # A subset needs the same turn coverage as its total. Keep unpaired
+        # readings in the journal only, even if a later turn supplies both.
+        if gap or total not in delta or subset not in delta or (last and subset not in summary):
+            summary.pop(subset, None)
+        else:
+            summary[subset] = summary.get(subset, 0) + delta[subset]
+    current["tokens"] = summary
+    return {"turn": turn, **delta}
+
+
 def event(job, kind, **data):
     now = time.time()
     current = read_json(job / "status.json")
@@ -270,6 +301,10 @@ def event(job, kind, **data):
         elif data.get("state") in DONE:
             current["finished_at"] = now
         current.update(data)
+    elif kind == "tokens":
+        data = _record_tokens(current, data)
+        if data is None:
+            return
     elif kind == "ready":
         current.update(confirmed=True, state="working")
     elif kind == "tool":
@@ -279,6 +314,7 @@ def event(job, kind, **data):
         current["usage"] = data
     elif kind == "permission_denied":
         current["blocked_requests"] = current.get("blocked_requests", 0) + 1
+    history.mark_partial_tokens(current)
     current["updated"] = now
     write_json(job / "status.json", current)
     with (job.parent / "events.jsonl").open("a") as log:

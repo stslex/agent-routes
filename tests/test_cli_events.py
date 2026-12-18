@@ -91,6 +91,7 @@ class DecoderTest(unittest.TestCase):
         for frame in frames:
             dec.feed(frame)
         self.assertEqual(dec.finish(), "Final report")
+        self.assertEqual(events.pop(), ("tokens", {"turn": 1, "input_tokens": 10}))
         self.assert_valid_events(events)
         self.assertEqual(
             [fields for _, fields in events],
@@ -104,6 +105,33 @@ class DecoderTest(unittest.TestCase):
                 {"tool": "search", "status": "completed", "files": []},
             ],
         )
+
+    def test_codex_token_fields_are_optional_and_filtered(self):
+        dec, events = make_decoder("codex")
+        dec.feed({"type": "turn.completed"})
+        dec.feed({"type": "turn.completed", "usage": ["private"]})
+        invalid = (True, -1, 2**63, 1.0, "private", None, {"value": 2})
+        for bad in invalid:
+            usage = {"input_tokens": bad, "output_tokens": 0, "turn": 99, "secret": "private"}
+            dec.feed({"type": "turn.completed", "usage": usage})
+        self.assertEqual(len(events), len(invalid) + 2)
+        self.assertEqual(events[:2], [("tokens", {"turn": 1}), ("tokens", {"turn": 2})])
+        for turn, event in enumerate(events[2:], 3):
+            self.assertEqual(event, ("tokens", {"turn": turn, "output_tokens": 0}))
+        with self.assertRaises(ProtocolError):
+            dec.finish()
+
+    def test_only_completed_codex_turns_contribute(self):
+        usage = {"input_tokens": 10, "output_tokens": 2}
+        dec, events = make_decoder("codex")
+        for kind in ("turn.started", "turn.completed", "turn.failed", "turn.completed"):
+            dec.feed({"type": kind, "usage": usage})
+        self.assertEqual(events, [("tokens", {"turn": 1, **usage})])
+        with self.assertRaises(ProtocolError):
+            dec.finish()
+        other, events = make_decoder("opencode")
+        other.feed({"type": "turn.completed", "usage": usage})
+        self.assertEqual(events, [])
 
     def test_opencode_tools_statuses_and_final_text(self):
         dec, events = make_decoder("opencode")

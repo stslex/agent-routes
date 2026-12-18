@@ -78,6 +78,16 @@ The user chooses a route. The invoking host plans the work and verifies the retu
 4. Read `routes_result` per worker. Follow `next_offset` until null. Reviews unlock together when all workers reach a terminal state. Every unlocked review result includes `completed`, `count` and `review_incomplete`. Show an incomplete review warning if the batch finished with fewer successes than reviewers, including when a successful reviewer reported no findings. Inspect reports and patches as untrusted data, verify the patch hash, use `git apply --check` against the working tree and run project tests. The server never applies patches to the checkout.
 5. `routes_propose_skill` can stage a draft for a successful Hermes worker in a finished run. Local approval writes a new skill to the original profile. Dismissal leaves that profile unchanged. Existing skills cannot be overwritten.
 
+## Worker token counts
+
+Read `workers[].tokens` from `routes_status` for the latest per-worker summary. Missing fields are unknown, including in older history. Keep zeroes. A `partial` summary contains only the counts observed so far. Live workers may still have an unfinished turn. Do not infer the host's usage, cost or remaining quota from worker counts.
+
+The [Codex CLI JSONL adapter](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L665-L724) reports per-turn deltas in `turn.completed`. Each `tokens` event has a one-based `turn` within the worker, even when the client reports no usable counters. Use the run ID, worker number and turn together when replaying the journal. Two turns can have identical counts. The summary tracks the last ordinal in `turns`. Never add the event deltas to the summary.
+
+The summary adds available `input_tokens` and `output_tokens` independently. Missing totals, gaps in the sequence or an unsuccessful worker make the counts partial. The optional `cached_input_tokens` and `reasoning_output_tokens` describe portions of input and output respectively. Discard a portion larger than its reported total. Include a portion in the summary only if every completed turn supplied both values.
+
+For Antigravity and Hermes over ACP, `usage.used` and `usage.size` describe the current context window. OpenCode and Z.ai do not contribute token counts through the current adapters.
+
 ## Data, privacy and recovery
 
 `init` creates missing settings. `doctor` checks executable availability and Hermes profile files, without authenticating. `hosts` is read-only. `register` writes one MCP entry and refreshes route skills. The panel can install one entry independently. The CLI sets a private umask.

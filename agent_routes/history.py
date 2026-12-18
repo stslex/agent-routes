@@ -31,6 +31,12 @@ def directory(run_id, number=None):
     return root
 
 
+def mark_partial_tokens(worker):
+    tokens = worker.get("tokens")
+    if isinstance(tokens, dict) and worker["state"] in ("failed", "cancelled", "interrupted"):
+        tokens["partial"] = True
+
+
 def status(run_id):
     batch = directory(run_id)
     info = read_json(batch / "run.json")
@@ -55,6 +61,7 @@ def status(run_id):
             for w in jobs:
                 if w["state"] not in DONE:
                     w["state"] = "interrupted"
+                    mark_partial_tokens(w)
     info["workers"] = jobs
     info["finished"] = all(w["state"] in DONE for w in jobs)
     info["completed"] = sum(w["state"] == "done" for w in jobs)

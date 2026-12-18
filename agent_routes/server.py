@@ -70,7 +70,10 @@ def routes_start(
 
 @server.tool(annotations=read)
 def routes_status(run_id: RunID | None = None, limit: Annotated[int, Field(ge=1, le=50)] = 10) -> dict:
-    """Inspect one run or the latest batches, including workers, active tools, errors and completion counts."""
+    """Inspect workers, active tools, errors and completion counts.
+    Optional worker tokens cover completed Codex CLI turns. Respect partial counts and
+    missing fields. Usage describes context occupancy. Host consumption is unknown.
+    """
     if run_id:
         require_access(run_id)
         return jobs.status(run_id)

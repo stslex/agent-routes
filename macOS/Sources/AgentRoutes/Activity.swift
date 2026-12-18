@@ -180,6 +180,7 @@ struct Inspector: View {
                     field("Worker", "\(worker.name)  ·  \(worker.model ?? "—")  ·  \(worker.effort)")
                     field("Run", "\(worker.phase.capitalized)  ·  \(worker.completed)/\(worker.count) done  ·  \(worker.run)")
                     field("Started", Date(timeIntervalSince1970: worker.started).formatted())
+                    field("Tokens", store.details?.tokenSummary ?? worker.tokenSummary ?? "—")
                     if let root = store.details?.root { field("Project", root) }
                 }
                 if worker.size > 0 {

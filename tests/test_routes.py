@@ -3,12 +3,15 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
 from agent_routes import config, history, jobs, workspace
 from agent_routes.acp import Agent, ProtocolError
+from agent_routes.cli_events import Decoder
 from agent_routes.jobs import Task
 
 
@@ -98,6 +101,143 @@ class Case(unittest.TestCase):
         self.assertNotIn("review_incomplete", jobs.status(run))
         self.assertEqual(jobs.result(run, 1), {"report": "example", "next_offset": None})
         self.assertEqual(jobs.result(run, 2), jobs.status(run)["workers"][1])
+
+    def token_worker(self, number=1):
+        run = f"{number:016x}"
+        worker = history.RUNS / run / "1"
+        worker.mkdir(parents=True)
+        config.write_json(
+            worker.parent / "run.json", {"id": run, "count": 1, "created": time.time()}
+        )
+        config.write_json(worker / "status.json", {"worker": 1, "state": "working"})
+        return run, worker
+
+    def test_token_deltas_and_replay(self):
+        run, worker = self.token_worker()
+        delta = {
+            "input_tokens": 10,
+            "output_tokens": 4,
+            "cached_input_tokens": 0,
+            "reasoning_output_tokens": 2,
+        }
+        # Replay the same two equal turns with a fresh decoder for the same worker.
+        for _ in range(2):
+            decoder = Decoder("codex", partial(jobs.event, worker))
+            for _turn in range(2):
+                decoder.feed({"type": "turn.completed", "usage": {**delta, "extra": "private"}})
+        rows = jobs.events(run, 0, 10)["events"]
+        for row in rows:
+            row.pop("time")
+        self.assertEqual(rows, [dict(event="tokens", worker=1, turn=i, **delta) for i in (1, 2)])
+        jobs.event(worker, "state", state="done")
+        tokens = jobs.status(run)["workers"][0]["tokens"]
+        expected = {key: 2 * value for key, value in delta.items()}
+        self.assertEqual(tokens, {"turns": 2, "partial": False, **expected})
+
+    def test_token_validation_and_partial_coverage(self):
+        run, worker = self.token_worker()
+        for turn in (None, True, 0, -1, 1.5, "1", 2**63):
+            jobs.event(worker, "tokens", turn=turn)
+        jobs.event(
+            worker,
+            "tokens",
+            turn=1,
+            input_tokens=True,
+            output_tokens=-1,
+            cached_input_tokens=2**63,
+            reasoning_output_tokens=1.0,
+            extra="private",
+        )
+        (row,) = jobs.events(run, 0, 10)["events"]
+        self.assertEqual(set(row), {"time", "worker", "event", "turn"})
+        self.assertEqual(jobs.status(run)["workers"][0]["tokens"], {"turns": 1, "partial": True})
+        jobs.event(
+            worker, "tokens", turn=2, input_tokens=2**63 - 1, output_tokens=0, cached_input_tokens=3
+        )
+        self.assertEqual(
+            jobs.status(run)["workers"][0]["tokens"],
+            {"turns": 2, "partial": True, "input_tokens": 2**63 - 1, "output_tokens": 0},
+        )
+
+    def test_token_subsets_require_matching_totals(self):
+        run, worker = self.token_worker()
+        decoder = Decoder("codex", partial(jobs.event, worker))
+        invalid = {
+            "input_tokens": 10,
+            "cached_input_tokens": 50,
+            "output_tokens": 5,
+            "reasoning_output_tokens": 6,
+        }
+        decoder.feed({"type": "turn.completed", "usage": invalid})
+        row = jobs.events(run, 0, 1)["events"][0]
+        self.assertNotIn("cached_input_tokens", row)
+        self.assertNotIn("reasoning_output_tokens", row)
+        self.assertEqual(
+            jobs.status(run)["workers"][0]["tokens"],
+            {"turns": 1, "partial": False, "input_tokens": 10, "output_tokens": 5},
+        )
+
+        run, worker = self.token_worker(2)
+        jobs.event(worker, "tokens", turn=1, cached_input_tokens=50, output_tokens=5)
+        self.assertEqual(jobs.events(run, 0, 1)["events"][0]["cached_input_tokens"], 50)
+        jobs.event(
+            worker, "tokens", turn=2, input_tokens=10, cached_input_tokens=10, output_tokens=5
+        )
+        self.assertEqual(
+            jobs.status(run)["workers"][0]["tokens"],
+            {"turns": 2, "partial": True, "input_tokens": 10, "output_tokens": 10},
+        )
+
+    def test_null_token_summary_does_not_hide_interrupted_worker(self):
+        run, worker = self.token_worker()
+        config.write_json(worker / "status.json", {"worker": 1, "state": "working", "tokens": None})
+        config.write_json(worker.parent / "run.json", {"id": run, "count": 1, "created": 0})
+        self.assertEqual(history.status(run)["workers"][0]["state"], "interrupted")
+        jobs.event(worker, "tokens", turn=1, input_tokens=10, output_tokens=0)
+        self.assertTrue(history.status(run)["workers"][0]["tokens"]["partial"])
+
+    def test_optional_token_coverage_and_skipped_turn(self):
+        run, worker = self.token_worker()
+        for turn in (1, 2, 3, 5):
+            extra = {} if turn == 2 else {"cached_input_tokens": 1}
+            jobs.event(
+                worker,
+                "tokens",
+                turn=turn,
+                input_tokens=3,
+                output_tokens=1,
+                reasoning_output_tokens=1,
+                **extra,
+            )
+            tokens = jobs.status(run)["workers"][0]["tokens"]
+            self.assertEqual("cached_input_tokens" in tokens, turn == 1)
+            self.assertEqual("reasoning_output_tokens" in tokens, turn < 5)
+            self.assertEqual(tokens["partial"], turn == 5)
+        self.assertEqual(
+            tokens, {"turns": 5, "partial": True, "input_tokens": 12, "output_tokens": 4}
+        )
+
+    def test_unfinished_token_accounting_and_legacy_history(self):
+        for number, state in enumerate(("failed", "cancelled", "interrupted"), 1):
+            with self.subTest(state=state):
+                run, worker = self.token_worker(number)
+                agent = Agent(None, partial(jobs.event, worker))
+                for used in (40, 5):
+                    agent.update({"sessionUpdate": "usage_update", "used": used, "size": 100})
+                self.assertNotIn("tokens", history.status(run)["workers"][0])
+                jobs.event(worker, "tokens", turn=1, input_tokens=3, output_tokens=1)
+                if state == "interrupted":
+                    path = worker.parent / "run.json"
+                    config.write_json(path, {**history.read_json(path), "created": 0})
+                else:
+                    jobs.event(worker, "state", state=state)
+                entry = history.status(run)["workers"][0]
+                self.assertEqual(entry["state"], state)
+                self.assertEqual(entry["usage"], {"used": 5, "size": 100})
+                self.assertEqual(
+                    entry["tokens"],
+                    {"turns": 1, "partial": True, "input_tokens": 3, "output_tokens": 1},
+                )
 
     def test_no_external_fallback(self):
         self.settings.projects[str(self.repo)] = False

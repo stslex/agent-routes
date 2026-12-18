@@ -54,7 +54,7 @@ struct Step: Decodable {
 }
 
 struct Details: Decodable {
-    let root, report, draft, patch, sha256, issue: String?
+    let root, report, draft, patch, sha256, issue, tokenSummary: String?
     let steps: [Step]?
     let changed: [String]?
     let total: Int?
@@ -62,7 +62,7 @@ struct Details: Decodable {
 
 struct Worker: Decodable, Identifiable {
     let key, run, name, host, project, route, task, phase, state, effort: String
-    let model, tool, error, proposal: String?
+    let model, tool, error, proposal, tokenSummary: String?
     let worker, count, completed, used, size, duration: Int
     let live, locked: Bool
     let started: Double
@@ -219,7 +219,8 @@ final class Store: ObservableObject {
             }
             if page == .activity, let worker = selected,
                worker.live || details == nil || worker.state != lastState ||
-                worker.locked != lastLocked || worker.proposal != lastProposal {
+                worker.locked != lastLocked || worker.proposal != lastProposal ||
+                worker.tokenSummary != lastTokenSummary {
                 await inspect(worker)
             }
         } catch { issue = error.localizedDescription }
@@ -228,6 +229,7 @@ final class Store: ObservableObject {
     private var lastState = ""
     private var lastLocked = false
     private var lastProposal: String?
+    private var lastTokenSummary: String?
     func inspect(_ worker: Worker) async {
         do {
             let info: Details = try await engine.call("inspect", worker.args)
@@ -236,6 +238,7 @@ final class Store: ObservableObject {
                 lastState = worker.state
                 lastLocked = worker.locked
                 lastProposal = worker.proposal
+                lastTokenSummary = worker.tokenSummary
             }
         } catch { issue = error.localizedDescription }
     }

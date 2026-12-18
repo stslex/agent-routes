@@ -162,6 +162,7 @@ class TestBar(unittest.TestCase):
                 tool="mcp",
                 tool_status="in_progress",
                 usage={"used": 20, "size": 80},
+                tokens={"turns": 1, "input_tokens": 123, "output_tokens": 0, "partial": False},
                 error="private",
             )
             folder = Path(tmp) / key
@@ -187,10 +188,13 @@ class TestBar(unittest.TestCase):
             path.write_text(
                 "x" * 70000 + "\n" + "".join(event(i) for i in range(7)) + '{"event":"tool"'
             )
-            self.assertNotIn("task", bar.summarize([batch], 1050)["workers"][0])
+            compact = bar.summarize([batch], 1050)["workers"][0]
+            self.assertNotIn("task", compact)
+            self.assertNotIn("tokens", compact)
             data = bar.summarize([batch], 1050, details=True)
             self.assertNotIn("private", json.dumps(data))
             first, old = data["workers"]
+            self.assertNotIn("tokens", first)
             self.assertEqual(
                 (first["project"], first["task"]), ("repository", "Polish the search overlay")
             )

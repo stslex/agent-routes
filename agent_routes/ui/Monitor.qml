@@ -197,7 +197,8 @@ Item {
             }
             Item {
                 id: strip
-                y: sub.y+sub.height+21; width: parent.width; height: 72
+                y: sub.y+sub.height+21; width: parent.width
+                height: tokensSummary.y + tokensSummary.height + 16
                 Rectangle { width: parent.width; height: 1; color: Skin.hair }
                 ActivityGlyph {
                     y: 22; width: 24; height: width; ink: Skin.accent
@@ -215,7 +216,7 @@ Item {
                         : (view.progress.completed ?? 0) + " of " + (view.progress.count ?? 0) + " workers done"
                 }
                 Type {
-                    id: usage; anchors.right: parent.right; y: 15
+                    id: usage; objectName: "workerContext"; anchors.right: parent.right; y: 15
                     font.pixelSize: 11; color: Skin.quiet
                     text: view.row.size ? "Context   " + Number(view.row.used).toLocaleString(Qt.locale("en_US"),"f",0)
                         + " / " + Number(view.row.size).toLocaleString(Qt.locale("en_US"),"f",0) : "Context unavailable"
@@ -232,6 +233,18 @@ Item {
                             Behavior on color { ColorAnimation { duration: 280 } }
                         }
                     }
+                }
+                Type {
+                    id: tokensLabel
+                    y: 60; font.pixelSize: 11; color: Skin.quiet
+                    text: "Tokens"
+                }
+                Type {
+                    id: tokensSummary
+                    objectName: "workerTokensSummary"
+                    x: tokensLabel.width + 10; y: tokensLabel.y; width: parent.width - x
+                    font.pixelSize: 11; wrapMode: Text.Wrap
+                    text: view.detail.tokenSummary ?? view.row.tokenSummary ?? "—"
                 }
             }
             Row {

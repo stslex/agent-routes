@@ -54,13 +54,22 @@ class SessionTest(unittest.TestCase):
             )
         key = run["id"]
         worker = jobs.directory(key, 1)
+        for turn in (1, 2):
+            jobs.event(worker, "tokens", turn=turn, input_tokens=2**63 - 1, output_tokens=0)
         jobs.event(worker, "state", state="done")
         config.write_json(worker / "result.json", {"report": "Private findings"})
         rows = self.session.handle({"action": "activity"})["workers"]
         self.assertEqual(rows[0]["worker"], 2)
         self.assertEqual(rows[0]["host"], "Antigravity")
+        self.assertEqual(rows[0]["tokenSummary"], "—")
+        self.assertEqual(rows[1]["tokenSummary"], "18,446,744,073,709,551,614 in  ·  0 out")
+        self.assertNotIn("tokens", rows[1])
         self.assertNotIn("private", json.dumps(rows).lower())
         self.assertNotIn("report", panel.inspect(key, 1))
+        # Inspect can receive a completion before the next activity refresh.
+        jobs.event(jobs.directory(key, 2), "tokens", turn=1, input_tokens=0)
+        details = self.session.handle({"action": "inspect", "run": key, "worker": 2})
+        self.assertEqual(details["tokenSummary"], "Partial  ·  0 in  ·  — out")
         self.session.handle({"action": "stopRun", "run": key, "worker": 2})
         self.assertTrue((jobs.directory(key, 2) / "cancel").exists())
         jobs.event(jobs.directory(key, 2), "state", state="cancelled")

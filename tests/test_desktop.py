@@ -351,3 +351,39 @@ class PanelTest(unittest.TestCase):
         with patch("sys.platform", "darwin"):
             self.panel.refresh_colors()
             self.assertEqual(self.panel.colors, {})
+
+    def test_activity_tokens_are_distinct_from_context(self):
+        from PySide6.QtCore import QObject
+
+        self.panel.resize(870, 540)
+        settings = self.panel.settings
+        settings.projects[str(self.home)] = True
+        config.save(settings)
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
+            key = jobs.start("work-glm", self.home, "investigate", [jobs.Task(goal="check")])["id"]
+        worker = jobs.directory(key, 1)
+        jobs.event(worker, "usage", used=42000, size=200000)
+        self.panel.refresh()
+        self.app.processEvents()
+        summary = self.root.findChild(QObject, "workerTokensSummary")
+        context = self.root.findChild(QObject, "workerContext")
+        self.assertTrue(summary.isVisible())
+        self.assertEqual(summary.property("text"), "—")
+        self.assertEqual(context.property("text"), "Context   42,000 / 200,000")
+
+        jobs.event(
+            worker, "tokens", turn=1, input_tokens=125400, output_tokens=14820,
+            cached_input_tokens=98300, reasoning_output_tokens=0,
+        )
+        self.panel.refresh()
+        self.app.processEvents()
+        self.assertEqual(
+            summary.property("text"), "125,400 in (98,300 cached)  ·  14,820 out (0 reasoning)"
+        )
+        self.assertFalse(summary.property("truncated"))
+        jobs.event(worker, "tokens", turn=2, input_tokens=0)
+        jobs.event(worker, "state", state="failed")
+        self.panel.refresh()
+        self.app.processEvents()
+        self.assertEqual(summary.property("text"), "Partial  ·  125,400 in  ·  14,820 out")
+        self.assertEqual(context.property("text"), "Context   42,000 / 200,000")

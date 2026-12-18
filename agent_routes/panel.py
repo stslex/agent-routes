@@ -19,10 +19,29 @@ def run_progress(run):
     }
 
 
+def token_summary(tokens):
+    """Format exact Python integers before crossing the Qt and Swift bridges."""
+    if not isinstance(tokens, dict):
+        return "—"
+
+    def count(key):
+        value = tokens.get(key)
+        return f"{value:,}" if type(value) is int and value >= 0 else None
+
+    incoming, outgoing = count("input_tokens"), count("output_tokens")
+    cached, reasoning = count("cached_input_tokens"), count("reasoning_output_tokens")
+    if not any((incoming, outgoing, cached, reasoning)):
+        return "—"
+    parts = ["Partial"] if tokens.get("partial") else []
+    parts.append(f"{incoming or '—'} in" + (f" ({cached} cached)" if cached else ""))
+    parts.append(f"{outgoing or '—'} out" + (f" ({reasoning} reasoning)" if reasoning else ""))
+    return "  ·  ".join(parts)
+
+
 def worker_row(run, worker):
     live = worker["state"] not in history.DONE
     end = worker.get("finished_at") or worker["updated"]
-    return {
+    row = {
         **worker,
         # Only live icons use the last step. The inspector reads its own timeline.
         **activity.details(run, worker, include_steps=live),
@@ -37,6 +56,8 @@ def worker_row(run, worker):
         "duration": max(0, int(end - run["created"])),
         **run_progress(run),
     }
+    row["tokenSummary"] = token_summary(row.pop("tokens", None))
+    return row
 
 
 def save(settings, group, key, operation, data, original=None):
@@ -94,6 +115,7 @@ def inspect(run_id, number):
         return {"issue": "The run is no longer available."}
     steps, total = activity.event_window(run_id, number)
     data = {"steps": steps, "total": total, "root": run["project"], **run_progress(run)}
+    data["tokenSummary"] = token_summary(worker.get("tokens"))
     if worker["state"] != "done" or data["locked"]:
         return data
     try:

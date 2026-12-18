@@ -12,10 +12,15 @@ MAX_PATH = 4096
 MAX_CHANGES = 1024
 MAX_TOOLS = 128
 MAX_ID = 512
+MAX_TOKENS = (1 << 63) - 1
 
 KINDS = frozenset({"codex", "opencode"})
 TERMINAL = frozenset({"completed", "failed"})
 FILE_TOOLS = frozenset({"read", "edit", "write", "delete", "move"})
+TOKEN_SUBSETS = {
+    "input_tokens": "cached_input_tokens",
+    "output_tokens": "reasoning_output_tokens",
+}
 
 STATUS_MAP = {
     "completed": "completed",
@@ -138,6 +143,21 @@ def _codex_files(changes) -> list[str]:
     )
 
 
+def token_counts(usage) -> dict[str, int]:
+    """Keep only recognized nonnegative i64 counts, including explicit zeroes."""
+    if not isinstance(usage, dict):
+        return {}
+    counters: dict[str, int] = {}
+    for total, subset in TOKEN_SUBSETS.items():
+        value = usage.get(total)
+        if type(value) is int and 0 <= value <= MAX_TOKENS:
+            counters[total] = value
+        part = usage.get(subset)
+        if type(part) is int and 0 <= part <= counters.get(total, MAX_TOKENS):
+            counters[subset] = part
+    return counters
+
+
 def _opencode_files(tool_input) -> list[str]:
     if not isinstance(tool_input, dict):
         return []
@@ -159,6 +179,7 @@ class Decoder:
         self._report: str | None = None
         self._error: str | None = None
         self._tools: dict[str, tuple[str, tuple[str, ...]]] = {}
+        self._turns = 0
 
     def feed(self, frame: dict) -> None:
         """Consume one decoded JSON line."""
@@ -205,6 +226,12 @@ class Decoder:
             return
         if event_type == "error":
             self._error = "Worker reported an error"
+            return
+        if event_type == "turn.completed":
+            # One exec stream per worker. Codex reports per-turn deltas without
+            # a required turn ID, so even an empty completion takes an ordinal.
+            self._turns += 1
+            self.emit("tokens", turn=self._turns, **token_counts(frame.get("usage")))
             return
         if event_type not in ("item.started", "item.completed"):
             return
