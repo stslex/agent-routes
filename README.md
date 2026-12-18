@@ -106,6 +106,28 @@ Specialized roles are optional. They follow the integration ID when members move
 
 In **Integrations**, choose effort separately for implementation, investigation and review. For example, use high for investigation and xhigh for review on a model that supports both. These settings apply to workers. The coordinating host chooses its own effort.
 
+## Choose a model
+
+Open **Integrations** and choose the client and login method. Pick a model or paste the exact ID into **Model ID**. An example is a starting point. A saved default comes from local configuration. A listing tells you what the client advertises. Only a successful selector check confirms the requested model and effort for that session. None of these guarantees remaining quota. Check all three phase efforts and any route overrides before saving.
+
+| Worker | Where to get the ID |
+| --- | --- |
+| Codex or Hermes with Codex login | Use the saved Codex model or choose **Refresh models** to query [App Server model/list](https://developers.openai.com/codex/app-server/). Copy the ID alongside the display name. |
+| Antigravity | Check `agy models --help` for CLI support. Refresh reads ACP selectors using the selected login in an empty workspace. The IDs can differ between logins. |
+| Hermes profile | Use `default` for the main profile. Copy `model.default` from its config.yaml for Responses. Custom providers also allow compatible model IDs from their provider configuration. |
+| OpenCode | Use a compatible global `provider/model` entry. Keep all segments in nested IDs. |
+| Z.ai | Paste `zai-coding-plan/<id>` for the Coding Plan or `zai/<id>` for separate API billing. |
+
+Opening the form reads local settings only. Refresh may contact the account provider and consume quota. Manual IDs remain editable offline. For CLI output use `agent-routes models codex` or `agent-routes models hermes --profile default`. Add `--refresh` only when you intend to query the client. Discovery never sends the project or an inference prompt.
+
+## Retry one worker
+
+Select a failed worker in **Activity** after its run finishes. **Retry worker** shows the original recipient and the next step. The previous request may already have incurred charges. Ask the original coordinating host to call `routes_retry_preview` with run ID, worker number and the exact original task (goal, title and ordered paths). The application retains a digest of those inputs. If the task is unavailable, request a new plan for separate approval.
+
+Review the billing source, recipient, model, effort and scope. On explicit approval only, call `routes_retry` with the same arguments, preview ID and `confirmed=true`. The preview expires after ten minutes. Reuse the same confirmation after a lost reply. A single child runs in a fresh workspace and links to the original. No successful sibling is called again. The old review remains incomplete. Check each attempt separately in Activity. Legacy attempts without a verified identity and changed inputs require a fresh plan.
+
+The supervisor compares the Git tree, a digest of worker-visible file bytes, paths and executable bits, and for review the resolved base tree and exact filtered diff digest. It checks grants again before dispatch. Credentials, prompts and repositories are excluded from the retry record. The current Antigravity keyring account cannot be reliably identified, so that sign-in mode requires a new separately approved run. API credentials are never fingerprinted. A recipient fingerprint identifies the configured destination, model and login mode, and can include a stable account ID when the client supplies one.
+
 ## Preview and restrict a project
 
 Open **Projects**, edit a saved repository and choose a route, host and phase under **Route preview**. **Check route** shows a typical assignment using saved permissions. The MCP tool `routes_preview` checks the exact tasks, including patch paths and competing assignments. Neither preview creates a snapshot, invokes a model or reserves quota. A client login or provider quota can still fail at launch.

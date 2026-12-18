@@ -55,7 +55,6 @@ struct Dashboard: View {
                 }
             }
         }
-        .frame(minWidth: 890, minHeight: 540)
     }
 
     private func item(_ page: Page, badge: Int = 0) -> some View {
@@ -84,28 +83,11 @@ struct Activity: View {
 
     @ViewBuilder private var content: some View {
         if store.snapshot.workers.isEmpty {
-            VStack(spacing: 24) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96)
-                VStack(spacing: 8) {
-                    Text("Ready for your first run").font(.title.weight(.semibold))
-                    Text("Set up a route, then call it from your MCP host.").foregroundStyle(.secondary)
+            GeometryReader { viewport in
+                ScrollView {
+                    welcome.frame(maxWidth: .infinity).frame(minHeight: viewport.size.height)
                 }
-                VStack(spacing: 0) {
-                    link(.targets, "Choose a client and model", "\(store.catalog.targets.count) integrations")
-                    Divider()
-                    link(.projects, "Allow a Git repository", "\(store.catalog.projects.count) projects")
-                    Divider()
-                    link(.hosts, "Connect an MCP host", "\(store.hosts.filter { $0.state == "installed" }.count) installed")
-                    Divider()
-                    link(.routes, "Review route commands", "\(store.catalog.routes.values.filter(\.enabled).count) enabled")
-                }
-                .padding(.horizontal, 16).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 16))
-                .frame(maxWidth: 420)
-                if let route = store.catalog.routes.keys.sorted().first(where: { store.catalog.routes[$0]?.enabled == true }) {
-                    Text("$\(route) review my changes against HEAD")
-                        .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         } else {
             HSplitView {
                 List(selection: Binding(get: { store.selection }, set: { id in
@@ -129,6 +111,31 @@ struct Activity: View {
                 }
             }
             .searchable(text: $search, placement: .toolbar, prompt: "Filter workers")
+        }
+    }
+
+    private var welcome: some View {
+        VStack(spacing: 24) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96)
+            VStack(spacing: 8) {
+                Text("Ready for your first run").font(.title.weight(.semibold))
+                Text("Set up a route, then call it from your MCP host.").foregroundStyle(.secondary)
+            }
+            VStack(spacing: 0) {
+                link(.targets, "Choose a client and model", "\(store.catalog.targets.count) integrations")
+                Divider()
+                link(.projects, "Allow a Git repository", "\(store.catalog.projects.count) projects")
+                Divider()
+                link(.hosts, "Connect an MCP host", "\(store.hosts.filter { $0.state == "installed" }.count) installed")
+                Divider()
+                link(.routes, "Review route commands", "\(store.catalog.routes.values.filter(\.enabled).count) enabled")
+            }
+            .padding(.horizontal, 16).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 16))
+            .frame(maxWidth: 420)
+            if let route = store.catalog.routes.keys.sorted().first(where: { store.catalog.routes[$0]?.enabled == true }) {
+                Text("$\(route) review my changes against HEAD")
+                    .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+            }
         }
     }
 
@@ -183,11 +190,11 @@ struct Inspector: View {
                     Spacer()
                     Text(worker.elapsed).monospacedDigit()
                     if worker.live {
-                        Button("Stop", role: .destructive) { store.perform("stop", worker.args) }
+                        Button("Stop worker", role: .destructive) { store.perform("stop", worker.args) }
                         if worker.count > 1 {
-                            Button("Stop Run") { stopBatch = true }
+                            Button("Stop all workers in this run") { stopBatch = true }
                                 .confirmationDialog("Stop all workers in this run?", isPresented: $stopBatch) {
-                                    Button("Stop Run", role: .destructive) { store.perform("stopRun", worker.args) }
+                                    Button("Stop all workers in this run", role: .destructive) { store.perform("stopRun", worker.args) }
                                 }
                         }
                     }
@@ -214,9 +221,13 @@ struct Inspector: View {
                 if store.details?.locked ?? worker.locked {
                     Label("Findings unlock when all reviewers finish.", systemImage: "lock").foregroundStyle(.secondary)
                 } else if store.details?.review_incomplete ?? worker.review_incomplete ?? false {
-                    Label("Incomplete review · \(completed)/\(count)", systemImage: "exclamationmark.triangle")
+                    Label("\(completed) of \(count) reviewers completed successfully", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 }
+                if let missing = store.details?.missingReviewers {
+                    Text("Missing results · " + missing).foregroundStyle(.secondary)
+                }
+                RetryView(worker: worker, store: store)
                 if let info = store.details {
                     if let draft = info.draft {
                         Divider()
@@ -304,42 +315,74 @@ struct Inspector: View {
     }
 }
 
+enum IndicatorLayout {
+    // Padding, header, dividers and footer, plus room for the optional update button.
+    static func controlsHeight(hasUpdate: Bool) -> CGFloat { hasUpdate ? 134 : 104 }
+    static let minimumBodyHeight: CGFloat = 50
+
+    static func contentSize(in visibleFrame: NSRect, below anchor: NSRect,
+                            rowCount: Int, hasUpdate: Bool) -> NSSize {
+        let body = rowCount == 0 ? minimumBodyHeight : min(415, CGFloat(rowCount) * 88)
+        let desiredHeight = controlsHeight(hasUpdate: hasUpdate) + body
+        let belowButton = min(anchor.minY, visibleFrame.maxY) - visibleFrame.minY
+        // Leave room for the arrow and AppKit's popover chrome, in addition to the content.
+        return NSSize(width: max(1, min(350, floor(visibleFrame.width - 24))),
+                      height: max(1, min(desiredHeight, floor(belowButton - 32))))
+    }
+}
+
 struct Indicator: View {
     @ObservedObject var store: Store
     @ObservedObject var updates: Updates
+
     var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Text(store.catalog.name).font(.headline)
-                Spacer()
-                Text("\(store.snapshot.active) active").foregroundStyle(.secondary)
-                Button { store.reveal(.preferences) } label: { Image(systemName: "gearshape") }
-                    .buttonStyle(.plain).help("Settings")
+        GeometryReader { viewport in
+            let minimumHeight = IndicatorLayout.controlsHeight(hasUpdate: updates.available != nil)
+                + IndicatorLayout.minimumBodyHeight
+            // Usually only the worker list scrolls. If the screen cannot fit even
+            // the controls and a short list viewport, let the entire panel scroll.
+            ScrollView {
+                panel.frame(height: max(viewport.size.height, minimumHeight))
             }
+        }
+    }
+
+    private var panel: some View {
+        let rows = store.snapshot.menu
+        return VStack(spacing: 8) {
+            HStack {
+                Text(store.catalog.name).font(.headline).lineLimit(1)
+                Spacer()
+                Text("\(store.snapshot.active) active").foregroundStyle(.secondary).lineLimit(1)
+                Button { store.reveal(.preferences) } label: { Image(systemName: "gearshape") }
+                    .buttonStyle(.plain).help("Settings").accessibilityLabel("Settings")
+            }.layoutPriority(1)
             Divider()
-            if store.snapshot.menu.isEmpty {
-                Label("No recent activity", systemImage: "moon.zzz").foregroundStyle(.secondary).padding(.vertical, 16)
+            if rows.isEmpty {
+                Label("No recent activity", systemImage: "moon.zzz").foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     VStack(spacing: 1) {
-                        ForEach(store.snapshot.menu) { worker in
+                        ForEach(rows) { worker in
                             Button { store.select(worker); store.reveal(.activity) } label: {
                                 WorkerLine(worker: worker)
                             }.buttonStyle(.plain).help("Inspect worker")
-                            if worker.id != store.snapshot.menu.last?.id { Divider() }
+                            if worker.id != rows.last?.id { Divider() }
                         }
                     }.padding(.trailing, 4)
-                }.frame(height: min(415, CGFloat(store.snapshot.menu.count * 88)))
+                }.frame(maxHeight: .infinity)
             }
             if let release = updates.available {
                 Button("Update to \(release.version)…") { store.reveal(.preferences) }
+                    .lineLimit(1).layoutPriority(1)
             }
             Divider()
             HStack {
                 Button("Open Activity") { store.reveal(.activity) }.keyboardShortcut(.return)
                 Spacer()
                 Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
-            }
-        }.padding(14).frame(width: 350)
+            }.lineLimit(1).layoutPriority(1)
+        }.padding(14).frame(maxWidth: .infinity)
     }
 }

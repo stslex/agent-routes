@@ -1,7 +1,9 @@
 """Run the shipped MCP server, supervisor and Seatbelt worker on a disposable dirty tree."""
 
+import fcntl
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -19,6 +21,8 @@ int main(int argc, char **argv) {
     if (!fread(input, 1, sizeof(input)-1, stdin)) return 1;
     if (!strstr(input, "snapshot MCP") || getenv("DO_NOT_PASS") || getenv("GEMINI_API_KEY")) return 2;
     if (access(".env", F_OK) == 0 || access(".git", F_OK) == 0) return 3;
+    for (int i = 1; i < argc; i++)
+        if (strcmp(argv[i], "fixture-fail") == 0) return 6;
     if (strstr(input, "please wait")) sleep(60);
     if (strstr(input, "review fixture")) {
         if (access(".agent-routes.diff", R_OK) || fopen("file.txt", "a")) return 4;
@@ -54,6 +58,62 @@ def check_presets(env):
     route = after["routes"].pop(key)
     assert not route["enabled"] and route["members"] == ["neon", "glm"]
     assert after == before and json.loads(exported) == json.loads(text)
+
+
+def interrupt_panel(env, home):
+    """Opt-in test of a disposable UI process while a supervised client is active."""
+    app = CLI.parents[2] / "MacOS/AgentRoutes"
+    lock = home / ".local/state/agent-routes/panel.lock"
+    panel = subprocess.Popen([app, "-automatic", "NO"], env=env, cwd="/")
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            assert panel.poll() is None
+            if lock.is_file():
+                with lock.open("rb") as stream:
+                    try:
+                        fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        return
+            time.sleep(0.1)
+        raise AssertionError("The test panel never acquired its own lock")
+    finally:
+        if panel.poll() is None:
+            panel.terminate()
+        try:
+            panel.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            panel.kill()
+            panel.wait()
+
+
+def retry_failed_reviewer(tool, project):
+    task = {"goal": "review fixture", "title": "Fixture review"}
+    args = {"route": "pair", "project": str(project), "phase": "review", "tasks": [task]}
+    preview = tool("preview", **args)
+    parent = tool("start", **args, preview_id=preview["preview_id"])
+
+    def finish(run):
+        deadline = time.monotonic() + 25
+        while not run["finished"] and time.monotonic() < deadline:
+            time.sleep(0.2)
+            run = tool("status", run_id=run["id"])
+        assert run["finished"]
+        return run
+
+    original = finish(parent)
+    assert [worker["state"] for worker in original["workers"]] == ["done", "failed"]
+    assert original["review_incomplete"]
+    request = {"run_id": parent["id"], "worker": 2, "task": task}
+    ticket = tool("retry_preview", **request)
+    assert ticket["allowed"], ticket
+    request.update(preview_id=ticket["preview_id"], confirmed=True)
+    child = tool("retry", **request)
+    assert tool("retry", **request)["id"] == child["id"]
+    assert child["parent_run"] == parent["id"] and child["parent_worker"] == 2
+    assert child["count"] == 1 and child["workers"][0]["integration"] == "fail"
+    assert finish(child)["workers"][0]["state"] == "failed"
+    assert tool("status", run_id=parent["id"]) == original
 
 
 def main(home):
@@ -99,6 +159,8 @@ def main(home):
     )
     data["targets"]["test"] = {"name": "Fixture", "kind": "codex", "model": "fixture"}
     data["routes"]["test"] = {"name": "Test", "members": ["test"]}
+    data["targets"]["fail"] = {"name": "Failure", "kind": "codex", "model": "fixture-fail"}
+    data["routes"]["pair"] = {"name": "Pair", "members": ["test", "fail"]}
     path.write_text(json.dumps(data))
     check_presets(env)
     run(CLI, "register")
@@ -139,6 +201,7 @@ def main(home):
         )
         proc.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
         assert str(project) in tool("list")["projects"]
+        test_panel = os.getenv("TEST_PANEL_UI") == "1"
         for phase in ("implement", "review", "investigate"):
             task = {
                 "goal": "please wait" if phase == "investigate" else phase + " fixture"
@@ -153,6 +216,11 @@ def main(home):
             deadline = time.monotonic() + 25
             while not batch["finished"] and time.monotonic() < deadline:
                 if phase == "investigate" and batch["workers"][0]["state"] == "working":
+                    if test_panel:
+                        interrupt_panel(env, home)
+                        assert tool("status", run_id=key)["workers"][0]["state"] == "working"
+                        print("The fixture worker survived panel termination.")
+                        test_panel = False
                     tool("cancel", run_id=key, worker=1)
                 time.sleep(0.25)
                 batch = tool("status", run_id=key)
@@ -171,13 +239,15 @@ def main(home):
                     )
                     run("git", "apply", "--check", str(patch))
             assert source.read_text() == "dirty\n"
+        retry_failed_reviewer(tool, project)
         proc.stdin.close()
         assert proc.wait(timeout=10) == 0
     assert json.loads(run(CLI, "bar", "--details"))["active"] == 0
     usage = json.loads(run(CLI, "analytics", "--json"))
     assert usage["routes"]["test"]["runs"] == 3
-    assert usage["integrations"]["test"]["unscored_reports"] == 1
-    print("Bundled MCP passed registration, implementation, review and cancellation.")
+    assert usage["routes"]["pair"]["runs"] == 2
+    assert usage["integrations"]["test"]["unscored_reports"] == 2
+    print("Bundled MCP passed registration, implementation, review, cancellation and single-worker retry.")
 
 
 if __name__ == "__main__":

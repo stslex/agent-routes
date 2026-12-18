@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -214,6 +215,105 @@ int main(int argc, char **argv) {
         with patch.dict(os.environ, {"PRIVATE_TEST_KEY": "hidden"}):
             asyncio.run(run(False))
             asyncio.run(run(True))
+
+    def test_google_and_api_modes_never_fall_back(self):
+        user = self.root / "user"
+        job = self.root / "job"
+        (job / "workspace").mkdir(parents=True)
+        target = config.defaults().targets["neon"]
+        keys = {"GEMINI_API_KEY": "fixture", "GOOGLE_API_KEY": "unused"}
+
+        @asynccontextmanager
+        async def capture(args, env, cwd):
+            self.assertNotIn("GOOGLE_API_KEY", env)
+            if target.google_login:
+                self.assertNotIn("GEMINI_API_KEY", env)
+                self.assertEqual(env["HOME"], str(user))
+                directory = Path(args[args.index("--gemini-dir") + 1])
+                self.assertEqual(directory.parent.parent, cwd.parent)
+                self.assertIn("com.apple.SecurityServer", args[args.index("-p") + 1])
+            else:
+                self.assertEqual(env["GEMINI_API_KEY"], "fixture")
+                self.assertNotEqual(env["HOME"], str(user))
+                self.assertNotIn("--gemini-dir", args)
+                self.assertNotIn("com.apple.SecurityServer", args[args.index("-p") + 1])
+            yield "mock"
+
+        async def check():
+            async with mac_sandbox.launch(job, target, "high", False, None) as proc:
+                self.assertEqual(proc, "mock")
+
+        with (
+            patch.object(config, "HOME", user),
+            patch.dict(os.environ, keys),
+            patch.object(mac_sandbox.discovery, "binary", return_value="/example/agy"),
+            patch.object(mac_sandbox, "guarded", capture),
+            patch.object(mac_sandbox, "verify_antigravity") as verify,
+        ):
+            asyncio.run(check())
+            verify.assert_not_called()
+            target.google_login = True
+            with self.assertRaisesRegex(ValueError, "agy login"):
+                asyncio.run(check())
+            with patch.object(
+                mac_sandbox,
+                "google_paths",
+                return_value=(user / "scope", user / "login"),
+            ):
+                asyncio.run(check())
+            verify.assert_called_with("/example/agy")
+
+    def test_google_login_boundary_with_synthetic_files(self):
+        user = self.root / "user"
+        scope = user / "Library/Application Support/Antigravity/credential-user-scope"
+        login = user / "Library/Keychains/login.keychain-db"
+        other = login.with_name("other")
+        for file in (scope, login, other):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("fixture\n")
+        with patch.object(config, "HOME", user):
+            for enabled in (False, True):
+                # Substitute cat so we can exercise the process filter with
+                # synthetic data without ever opening the system Keychain.
+                with patch.object(mac_sandbox, "SECURITY", "/bin/cat"):
+                    opts = mac_sandbox.profile(
+                        self.home,
+                        self.tree,
+                        "/bin/bash",
+                        False,
+                        antigravity=True,
+                        google_login=enabled,
+                    )
+                probe = """
+                    if read item < "$1"; then exit 1; fi
+                    if /bin/cat "$2"; then exit 2; fi
+                    if read item < "$3"; then echo scope; fi
+                    /bin/cat "$1"
+                """
+                result = subprocess.run(
+                    [
+                        mac_sandbox.SANDBOX,
+                        *opts,
+                        "/bin/bash",
+                        "-c",
+                        probe,
+                        "test",
+                        login,
+                        other,
+                        scope,
+                    ],
+                    cwd=self.tree,
+                    check=False,
+                    env={"HOME": str(user)},
+                    timeout=5,
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode == 0, enabled)
+                self.assertEqual(result.stdout, b"scope\nfixture\n" if enabled else b"")
+            login.unlink()
+            login.symlink_to(other)
+            with self.assertRaisesRegex(ValueError, "agy login"):
+                mac_sandbox.google_paths()
 
     def test_preflight_happens_before_run_creation(self):
         settings = config.defaults()

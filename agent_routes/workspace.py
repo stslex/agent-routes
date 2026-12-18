@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 from . import discovery
+from .config import write_json
 
 # Virtual path inside worker isolation, independent of the host checkout.
 PROJECT_ROOT = "/project"
@@ -56,6 +57,7 @@ SENSITIVE = re.compile(
     r"(?i)(^\.env|^secrets?\.|^service.account|^keystore\.|\.(key|pem|pfx|p12|jks|keystore|kdbx|der|crt|gpg)$)"
 )
 MAX_FILE = 16 * 1024**2
+PREPARED_INPUTS = Path("index.git") / "prepared-inputs.json"
 
 
 def safe(name: str):
@@ -113,7 +115,7 @@ def split(raw):
     return [s for s in raw.decode().split("\0") if s]
 
 
-def index(root: Path, tree: Path):
+def index(root: Path, tree: Path, *, raw_digest=None):
     repo = root / "index.git"
     if not repo.exists():
         git(root, "init", "--bare", "--template=", str(repo))
@@ -129,6 +131,15 @@ def index(root: Path, tree: Path):
                 if p.stat().st_size > MAX_FILE:
                     raise ValueError("Worker produced an oversized file")
                 names.append(rel.encode())
+    if raw_digest is not None:
+        # Git may normalize line endings via .gitattributes. Bind the actual
+        # worker bytes independently, with unambiguous per-path framing.
+        for name in sorted(names):
+            path = tree / os.fsdecode(name)
+            raw_digest.update(name + b"\0")
+            raw_digest.update(b"x" if path.stat().st_mode & 0o111 else b"-")
+            with path.open("rb") as stream:
+                raw_digest.update(hashlib.file_digest(stream, "sha256").digest())
     git(root, "read-tree", "--empty", env=env)
     if names:
         git(root, "update-index", "--add", "-z", "--stdin", env=env, data=b"\0".join(names) + b"\0")
@@ -138,10 +149,12 @@ def index(root: Path, tree: Path):
 def prepare(batch, project, review_base):
     src = batch / "source"
     snapshot(project, src)
-    start = index(batch, src)
+    raw_digest = hashlib.sha256()
+    start = index(batch, src, raw_digest=raw_digest)
+    base_tree = diff_sha256 = None
     if review_base:
         (src / ".agent-routes.diff").touch(exist_ok=False)
-        commit = (
+        base_tree = (
             git(project, "rev-parse", "--verify", "--end-of-options", review_base + "^{tree}")
             .decode()
             .strip()
@@ -150,7 +163,9 @@ def prepare(batch, project, review_base):
             git(project, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
         )
         env = {"GIT_DIR": str(batch / "index.git"), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
-        changed = split(git(batch, "diff", "--name-only", "--no-renames", "-z", commit, start, env=env))
+        changed = split(
+            git(batch, "diff", "--name-only", "--no-renames", "-z", base_tree, start, env=env)
+        )
         names = [
             name
             for name in changed
@@ -163,23 +178,30 @@ def prepare(batch, project, review_base):
         ]
         if not names:
             raise ValueError("No reviewable changes. Select a different review base.")
+        digest = hashlib.sha256()
         with (batch / "changes.diff").open("wb") as out:
             for n in range(0, len(names), 80):
                 paths = [":(literal)" + k for k in names[n : n + 80]]
-                out.write(
-                    git(
-                        batch,
-                        "diff",
-                        "--no-ext-diff",
-                        "--no-textconv",
-                        "--no-renames",
-                        commit,
-                        start,
-                        "--",
-                        *paths,
-                        env=env,
-                    )
+                chunk = git(
+                    batch,
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    base_tree,
+                    start,
+                    "--",
+                    *paths,
+                    env=env,
                 )
+                out.write(chunk)
+                digest.update(chunk)
+        diff_sha256 = digest.hexdigest()
+    write_json(
+        batch / PREPARED_INPUTS,
+        {"snapshot": start, "source_sha256": raw_digest.hexdigest(),
+         "base_tree": base_tree, "diff_sha256": diff_sha256},
+    )
     return start
 
 

@@ -36,7 +36,19 @@ def main():
     findings.add_argument("run")
     findings.add_argument("worker", type=int)
     findings.add_argument("--set", nargs=2, metavar=("ID", "DECISION"))
-    for name in ("_panel", "hosts", "tray", "doctor", "sync", "init"):
+    models = sub.add_parser("models", help="Read model IDs locally unless --refresh is supplied")
+    models.add_argument("kind", choices=("codex", "hermes", "agy", "zai", "opencode"))
+    models.add_argument("--profile", default="default")
+    models.add_argument("--codex-login", action="store_true")
+    models.add_argument("--google-login", action="store_true")
+    models.add_argument("--refresh", action="store_true", help="May contact your provider and consume quota")
+    doctor = sub.add_parser("doctor")
+    doctor.add_argument("--integration", help="Saved Antigravity integration ID")
+    doctor.add_argument("--host", choices=["agy", "codex", "opencode", "zcode"], default="agy",
+                        help="Coordinating host to check (default: agy)")
+    doctor.add_argument("--project", help="Saved project root for grant checks")
+    doctor.add_argument("--json", action="store_true", help="Print Antigravity checks as JSON")
+    for name in ("_panel", "hosts", "tray", "sync", "init"):
         sub.add_parser(name)
     for name in ("status", "cancel", "_worker"):
         p = sub.add_parser(name)
@@ -48,6 +60,12 @@ def main():
             p.add_argument("worker", type=int, nargs="?")
     args = parser.parse_args()
     action = args.action
+    if action == "models":
+        from .models import discover
+
+        print(json.dumps(discover(args.kind, profile=args.profile, codex_login=args.codex_login,
+                                  google_login=args.google_login, refresh=args.refresh), indent=2))
+        return
     if action in ("analytics", "findings"):
         from . import analytics, panel
 
@@ -140,8 +158,18 @@ def main():
             hosts.install(args.host, command)
         config.sync_skills()
     elif action == "doctor":
-        info = config.load()
-        print("Settings", config.CONFIG, " | Projects", len(info.projects))
+        from . import diagnostics
+
+        if args.json:
+            result = diagnostics.test_connection(args.integration, args.project, select_default=True, host=args.host)
+            print(json.dumps(result, indent=2))
+            return
+        try:
+            info = config.load()
+        except (OSError, ValueError, RecursionError):
+            print("Saved settings could not be loaded. Review the Agent Routes configuration.")
+            return
+        print("Projects", len(info.projects))
         try:
             tools = sandbox.backend().REQUIRED_TOOLS
         except ValueError as exc:
@@ -150,14 +178,29 @@ def main():
         for binary in (*tools, "git", "hermes", *(spec.binary for spec in hosts.SPECS)):
             print(binary, "found" if discovery.which(binary) else "missing")
         for key, t in info.targets.items():
-            ready = (
-                t.kind != "hermes"
-                or (discovery.hermes_profile(config.HOME, t.profile) / "config.yaml").is_file()
-            )
-            if t.codex_login:
-                ready = (discovery.codex_home(config.HOME) / "auth.json").is_file()
+            try:
+                ready = (
+                    t.kind != "hermes"
+                    or (discovery.hermes_profile(config.HOME, t.profile) / "config.yaml").is_file()
+                )
+                if t.codex_login:
+                    ready = (discovery.codex_home(config.HOME) / "auth.json").is_file()
+            except OSError:
+                ready = False
             levels = " ".join(f"{phase}={t.level(phase)}" for phase in ("implement", "investigate", "review"))
-            print(key, t.kind, levels, "configured" if ready else "profile missing")
+            print(key, t.kind, levels, "settings saved · login and quota unverified" if ready else "profile missing")
+        integrations = (
+            [args.integration] if args.integration is not None
+            else [key for key, target in info.targets.items() if target.kind == "agy"]
+        )
+        for integration in integrations:
+            result = diagnostics.test_connection(integration, args.project, settings=info, host=args.host)
+            label = integration if integration in info.targets else "Antigravity"
+            print(f"\n{label} · {result['environment']['platform']} · local checks")
+            for check in result["checks"]:
+                print(f"{check['id']} [{check['status']}] {check['detail']}")
+                if check["repair"]:
+                    print("  " + check["repair"])
     else:
         response = (
             jobs.cancel(args.run_id, args.worker)

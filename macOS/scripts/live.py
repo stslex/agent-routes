@@ -12,7 +12,7 @@ from pathlib import Path
 import mcp
 
 
-async def check(root, app, model, phase):
+async def check(root, app, model, phase, agy):
     project = root / "Sample code"
     project.mkdir()
     cli = Path(app).resolve() / "Contents/Resources/engine/agent-routes"
@@ -24,7 +24,7 @@ async def check(root, app, model, phase):
         "XDG_CONFIG_HOME": str(root / "config"),
         "XDG_STATE_HOME": str(root / "state"),
     }
-    if "CODEX_HOME" in os.environ:
+    if not agy and "CODEX_HOME" in os.environ:
         env["CODEX_HOME"] = os.environ["CODEX_HOME"]
 
     def run(*cmd):
@@ -52,10 +52,11 @@ async def check(root, app, model, phase):
     before = run("git", "status", "--porcelain")
     settings = root / "config/agent-routes/config.json"
     settings.parent.mkdir(parents=True)
-    kinds = ["codex", "hermes"]
+    kinds = ["agy"] if agy else ["codex", "hermes"]
+    route = "work-neon" if agy else "pair"
     config = {
-        "projects": {str(project): False},
-        "access": {str(project): ["codex"]},
+        "projects": {str(project): agy},
+        "access": {} if agy else {str(project): ["codex"]},
         "tray": False,
         "timeout_minutes": 3,
         "targets": {
@@ -64,12 +65,13 @@ async def check(root, app, model, phase):
                 "kind": k,
                 "model": model,
                 "codex_login": k == "hermes",
-                "effort": "low",
-                "deep": "low",
+                "google_login": agy,
+                "effort": "xhigh" if agy else "low",
+                "deep": "xhigh" if agy else "low",
             }
             for k in kinds
         },
-        "routes": {"pair": {"name": "Pair", "members": kinds}},
+        "routes": {route: {"name": route, "members": kinds}},
     }
     settings.write_text(json.dumps(config))
     server = mcp.StdioServerParameters(command=str(cli), args=["mcp"], env=env, cwd="/")
@@ -100,7 +102,7 @@ async def check(root, app, model, phase):
                 }
             ]
         batch = await tool(
-            "start", project=str(project), route="pair", tasks=tasks, phase=phase
+            "start", project=str(project), route=route, tasks=tasks, phase=phase
         )
         key = batch["id"]
         previous = []
@@ -129,7 +131,7 @@ async def check(root, app, model, phase):
                     if e["worker"] == n and e["event"] == "tool"
                 ],
             )
-        assert batch["completed"] == 2
+        assert batch["completed"] == len(kinds)
         for n, k in enumerate(kinds, 1):
             result = await tool("result", run_id=key, worker=n)
             assert marker in result["report"], f"{k} returned no marker"
@@ -150,11 +152,16 @@ async def check(root, app, model, phase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Uses your Codex CLI login and model quota for two real workers."
+        description="Uses your Codex or Google login and real model quota."
     )
     parser.add_argument("app", type=Path)
     parser.add_argument("phase", choices=["implement", "review"])
     parser.add_argument("--model", required=True)
+    parser.add_argument(
+        "--agy", action="store_true", help="Run Antigravity with Google OAuth"
+    )
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        asyncio.run(check(Path(folder).resolve(), args.app, args.model, args.phase))
+        asyncio.run(
+            check(Path(folder).resolve(), args.app, args.model, args.phase, args.agy)
+        )

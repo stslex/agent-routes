@@ -24,9 +24,14 @@ Item {
         { key: "false_positive", label: "False positive" }
     ]
     property double now: Date.now()/1000
-    property bool stopping: false
+    property string pendingStop: ""
+    property bool showsRetryPreview: false
     property int tab: 0
     readonly property string current: row.key || ""
+    readonly property bool canStopWorker: !!row.live
+    readonly property bool canStopRun: (progress.count ?? row.count ?? 0) > 1
+        && rows.some(w => w.run === row.run && w.live)
+    readonly property bool canShowRetryPreview: row.state === "failed" && !row.live
     readonly property bool showReviewMeta: row.phase === "review"
     readonly property string reviewMetaText: {
         const role = Skin.roleLabel(row.review_role) || "General"
@@ -40,13 +45,20 @@ Item {
         if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1).replace(/\.0$/, "") + " KB"
         return (bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, "") + " MB"
     }
-    onVisibleChanged: if (visible) now = Date.now()/1000
+    onVisibleChanged: {
+        if (visible) now = Date.now()/1000
+        else pendingStop = ""
+    }
+    onCanStopWorkerChanged: if (!canStopWorker && pendingStop === "stop") pendingStop = ""
+    onCanStopRunChanged: if (!canStopRun && pendingStop === "stopRun") pendingStop = ""
+    onCanShowRetryPreviewChanged: if (!canShowRetryPreview) showsRetryPreview = false
     onDetailChanged: {
         if (visible && ((tab === 2 && !detail.draft) || (tab === 1 && detail.report === undefined)))
             tab = 0
     }
     onCurrentChanged: {
-        stopping = false
+        pendingStop = ""
+        showsRetryPreview = false
         findingIssue = ""
         tab = 0
         if (scroll) scroll.contentY = 0
@@ -75,13 +87,22 @@ Item {
             app.notify(error)
         }
     }
+    function requestStop(action) {
+        if (!(action === "stop" ? canStopWorker : canStopRun)) return
+        if (pendingStop !== action) {
+            pendingStop = action
+            return
+        }
+        pendingStop = ""
+        run(action)
+    }
     function run(action) {
         const error = app.bridge.perform(row.run, row.worker, action)
         if (error) app.notify(error)
         else {
-            stopping = false
             if (action === "accept" || action === "reject") tab = 0
-            app.notify(({copy:"Patch path copied",stop:"Stop requested",accept:"Saved to Hermes",
+            app.notify(({copy:"Patch path copied",stop:"Stop requested for this worker",
+                         stopRun:"Stop requested for all workers in this run",accept:"Saved to Hermes",
                          reject:"Draft dismissed"})[action])
         }
     }
@@ -225,27 +246,57 @@ Item {
             }
             Mark { y: 26; icon: 3; ink: Skin.quiet }
             Type {
-                x: 26; y: 24; height: 22; width: controls.x-x-8; showFull: true
+                x: 26; y: 24; height: 22; width: parent.width - x; showFull: true
                 text: [view.row.project || "Project", view.row.route, view.row.host].filter(Boolean).join("    /    ")
                 color: Skin.quiet; font.pixelSize: 12
             }
-            Row {
+            Flow {
                 id: controls
-                anchors.right: parent.right; y: 19; spacing: 6
-                Button { visible: !!view.row.live && view.stopping; text: "Keep"; plain: true
-                    onClicked: view.stopping = false }
+                width: parent.width; y: 52; spacing: 6
+                function dismissStop() {
+                    const button = view.pendingStop === "stopRun" ? stopRun : stopWorker
+                    view.pendingStop = ""
+                    button.forceActiveFocus()
+                }
+                Keys.onEscapePressed: event => {
+                    event.accepted = !!view.pendingStop
+                    if (event.accepted) controls.dismissStop()
+                }
                 Button {
+                    id: stopWorker
                     objectName: "stopWorker"
-                    visible: !!view.row.live; text: view.stopping ? "Confirm stop" : "Stop"
-                    danger: view.stopping
-                    onClicked: view.stopping ? view.run("stop") : view.stopping = true
+                    visible: view.canStopWorker
+                    width: Math.min(implicitWidth, controls.width)
+                    focusPolicy: Qt.StrongFocus
+                    text: danger ? "Confirm stop worker" : "Stop worker"
+                    danger: view.pendingStop === "stop"
+                    Accessible.description: "Stops only the selected worker. Other workers in this run are not stopped."
+                    onClicked: view.requestStop("stop")
+                }
+                Button {
+                    id: stopRun
+                    objectName: "stopRun"
+                    visible: view.canStopRun
+                    width: Math.min(implicitWidth, controls.width)
+                    focusPolicy: Qt.StrongFocus
+                    text: danger ? "Confirm stop all workers in this run" : "Stop all workers in this run"
+                    danger: view.pendingStop === "stopRun"
+                    Accessible.description: "Stops every active worker in the selected run."
+                    onClicked: view.requestStop("stopRun")
+                }
+                Button {
+                    visible: !!view.pendingStop
+                    text: "Cancel stop"; plain: true
+                    focusPolicy: Qt.StrongFocus
+                    onClicked: controls.dismissStop()
                 }
                 Button { visible: !!view.detail.changed?.length; text: "Copy patch path"
                     onClicked: view.run("copy") }
             }
             Type {
                 id: title
-                y: 68; width: parent.width; text: view.row.task || ""; showFull: true
+                y: Math.max(68, controls.y + controls.implicitHeight + 9)
+                width: parent.width; text: view.row.task || ""; showFull: true
                 font.pixelSize: 25; font.weight: Font.DemiBold; font.letterSpacing: -.55
                 maximumLineCount: 3; wrapMode: Text.Wrap
             }
@@ -268,13 +319,29 @@ Item {
                 Type { x: 36; y: 15; width: parent.width*.44; font.weight: Font.Medium
                     text: Skin.state(view.row) + "   " + Skin.duration(view.row.live ? view.now-view.row.started : view.row.duration || 0) }
                 Type {
+                    id: workerProgress
                     objectName: "workerProgress"
-                    x: 36; y: 37; width: parent.width*.42; font.pixelSize: 11
+                    x: view.progress.review_incomplete ? 0 : 36
+                    y: view.progress.review_incomplete ? 60 : 37
+                    width: view.progress.review_incomplete ? parent.width : parent.width*.42
+                    font.pixelSize: 11; wrapMode: Text.Wrap; elide: Text.ElideNone
                     color: view.progress.review_incomplete ? Skin.error : Skin.quiet
                     font.weight: view.progress.review_incomplete ? Font.DemiBold : Font.Normal
                     text: view.progress.review_incomplete
-                        ? "Incomplete review · " + view.progress.completed + "/" + view.progress.count
+                        ? (view.progress.completed ?? 0) + " of " + (view.progress.count ?? 0) + " reviewers completed successfully"
                         : (view.progress.completed ?? 0) + " of " + (view.progress.count ?? 0) + " workers done"
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
+                }
+                Type {
+                    id: incompleteReview
+                    objectName: "missingReviewers"
+                    visible: !!view.progress.review_incomplete
+                    y: workerProgress.y + workerProgress.height + 4; width: parent.width
+                    font.pixelSize: 11; color: Skin.error; wrapMode: Text.Wrap; elide: Text.ElideNone
+                    text: "Incomplete review" + (view.detail.missingReviewers ? " · Missing: " + view.detail.missingReviewers : "")
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
                 }
                 Type {
                     id: usage; objectName: "workerContext"; anchors.right: parent.right; y: 15
@@ -297,7 +364,9 @@ Item {
                 }
                 Type {
                     id: tokensLabel
-                    y: 60; font.pixelSize: 11; color: Skin.quiet
+                    y: incompleteReview.visible ? incompleteReview.y + incompleteReview.height + 8
+                        : Math.max(60, workerProgress.y + workerProgress.height + 6)
+                    font.pixelSize: 11; color: Skin.quiet
                     text: "Tokens"
                 }
                 Type {
@@ -354,8 +423,18 @@ Item {
                 id: scroll
                 objectName: "inspector-scroll"
                 width: parent.width + 13; y: tabs.y+46
-                height: parent.height-y-(view.tab === 2 ? 56 : 18)
+                height: Math.max(0, parent.height-y-(view.tab === 2 ? 56 : 18))
                 clip: true; boundsBehavior: Flickable.StopAtBounds
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Pane
+                Accessible.name: "Worker details"
+                Keys.onPressed: event => {
+                    if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+                        const step = event.key === Qt.Key_PageUp ? -scroll.height : scroll.height
+                        scroll.contentY = Math.max(0, Math.min(scroll.contentHeight - scroll.height, scroll.contentY + step))
+                        event.accepted = true
+                    }
+                }
                 contentHeight: flow.implicitHeight + 22
                 C.ScrollBar.vertical: C.ScrollBar {}
                 Column {
@@ -366,6 +445,38 @@ Item {
                         width: parent.width; visible: !!text; wrapMode: Text.Wrap; color: Skin.error
                         text: [view.detail.issue,view.row.error,view.progress.locked && !view.row.live ? "Waiting for all reviewers" : "",
                             view.row.blocked_requests ? "Blocked permission requests · "+view.row.blocked_requests : ""].filter(Boolean).join("\n")
+                    }
+                    Column {
+                        width: parent.width; visible: view.tab === 0; spacing: 8
+                        Button {
+                            objectName: "retryWorker"
+                            visible: view.canShowRetryPreview
+                            width: Math.min(implicitWidth, parent.width)
+                            focusPolicy: Qt.StrongFocus
+                            text: view.showsRetryPreview ? "Hide retry preview" : "Retry worker"
+                            Accessible.description: view.showsRetryPreview ? "Hides the eligibility and scope preview."
+                                : "Shows the eligibility and scope preview without starting a retry."
+                            onClicked: view.showsRetryPreview = !view.showsRetryPreview
+                        }
+                        Type {
+                            objectName: "retrySummary"
+                            visible: !view.canShowRetryPreview || view.showsRetryPreview
+                            width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
+                            text: view.canShowRetryPreview
+                                ? "Retry preview\n" + (view.detail.retrySummary || "Retry eligibility could not be verified here.")
+                                : "Retry unavailable\n" + (view.detail.retrySummary || (view.row.live
+                                    ? "Retry is unavailable while this worker is active." : "Only failed workers can be retried."))
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: text
+                        }
+                        Type {
+                            objectName: "attemptSummary"
+                            visible: !!view.detail.attemptSummary
+                            width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
+                            text: view.detail.attemptSummary ? "Attempt details\n" + view.detail.attemptSummary : ""
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: text
+                        }
                     }
                     Column {
                         width: parent.width; visible: view.tab === 0

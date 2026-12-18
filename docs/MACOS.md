@@ -35,20 +35,38 @@ cli="$HOME/Applications/Agent Routes.app/Contents/Resources/engine/agent-routes"
 
 The app and CLI use the same XDG settings and state as [Linux](../README.md#boundaries). Use the same overrides in the host and panel. Finder has a limited PATH. The bundled engine also searches `~/.local/bin`, both Homebrew locations, and the bundled Codex CLI in standard app locations. A detected desktop host does not imply a compatible worker executable or a valid login.
 
+## Model IDs and local checks
+
+In **Integrations** choose the account first, then select **Choose model** or paste the ID into **Model ID**. For Codex and Hermes with Codex login, copy the exact ID from **Refresh models**. For a Hermes profile, use its `model.default` value (`default` is the main profile). For Antigravity copy an ACP selector ID for the selected login. For OpenCode keep the entire `provider/model` string. Z.ai uses `zai-coding-plan/<id>` for plan quota or `zai/<id>` for API billing. [Model sources and retry steps](../README.md#choose-a-model) also cover manual entry and offline use.
+
+Choose **Test connection** beside a saved Antigravity integration. Select a host and project to see separate registration, CLI, isolation, credential presence and grant checks. Compare with `agent-routes doctor --host codex --integration neon --project "$PWD"` in Terminal and `routes_diagnose` in the coordinating host. Substitute the host ID and saved integration ID you selected. Different environments can disagree. A customized MCP command needs manual review against the stable launcher in **MCP Hosts**. Preserve custom arguments and keep keys out of the registration file. Restart the host after fixing its environment.
+
+**Verify model with Google** can consume quota or incur API charges. It checks ACP and the saved implementation effort in a disposable empty workspace after confirmation. No project or inference prompt is sent. **Refresh models** can also contact the selected provider. Neither action runs automatically.
+
 ## Run Codex and Hermes together
 
 1. Install the standalone Codex CLI with its matching `codex-code-mode-host`. Sign in to ChatGPT through Codex CLI and check `codex login status`. Update a standard Hermes source installation with `hermes update --backup`.
-2. In **Integrations** add a Codex worker and a Hermes worker. For the latter, select **Use Codex CLI login**. Use **Suggest** or enter an available model ID. Both use the same account quota. This setting applies only to this integration. The app leaves your regular Hermes login, model and gateway alone.
+2. In **Integrations** add a Codex worker and a Hermes worker. For the latter, select **Use Codex CLI login**. Use **Choose model** or enter an available model ID. Both use the same account quota. This setting applies only to this integration. The app leaves your regular Hermes login, model and gateway alone.
 3. In **Projects** grant Codex worker access to the selected Git root. In **Routes** create a route containing both integrations and a task limit of at least two. Give each worker a separate assignment for implementation. A review shares one assignment with both.
 
 The login relay reads the current access token and account ID in the supervisor at job start. It never writes to the login file or copies the login to Hermes. Only a temporary per-job key reaches the client. The relay accepts the selected model at one loopback endpoint, pins reasoning effort and forwards Responses requests to ChatGPT over HTTPS. Refresh expired credentials in Codex CLI before retrying. This mode uses no named profile, saved skills or skill drafts.
+
+## Antigravity with Google sign-in
+
+Install the [standalone CLI](https://formulae.brew.sh/cask/antigravity-cli) with `brew install --cask antigravity-cli`. Run `agy login --status` and, if needed, `agy login` in Terminal. In **Integrations** edit Antigravity, select **Use agy Google login** and save. Enable the route and grant Antigravity access only to the intended projects. This uses the [CLI's Google account](https://antigravity.google/docs/install/) and its model quota.
+
+Google login is opt-in. The app verifies the Google signature of the native CLI before launching it. The CLI can run Apple's `/usr/bin/security` to use the login keychain. Inside the worker sandbox only this tool can read the entire encrypted `login.keychain-db` file. macOS controls access to individual items. The sandbox cannot restrict the tool to a single Google entry. Only use this mode with a trusted CLI. Agent Routes passes no API key in this mode and does not copy the keychain. If login fails, check `agy login --status` and unlock the login keychain.
+
+The CLI login marker and keychain file cannot establish which Google account is active. Agent Routes therefore refuses to pin that login for restricted projects or reuse it for a worker retry. Keep existing project restrictions in place. A fresh request requires a new review of the account and its quota.
+
+With the switch off, existing integrations continue to use Gemini API mode. Provide `GEMINI_API_KEY` to the MCP server through the host environment. API charges may apply. This mode does not enable the Keychain helper. The worker never switches authentication modes automatically.
 
 ## Worker boundary
 
 The supervisor launches the selected executable through `/usr/bin/sandbox-exec` with a deny-by-default profile. This system utility is deprecated and platform-dependent. A missing or unusable sandbox stops the run. There is no unconfined fallback. Every worker gets a unique project copy and temporary home, a restricted environment, a new process group and a parent monitor. Only implementation copies are writable. Patch validation still enforces the task paths. An abrupt crash can leave private material in the state directory or a `/private/tmp/ar-*` directory. This is for trusted client binaries, not a VM for hostile code.
 
 - Hermes ACP uses a dedicated temporary profile. For a standard Hermes 1.x source install the app starts an in-process ACP session with the selected Python environment, without starting a persistent gateway. Profile mode uses the selected profile's read-only skills with a custom Chat Completions provider or the OpenAI Responses API. Enter `default` for the main Hermes profile. OpenAI API keys use separate API billing. OpenCode and Z.ai use the existing OpenCode 2 adapter. Relayed workers get independent loopback ports and random bearer tokens. Only the parent holds the provider credential. See [provider requirements](../README.md#add-a-worker).
-- Antigravity ACP requires the [standalone CLI](https://formulae.brew.sh/cask/antigravity-cli) (`brew install --cask antigravity-cli`) and [Gemini API key mode](https://antigravity.google/docs/install/). The app runs the native executable behind Homebrew's shell wrapper with its self-updater disabled. Make `GEMINI_API_KEY` available to the MCP server through the host environment. This may incur separate API charges. The desktop Keychain login is not shared.
+- Antigravity ACP runs the native executable behind Homebrew's shell wrapper with its self-updater disabled. Its embedded service listens on a local port. In Google login mode `HOME` points to the user home for keychain discovery. The sandbox allows the CLI to read its credential scope file, with `--gemini-dir` pointing to disposable settings and history. Other files in the home directory remain outside the worker's allowed paths.
 - Codex coordination and Codex execution are separate. A worker requires a file-backed `auth.json`. The supervisor places a read-only copy of the checked login in the temporary worker home and removes it during cleanup. The sandbox permits managed preference synchronization for Codex, system CA verification and its companion tool host. The shell is disabled. A private snapshot MCP helper supplies list and read operations plus writes during implementation. The worker is instructed to read applicable `AGENTS.md` files through that helper because automatic discovery tries to start a second sandbox. Codex and Antigravity clients have direct HTTPS access. Worker failures never switch providers.
 
 CI tests use throwaway repositories, fixture clients and local sockets. In a logged-in Mac session, test background startup and reopening the packaged app with isolated settings and no model requests:
@@ -59,11 +77,13 @@ TEST_PANEL_UI=1 TEST_APP="$PWD/dist/Agent Routes.app" swift test --package-path 
 
 For a manual check, close the window with the menu bar enabled. Click **Open Activity** from another app, minimize the window, then click the gear. Repeat after hiding the app with **⌘H**. Verify that one window appears on the requested page, the sidebar responds to clicks on both pages, and the menu stays available after closing the window.
 
-To exercise installed clients manually, the following opt-in checks use your real Codex account and consume model quota. Each run creates a temporary Git repository, settings and history. The checks require both agents to report a random marker and validate each implementation patch against the untouched checkout. This was exercised on Apple Silicon with Codex 0.178.0 and Hermes 1.0.6.
+The following opt-in checks use your real Codex account or, with `--agy`, the Google login described above. They consume model quota. Each run creates a temporary Git repository, settings and history. Every worker must report a random marker and each implementation patch must apply cleanly to the untouched checkout.
 
 ```sh
 .venv/bin/python macOS/scripts/live.py "$HOME/Applications/Agent Routes.app" implement --model "$MODEL"
 .venv/bin/python macOS/scripts/live.py "$HOME/Applications/Agent Routes.app" review --model "$MODEL"
+.venv/bin/python macOS/scripts/live.py "$HOME/Applications/Agent Routes.app" implement --agy --model gemini-4-neon
+.venv/bin/python macOS/scripts/live.py "$HOME/Applications/Agent Routes.app" review --agy --model gemini-4-neon
 ```
 
 ## Updates

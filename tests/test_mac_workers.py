@@ -75,6 +75,17 @@ class MacWorkers(unittest.TestCase):
             mac_sandbox.antigravity_binary(str(wrapper))
         self.assertEqual(mac_sandbox.antigravity_binary("/custom/agy"), "/custom/agy")
 
+    def test_google_is_explicit_and_requires_signed_client(self):
+        target = config.defaults().targets["neon"]
+        self.assertFalse(target.google_login)
+        with self.assertRaises(ValueError):
+            config.Target(**{**self.target.model_dump(), "google_login": True})
+        with patch("subprocess.run") as run:
+            run.return_value.returncode = 1
+            with self.assertRaisesRegex(ValueError, "Google-signed"):
+                mac_sandbox.verify_antigravity("/example/agy")
+            self.assertIn("-R=" + mac_sandbox.GOOGLE_CLI, run.call_args.args[0])
+
     def test_managed_hermes_runtime_only(self):
         root = self.home / ".hermes/hermes-agent"
         root.mkdir(parents=True)

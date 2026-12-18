@@ -211,6 +211,19 @@ def _usage(worker):
     }
 
 
+def attempt_summary(run, worker, tokens):
+    attempt = run.get("attempt", 1)
+    if attempt == 1 and worker["state"] != "failed":
+        return None
+    rate = accounting.load()[0].rate_for(worker, run["created"])
+    readings = _usage(worker)
+    cost = rate.estimate(readings) if rate and "measured" in readings else None
+    label = f"Estimated API cost ${cost}" if cost is not None else "API cost unavailable"
+    duration = max(0, int((worker.get("finished_at") or worker["updated"]) - run["created"]))
+    parent = f" · from {run['parent_run']} worker {run['parent_worker']}" if attempt > 1 else ""
+    return f"Attempt {attempt}{parent} · {duration}s · {tokens} · {label}"
+
+
 def _group_label(label):
     if not isinstance(label, str) or not label:
         return "Unknown"
@@ -327,7 +340,7 @@ def _detail(row):
     duration = f"{seconds:,.1f}s" if seconds is not None else "—"
     price = row["estimated_api_usd"]
     cost = (
-        "—"
+        "Unavailable · no applicable rate or complete usage"
         if price is None
         else f"${price} ({row['priced']} priced, rates {', '.join(row['rate_dates'])})"
     )
@@ -342,7 +355,7 @@ def _detail(row):
             f"Runs {row['runs']} · mean {duration} ({row['timed_runs']} timed) · "
             f"workers done {row['successful']}/{row['workers']}"
         ),
-        f"Tokens · {row['measured']} measured · {row['partial']} partial · {row['unknown']} unknown",
+        f"Tokens · {row['measured']} measured · {row['partial']} partial · {row['unknown']} unreported",
         (
             f"{reading('input_tokens', 'in')} · {reading('output_tokens', 'out')} · "
             f"{reading('cached_input_tokens', 'cached')} · {reading('reasoning_output_tokens', 'reasoning')}"
@@ -398,7 +411,7 @@ def display():
             "rows": external
             or [
                 {
-                    "label": "Unknown",
+                    "label": "Coordinator usage and quota unavailable",
                     "detail": "Worker counts do not measure host usage, account quotas or corporate spend.",
                 }
             ],

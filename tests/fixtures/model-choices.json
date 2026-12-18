@@ -1,0 +1,8 @@
+{
+  "choices": [
+    {"id":"local/model","name":"Same name","source":"saved","levels":[]},
+    {"id":"local/other","name":"Same name","source":"example","levels":["low"]},
+    {"id":"vendor/nested/Exact-Model-2026-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:1","name":"Long model","source":"listing","levels":["medium","high","xhigh"]}
+  ],
+  "reason":""
+}

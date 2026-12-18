@@ -16,6 +16,7 @@ struct Library: View {
     @ObservedObject var store: Store
     @State private var edit: Edit?
     @State private var install: Host?
+    @State private var connection: Edit?
     @State private var preset: PresetFlow?
 
     var body: some View {
@@ -34,7 +35,7 @@ struct Library: View {
                             }.joined(separator: "  →  ")
                             let review = "Review: \(route.review_policy.capitalized)  ·  \(route.review_mode.capitalized)"
                             card(key, route.name, "$" + key, members + "\n" + review,
-                                 route.enabled ? "Up to \(route.limit)" : "Disabled")
+                                 route.enabled ? "Up to \(route.limit) tasks per run" : "Disabled")
                         }
                     }
                     Button("Sync Route Skills") { store.perform("sync") }
@@ -58,7 +59,8 @@ struct Library: View {
                         }
                     }
                 }
-                Text("Install the client CLI separately.").foregroundStyle(.secondary)
+                Text("The host plans and checks the work. Integrations are the worker clients that run the assigned tasks, even when they use the same client as the host. Install the worker CLI separately.")
+                    .foregroundStyle(.secondary)
             case .projects:
                 Section("Permitted repositories") {
                     if store.catalog.projects.isEmpty {
@@ -71,6 +73,8 @@ struct Library: View {
                         card(key, URL(fileURLWithPath: key).lastPathComponent, "", key, label)
                     }
                 }
+                Text("Project grants control which hosts can coordinate and which workers may receive a repository snapshot. Installing MCP connects the host. Project access is a separate choice.")
+                    .foregroundStyle(.secondary)
                 Text("By default, Codex can coordinate and Hermes can use custom providers. Edit a project to restrict access or preview a route.").foregroundStyle(.secondary)
             case .hosts:
                 Section("Local configuration") {
@@ -101,6 +105,11 @@ struct Library: View {
                 Button("Refresh", systemImage: "arrow.clockwise") { Task { await store.load() } }
             } else {
                 Button("Add \(singular)", systemImage: "plus") { edit = Edit(original: nil) }.keyboardShortcut("n")
+            }
+        }
+        .sheet(item: $connection) { entry in
+            if let key = entry.original {
+                ConnectionView(store: store, key: key)
             }
         }
         .sheet(item: $edit) { entry in
@@ -140,6 +149,10 @@ struct Library: View {
             }
             Spacer()
             if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
+            if store.page == .targets && store.catalog.targets[key]?.kind == "agy" {
+                Button("Test connection…") { connection = Edit(original: key) }
+                    .accessibilityLabel("Test connection for " + title)
+            }
             Button("Edit…") { edit = Edit(original: key) }
         }.padding(.vertical, 6)
     }
@@ -149,7 +162,6 @@ private struct Grants: Encodable {
     var allow = false
     var access = [String]()
     var policy: ProjectPolicy?
-
     enum CodingKeys: CodingKey { case allow, access, policy }
     func encode(to encoder: Encoder) throws {
         var fields = encoder.container(keyedBy: CodingKeys.self)
@@ -180,6 +192,8 @@ private struct RoutePreview: View {
     @State private var loading = false
     var body: some View {
         Section("Route preview · saved permissions") {
+            Text("Checks a sample assignment using saved permissions. It does not create a snapshot, verify login, or check or reserve quota.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Group {
                 Picker("Route", selection: $route) {
                     Text("Choose a route").tag("")
@@ -203,13 +217,14 @@ private struct RoutePreview: View {
                 }.disabled(route.isEmpty)
             }.disabled(loading).onChange(of: [route, host, phase]) { plan = nil }
             if let plan {
-                Text(plan.allowed ? "Allowed" : "Blocked").font(.headline)
+                Text(plan.allowed ? "Local checks passed" : "Blocked").font(.headline)
                 Text(plan.summary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
         }
     }
 }
 
+@MainActor
 private struct Editor: View {
     @ObservedObject var store: Store
     let original: String?
@@ -218,6 +233,8 @@ private struct Editor: View {
     @State private var key = ""
     @State private var route = Route()
     @State private var target = Integration()
+    @State private var models = ModelPickerState()
+    @State private var modelRevision = UUID()
     @State private var project = Grants()
     @State private var recipients = [String: Recipient]()
     @State private var loadedRecipients = false
@@ -228,6 +245,7 @@ private struct Editor: View {
     @State private var busy = false
 
     var body: some View {
+        let lookup = modelLookup
         VStack(spacing: 0) {
             Text((original == nil ? "New " : "Edit ") + label).font(.title2.bold()).padding(.top, 22)
             Form {
@@ -244,7 +262,7 @@ private struct Editor: View {
                 case .targets: integrationFields
                 default: projectFields
                 }
-            }.formStyle(.grouped)
+            }.formStyle(.grouped).disabled(busy)
             if let issue { Text(issue).foregroundStyle(.red).padding(.horizontal).textSelection(.enabled) }
             HStack {
                 if original != nil {
@@ -257,10 +275,11 @@ private struct Editor: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") { save() }.keyboardShortcut(.defaultAction)
-                    .disabled(!store.loaded || key.isEmpty || (store.page == .projects && !loadedRecipients))
+                    .disabled(!canSave)
             }.disabled(busy).padding(20)
         }
-        .frame(width: 530, height: 565).interactiveDismissDisabled(busy)
+        .frame(minWidth: 350, idealWidth: 530, maxWidth: 530, minHeight: 420, idealHeight: 565, maxHeight: 565)
+        .interactiveDismissDisabled(busy)
         .onAppear {
             draftSession = store.session
             baseline = store.catalog
@@ -270,6 +289,12 @@ private struct Editor: View {
             target = store.catalog.targets[key] ?? Integration()
             project = Grants(allow: store.catalog.projects[key] ?? false, access: store.catalog.access[key] ?? [],
                              policy: store.catalog.policies[key])
+        }
+        .onDisappear { invalidateModels() }
+        .task(id: lookup) {
+            guard let lookup, modelLookup == lookup, !Task.isCancelled else { return }
+            let request = models.begin(lookup, refresh: false)
+            await readModels(request)
         }
         .task {
             guard store.page == .projects else { return }
@@ -286,7 +311,8 @@ private struct Editor: View {
             Section {
                 TextField("Display name", text: $route.name)
                 Toggle("Enabled", isOn: $route.enabled)
-                Stepper("Task limit  ·  \(route.limit)", value: $route.limit, in: max(1,route.members.count)...6)
+                Stepper("Task limit per run · \(route.limit)", value: $route.limit, in: max(1,route.members.count)...6)
+                editorNote("This caps tasks submitted in one run. A review shares one task with every reviewer.")
             }
             Section("Review") {
                 Picker("Policy", selection: $route.review_policy) {
@@ -328,11 +354,8 @@ private struct Editor: View {
                                 }
                             }.accessibilityLabel("Review focus for \(name)")
                         }
-                        if let overrides = route.member_effort[id], !overrides.isEmpty {
-                            let effort = Integration.Phase.allCases.compactMap { phase in
-                                overrides[phase.rawValue].map { "\(phase.label): \($0)" }
-                            }.joined(separator: "  ·  ")
-                            Text("Route effort overrides · \(effort)").font(.callout).foregroundStyle(.secondary)
+                        if let integration = store.catalog.targets[id], route.member_effort[id]?.isEmpty == false {
+                            routeEffortOverrides(for: id, integration: integration)
                         }
                     }
                 }
@@ -354,45 +377,89 @@ private struct Editor: View {
         }
     }
 
+    private func routeEffortOverrides(for id: String, integration: Integration) -> some View {
+        DisclosureGroup("Route effort overrides") {
+            ForEach(Integration.Phase.allCases, id: \.self) { phase in
+                let current = route.member_effort[id]?[phase.rawValue]
+                Picker(phase.label, selection: Binding(
+                    get: { route.member_effort[id]?[phase.rawValue] ?? "" },
+                    set: { choice in
+                        var overrides = route.member_effort[id] ?? [:]
+                        overrides[phase.rawValue] = choice.isEmpty ? nil : choice
+                        route.member_effort[id] = overrides.isEmpty ? nil : overrides
+                    }
+                )) {
+                    Text("Use integration effort (\(integration.effectiveEffort(for: phase)))").tag("")
+                    if let current, !integration.levels.contains(current) { Text(verbatim: current).tag(current) }
+                    ForEach(integration.levels, id: \.self) { Text($0).tag($0) }
+                }
+            }
+        }
+    }
+
     var integrationFields: some View {
-        Group {
+        let state = currentModels
+        let levels = ModelRules.allowedLevels(for: target, choice: state.choice(for: target.model))
+        return Group {
             Section {
                 TextField("Display name", text: $target.name)
                 Picker("Client", selection: Binding(get: { target.kind }, set: { kind in
                     guard target.kind != kind else { return }
                     target.kind = kind
                     target.codex_login = false
-                    target.model = ""
-                    target.resetUnsupportedEffort()
-                    suggest(kind)
+                    target.google_login = false
+                    resetModelForClientChange()
                 })) {
                     ForEach(Integration.kinds, id: \.self) { Text(Integration.label($0)).tag($0) }
                 }
+                if target.kind == "agy" {
+                    Toggle("Use agy Google login", isOn: Binding(
+                        get: { target.google_login == true },
+                        set: { enabled in
+                            guard enabled != (target.google_login == true) else { return }
+                            target.google_login = enabled
+                            invalidateModels(clearID: true)
+                        }
+                    ))
+                }
                 if target.kind == "hermes" {
                     Toggle("Use Codex CLI login", isOn: Binding(get: { target.usesCodex }, set: { enabled in
+                        guard enabled != target.usesCodex else { return }
                         target.codex_login = enabled
-                        target.resetUnsupportedEffort()
-                        target.model = ""
-                        if enabled { suggest("hermes") }
+                        resetModelForClientChange()
                     }))
-                    if !target.usesCodex { TextField("Hermes profile", text: $target.profile) }
-                }
-                HStack {
-                    TextField(["opencode","zai"].contains(target.kind) ? "Provider/model" : "Model ID", text: $target.model)
-                    if target.kind != "hermes" || target.usesCodex { Button("Suggest") { suggest(target.kind) } }
-                }
-            }
-            Section("Reasoning effort") {
-                ForEach(Integration.Phase.allCases, id: \.self) { phase in
-                    Picker(phase.label, selection: Binding(
-                        get: { target.effectiveEffort(for: phase) },
-                        set: { target.phase_effort[phase.rawValue] = $0 }
-                    )) {
-                        ForEach(target.levels, id: \.self) { Text($0).tag($0) }
+                    if !target.usesCodex {
+                        TextField("Hermes profile", text: Binding(get: { target.profile }, set: { profile in
+                            guard profile != target.profile else { return }
+                            target.profile = profile
+                            invalidateModels(clearID: true)
+                        })).autocorrectionDisabled()
+                        editorNote("Use default for the main Hermes profile, or enter a named profile. The saved model default is model.default in that profile.")
+                        if !ModelRules.profileIsValid(target.profile) {
+                            editorNote("Use 1–40 lowercase letters, digits or hyphens, starting with a letter.")
+                        }
                     }
                 }
+                if target.kind == "opencode" {
+                    editorNote("Use provider/model from a global OpenCode 2 OpenAI-compatible provider. Default effort leaves reasoning settings to the provider.")
+                }
+                if target.kind == "zai" {
+                    editorNote("Use zai-coding-plan/model for a Coding Plan or zai/model for the general API. Both use the model’s default reasoning settings. ZCode login is separate.")
+                }
             }
-            if target.kind == "agy" { Text("On Mac, agy needs GEMINI_API_KEY in the MCP server environment.") }
+            ModelPicker(kind: target.kind, model: $target.model, savedID: savedModelID,
+                        state: state, loading: modelsLoading, canRefresh: modelLookup != nil && !modelsLoading,
+                        refresh: refreshModels)
+            if let problem = ModelRules.modelIssue(target) { editorNote(problem) }
+            reasoningFields(levels: levels)
+            if target.kind == "agy" {
+                if target.google_login == true {
+                    editorNote("The login files cannot verify which Google account is active. This mode is unavailable for restricted projects and worker retries.")
+                    Text("Run agy login in Terminal. Apple’s security tool can read the encrypted login keychain and request other items subject to macOS access controls.")
+                } else {
+                    Text("Gemini API mode requires GEMINI_API_KEY in the MCP server environment. API charges may apply.")
+                }
+            }
             if target.kind == "codex" { Text("Codex needs a file-backed login. The worker shell is disabled on Mac.") }
             if target.codex_login == true {
                 Text("Hermes uses a temporary profile. Agent Routes sends model requests to OpenAI using your Codex CLI login. Enable Codex workers in Projects.")
@@ -400,12 +467,118 @@ private struct Editor: View {
         }
     }
 
-    func suggest(_ kind: String) {
-        Task {
-            let previous = target.model
-            let source = target.usesCodex ? "codex" : kind
-            if let model: String = try? await store.engine.call("suggest", ["kind": source]), !model.isEmpty,
-               kind == target.kind, (kind != "hermes" || target.usesCodex), previous == target.model { target.model = model }
+    private func reasoningFields(levels: [String]) -> some View {
+        Section("Reasoning effort") {
+            if levels.isEmpty {
+                editorNote("No compatible reasoning effort is listed. Choose another model.")
+            } else {
+                if !levels.contains(target.effort) {
+                    fallbackEffort("Implementation fallback", value: $target.effort, levels: levels)
+                }
+                if !levels.contains(target.deep) {
+                    fallbackEffort("Investigation and review fallback", value: $target.deep, levels: levels)
+                }
+                ForEach(Integration.Phase.allCases, id: \.self) { phase in
+                    phaseEffort(phase, levels: levels)
+                }
+                let invalid = ModelRules.unsupportedRouteEfforts(in: store.catalog.routes, member: original, levels: levels)
+                if !invalid.isEmpty {
+                    editorNote("Before saving this integration, update or clear the following effort overrides in Routes. Compatible levels: \(levels.joined(separator: ", ")).")
+                    ForEach(invalid, id: \.self) { editorNote($0) }
+                }
+            }
+        }
+    }
+
+    private func editorNote(_ text: String) -> some View {
+        Text(verbatim: text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func fallbackEffort(_ label: String, value: Binding<String>, levels: [String]) -> some View {
+        Picker(label, selection: value) {
+            Text("\(value.wrappedValue) (not supported)").tag(value.wrappedValue)
+            ForEach(levels, id: \.self) { Text($0).tag($0) }
+        }
+    }
+
+    private func phaseEffort(_ phase: Integration.Phase, levels: [String]) -> some View {
+        let fallback = phase == .implement ? target.effort : target.deep
+        let override = target.phase_effort[phase.rawValue]
+        let fallbackLabel = levels.contains(fallback) ? "Use fallback (\(fallback))" : "Fallback (\(fallback), not supported)"
+        return Picker(phase.label, selection: Binding(
+            get: { target.phase_effort[phase.rawValue] ?? "" },
+            set: { target.phase_effort[phase.rawValue] = $0.isEmpty ? nil : $0 }
+        )) {
+            Text(verbatim: fallbackLabel).tag("")
+            if let override, !levels.contains(override) { Text("\(override) (not supported)").tag(override) }
+            ForEach(levels, id: \.self) { Text($0).tag($0) }
+        }
+    }
+
+    private var savedModelID: String? {
+        guard let original, let saved = baseline?.targets[original], saved.kind == target.kind,
+              saved.profile == target.profile, saved.usesCodex == target.usesCodex,
+              (saved.google_login == true) == (target.google_login == true) else { return nil }
+        return saved.model
+    }
+
+    private var modelLookup: ModelLookup? {
+        guard store.page == .targets, baseline != nil, let session = store.session,
+              ModelRules.profileIsValid(target.profile) else { return nil }
+        return ModelLookup(target: target, session: session, revision: modelRevision)
+    }
+
+    private var currentModels: ModelPickerState {
+        models.lookup == modelLookup ? models : ModelPickerState()
+    }
+
+    private var modelsLoading: Bool {
+        guard let lookup = modelLookup else { return false }
+        return models.lookup != lookup || models.pending != nil
+    }
+
+    private func invalidateModels(clearID: Bool = false) {
+        modelRevision = UUID()
+        models = ModelPickerState()
+        if clearID { target.model = "" }
+    }
+
+    private func resetModelForClientChange() {
+        // An invalid, unfinished Hermes profile must not block a hidden field.
+        if (target.kind != "hermes" || target.usesCodex) && !ModelRules.profileIsValid(target.profile) {
+            target.profile = "default"
+        }
+        // Reset legacy client defaults without discarding explicit phase overrides.
+        let overrides = target.phase_effort
+        target.resetUnsupportedEffort()
+        target.phase_effort = overrides
+        invalidateModels(clearID: true)
+    }
+
+    private func refreshModels() {
+        guard let lookup = modelLookup, !modelsLoading else { return }
+        let request = models.begin(lookup, refresh: true)
+        Task { await readModels(request) }
+    }
+
+    private func readModels(_ request: ModelPickerState.Request) async {
+        guard models.pending == request, modelLookup == request.lookup, !Task.isCancelled else { return }
+        let result: Result<ModelDiscovery, Error>
+        do {
+            result = .success(try await store.engine.call("models", request.args, session: request.lookup.session))
+        } catch { result = .failure(error) }
+        guard modelLookup == request.lookup, !Task.isCancelled else { return }
+        models.finish(request, result: result)
+    }
+
+    private var canSave: Bool {
+        guard store.loaded, !key.isEmpty else { return false }
+        switch store.page {
+        case .projects: return loadedRecipients
+        case .targets:
+            return !modelsLoading && ModelRules.canSave(target, choice: currentModels.choice(for: target.model),
+                                                        routes: store.catalog.routes, member: original)
+        default: return true
         }
     }
 
@@ -430,7 +603,7 @@ private struct Editor: View {
                     get: { project.policy != nil },
                     set: { project.policy = $0 ? ProjectPolicy() : nil }
                 ))
-                Text("Workers receive a filtered repository copy, including non-ignored untracked files.").foregroundStyle(.secondary)
+                editorNote("Workers can read a filtered repository snapshot, including non-ignored untracked files. Assigned paths limit the changes accepted in a patch. Investigation and review are read-only.")
             }
             if project.policy != nil {
                 Section("Allowed hosts · none by default") {
@@ -482,6 +655,7 @@ private struct Editor: View {
     }
 
     func save(remove: Bool = false) {
+        guard !busy, remove || canSave else { return }
         busy = true
         Task {
             defer { busy = false }
@@ -490,6 +664,7 @@ private struct Editor: View {
                 issue = "Settings were reloaded. Reopen this editor before saving."
                 return
             }
+            guard remove || canSave else { return }
             do {
                 switch store.page {
                 case .routes: try await store.save("routes", original: original, key: key, value: route, remove: remove)

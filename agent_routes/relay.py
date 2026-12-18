@@ -91,24 +91,42 @@ def uses_openai_responses(selected):
     return selected.get("provider") == "openai-api" and selected.get("api_mode") == "codex_responses"
 
 
-def provider_settings(profile, model):
-    config = yaml.safe_load((profile / "config.yaml").read_text())
+def provider_metadata(config, model):
+    """Validate a model against profile metadata without resolving secrets."""
     selected = config["model"]
     if uses_openai_responses(selected):
         if selected["base_url"].rstrip("/") != OPENAI_API or selected["default"] != model:
             raise ValueError("Check the OpenAI API endpoint and Hermes model")
+        return None
+    entry = config["providers"][selected["provider"].removeprefix("custom:")]
+    if entry.get("api_mode", "chat_completions") != "chat_completions":
+        raise ValueError("Hermes integration needs a custom Chat Completions provider")
+    if model not in {selected.get("default"), entry.get("model"), *entry.get("models", {})}:
+        raise ValueError("Model is not in this Hermes profile")
+    if not entry.get("key_env") or not isinstance(entry.get("base_url"), str):
+        raise ValueError("Check the profile key variable and URL")
+    if "${" not in entry["base_url"]:
+        _check_endpoint(urlsplit(entry["base_url"]))
+    return entry
+
+
+def _check_endpoint(endpoint):
+    if (
+        endpoint.scheme != "https" or not endpoint.hostname or endpoint.username is not None
+        or endpoint.query or endpoint.fragment or endpoint.port == 0
+    ):
+        raise ValueError("Hermes needs an HTTPS base URL and a profile key variable")
+
+
+def provider_settings(profile, model):
+    entry = provider_metadata(yaml.safe_load((profile / "config.yaml").read_text()), model)
+    if entry is None:
         # A profile's API key must never be forwarded to a configurable gateway.
         values = dotenv_values(profile / ".env", interpolate=False)
         key = values.get("OPENAI_API_KEY", os.getenv("OPENAI_API_KEY"))
         if key and key.startswith(("$", "{")):
             raise ValueError("Unresolved OpenAI API key")
         return urlsplit(OPENAI_API), key, None, True
-    name = selected["provider"].removeprefix("custom:")
-    entry = config["providers"][name]
-    if entry.get("api_mode", "chat_completions") != "chat_completions":
-        raise ValueError("Hermes integration needs a custom Chat Completions provider")
-    if model not in {selected.get("default"), entry.get("model"), *entry.get("models", {})}:
-        raise ValueError("Model is not in this Hermes profile")
     variables = {**os.environ, **dotenv_values(profile / ".env", interpolate=False)}
 
     def expand(s):
@@ -116,11 +134,7 @@ def provider_settings(profile, model):
 
     endpoint = urlsplit(expand(entry["base_url"]))
     token = variables.get(entry["key_env"])
-    if (
-        endpoint.scheme != "https" or not endpoint.hostname or endpoint.username is not None
-        or endpoint.query or endpoint.fragment or endpoint.port == 0
-    ):
-        raise ValueError("Hermes needs an HTTPS base URL and a profile key variable")
+    _check_endpoint(endpoint)
     ca = Path(expand(entry["ssl_ca_cert"])).expanduser() if entry.get("ssl_ca_cert") else None
     return endpoint, token, ca, False
 

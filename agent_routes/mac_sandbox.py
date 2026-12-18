@@ -19,6 +19,8 @@ from . import clients, config, discovery, relay, workspace
 
 REQUIRED_TOOLS = ("sandbox-exec",)
 SANDBOX = "/usr/bin/sandbox-exec"
+SECURITY = "/usr/bin/security"
+GOOGLE_CLI = 'anchor apple generic and certificate leaf[subject.OU] = EQHXZ8M8AV and identifier "cli"'
 
 
 def preflight(jobs):
@@ -41,10 +43,13 @@ def preflight(jobs):
     for spec in jobs:
         kind = spec["target"]["kind"]
         discovery.command("opencode" if kind == "zai" else kind)
-        if kind == "agy" and not os.getenv("GEMINI_API_KEY"):
-            raise ValueError(
-                "Antigravity on Mac needs GEMINI_API_KEY in the MCP environment"
-            )
+        if kind == "agy":
+            if spec["target"].get("google_login"):
+                google_paths()
+            elif not os.getenv("GEMINI_API_KEY"):
+                raise ValueError(
+                    "Set GEMINI_API_KEY in the MCP host environment and restart the host."
+                )
         if kind == "codex" or spec["target"].get("codex_login"):
             auth = clients.codex_home() / "auth.json"
             if not auth.is_file() or auth.is_symlink():
@@ -55,6 +60,30 @@ def preflight(jobs):
                 raise ValueError(
                     "Choose an existing Hermes profile or enable Use Codex CLI login"
                 )
+
+
+def google_paths():
+    scope = (
+        config.HOME / "Library/Application Support/Antigravity/credential-user-scope"
+    )
+    login = config.HOME / "Library/Keychains/login.keychain-db"
+    for item in (scope, login):
+        if not item.is_file() or item.resolve() != item:
+            raise ValueError("Check your login keychain and run agy login in Terminal")
+    return scope, login
+
+
+def verify_antigravity(exe):
+    # Never give an arbitrary PATH replacement access to the Keychain helper.
+    result = subprocess.run(
+        ["/usr/bin/codesign", "--verify", "--strict", "-R=" + GOOGLE_CLI, exe],
+        check=False,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=15,
+    )
+    if result.returncode:
+        raise ValueError("Google login requires the Google-signed Antigravity CLI")
 
 
 def profile(
@@ -68,6 +97,8 @@ def profile(
     helpers=(),
     immutable=(),
     codex_preferences=False,
+    antigravity=False,
+    google_login=False,
 ):
     # Parameters are data, never interpolated Scheme. Do not mount the job store or user home.
     params = []
@@ -77,17 +108,20 @@ def profile(
         params.append(f"-D{name}={value}")
         return f'({mode} (param "{name}"))'
 
+    paths = [home, project, executable, *helpers, *reads]
+    if google_login:
+        if not antigravity:
+            raise ValueError("Google login requires Antigravity")
+        scope, login = google_paths()
+        helpers = [*helpers, SECURITY]
+        paths.extend([scope, SECURITY])
     exe = path(executable, "literal")
     tools = " ".join(path(p, "literal") for p in helpers)
     private = path(home)
     source = path(project)
     allow = " ".join(path(p) for p in reads)
     locked = " ".join(path(p) for p in immutable)
-    ancestors = {
-        parent
-        for item in (home, project, executable, *helpers, *reads)
-        for parent in Path(item).parents
-    }
+    ancestors = {parent for item in paths for parent in Path(item).parents}
     metadata = " ".join(path(parent, "literal") for parent in sorted(ancestors))
     policy = f"""
 (version 1)
@@ -103,6 +137,19 @@ def profile(
     (literal "/private/etc/localtime") (subpath "/private/var/db/timezone"))
 (allow file-write* {private} {source if editable else ""} (literal "/dev/null"))
 (allow file-ioctl (literal "/dev/null"))
+"""
+    if antigravity:
+        # ACP starts an embedded language server on an ephemeral loopback port.
+        policy += '(allow network-bind network-inbound (local tcp "localhost:*"))\n'
+    if google_login:
+        # Only the Apple helper may open the encrypted file. Keychain item
+        # access is enforced by macOS, not by this process filter.
+        policy += f"""
+(allow file-read* {path(scope, "literal")})
+(with-filter (process-path "{SECURITY}")
+    (allow mach-lookup (global-name "com.apple.SecurityServer"))
+    (allow file-read-metadata {path(login.parent, "literal")})
+    (allow file-read* {path(login, "literal")}))
 """
     if codex_preferences:
         # Codex synchronizes its managed policy more than once at startup.
@@ -348,11 +395,18 @@ async def launch(job, target, level, editable, emit, *, credentials=None):
         elif kind == "agy":
             exe = antigravity_binary(exe)
             env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
-            env["GEMINI_API_KEY"] = os.environ["GEMINI_API_KEY"]
-            settings = home / ".gemini/antigravity-cli/settings.json"
-            config.write_json(settings, {"modelProvider": "gemini"})
-            immutable.append(settings)
             args = clients.ANTIGRAVITY_ARGS
+            if target.google_login:
+                await asyncio.to_thread(verify_antigravity, exe)
+                # security locates the login keychain relative to HOME.
+                # Keep agy state and history inside the disposable job.
+                env["HOME"] = str(config.HOME)
+                args = [*args, "--gemini-dir", str(home / ".gemini")]
+            else:
+                env["GEMINI_API_KEY"] = os.environ["GEMINI_API_KEY"]
+                settings = home / ".gemini/antigravity-cli/settings.json"
+                config.write_json(settings, {"modelProvider": "gemini"})
+                immutable.append(settings)
         else:
             if kind == "hermes":
                 original = discovery.hermes_profile(config.HOME, target.profile)
@@ -412,6 +466,8 @@ async def launch(job, target, level, editable, emit, *, credentials=None):
             helpers=helpers,
             immutable=immutable,
             codex_preferences=kind == "codex",
+            antigravity=kind == "agy",
+            google_login=target.google_login,
         )
         async with guarded([*policy, exe, *args], env, project) as proc:
             yield proc

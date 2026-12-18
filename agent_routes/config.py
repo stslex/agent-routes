@@ -43,9 +43,10 @@ class Schema(BaseModel):
 class Target(Schema):
     name: Name
     kind: Literal["hermes", "agy", "opencode", "zai", "codex"]
-    model: Annotated[str, Field(pattern=r"^[\w./:+-]{1,100}$")]
+    model: Annotated[str, StringConstraints(strip_whitespace=False, pattern=r"^[\w./:+-]{1,100}$")]
     profile: Slug = "work"
     codex_login: bool = False
+    google_login: bool = False
     effort: Level = "high"
     deep: Level = "max"
     phase_effort: dict[Phase, Level] = {}
@@ -85,6 +86,8 @@ class Target(Schema):
             raise ValueError("Select an explicit effort level")
         if self.codex_login and self.kind != "hermes":
             raise ValueError("The Codex login relay is only available to Hermes")
+        if self.google_login and self.kind != "agy":
+            raise ValueError("Google login is only available to Antigravity")
         if (self.kind == "codex" or self.codex_login) and "max" in levels:
             raise ValueError("Codex supports up to xhigh")
         return self
@@ -210,6 +213,9 @@ def save(settings):
     data = checked.model_dump()
     # Older engines reject unknown fields. Keep ordinary catalogs readable until
     # they contain settings that an older engine would lose on the next save.
+    for target in data["targets"].values():
+        if not target["google_login"]:
+            del target["google_login"]
     for route in data["routes"].values():
         for field in ("member_effort", "public_instructions"):
             if not route[field]:

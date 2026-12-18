@@ -207,8 +207,12 @@ class PanelTest(unittest.TestCase):
         self.root.edit("")
         self.click("client-Z.ai")
         self.slug.setProperty("text", "zai")
+        # A plan example cannot decide the billing source on behalf of the user.
+        self.assertEqual(self.find_item("model", self.editor).property("text"), "")
+        self.editor.chooseModel("zai-coding-plan/glm-5.4")
         self.editor.commit(False)
         self.assertEqual(self.panel.settings.targets["zai"].kind, "zai")
+        self.assertEqual(self.panel.settings.targets["zai"].model, "zai-coding-plan/glm-5.4")
         self.assertEqual(self.panel.settings.targets["zai"].effort, "default")
         repo = self.home / "demo"
         (repo / ".git").mkdir(parents=True)
@@ -451,13 +455,13 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(inspected["report"], "Findings")
         self.assertTrue(inspected["review_incomplete"])
         self.assertFalse(inspected["locked"])
-        self.assertEqual(progress.property("text"), "Incomplete review · 1/2")
+        self.assertEqual(progress.property("text"), "1 of 2 reviewers completed successfully")
         self.panel.refresh()
         self.app.processEvents()
         self.assertTrue(
             all(not row["locked"] and row["review_incomplete"] for row in self.panel.workers)
         )
-        self.assertEqual(progress.property("text"), "Incomplete review · 1/2")
+        self.assertEqual(progress.property("text"), "1 of 2 reviewers completed successfully")
         self.assertEqual(self.panel.workers[0]["steps"], [])
         self.assertEqual(self.panel.inspect(key, 1)["report"], "Findings")
         jobs.event(worker, "state", proposal="pending")

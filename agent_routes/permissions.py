@@ -34,6 +34,11 @@ class Recipient:
     def message(self, key):
         return f"{key} · {self.issue}"
 
+    @property
+    def auth_mode(self):
+        # A local OpenCode preview never exports database credentials.
+        return self.auth.removesuffix(" (unverified)")
+
 
 def _codex(target, recipient, prepare):
     path = clients.codex_home() / "auth.json"
@@ -110,11 +115,26 @@ def resolve(key, target, *, prepare=False):
                 identity = _codex(target, recipient, prepare)
         elif kind == "agy":
             identity = recipient.destination = "Google"
-            if sys.platform == "darwin":
+            if target.google_login:
+                # The login marker and Keychain file cannot identify the
+                # active account. Never issue or accept a restricted pin for it.
+                identity = None
+                recipient.auth = "Antigravity Google login"
+                recipient.budget = "Google account"
+                if sys.platform != "darwin":
+                    recipient.issue = "The agy Google login option requires macOS."
+                else:
+                    from . import mac_sandbox
+
+                    try:
+                        mac_sandbox.google_paths()
+                    except ValueError:
+                        recipient.issue = "Check your login keychain and run agy login in Terminal."
+            elif sys.platform == "darwin":
                 recipient.auth = "Gemini API key"
                 recipient.budget = "Gemini API"
                 if not os.getenv("GEMINI_API_KEY"):
-                    recipient.issue = "GEMINI_API_KEY missing in this environment."
+                    recipient.issue = "GEMINI_API_KEY missing in this environment. Set it in the MCP host and restart."
             else:
                 recipient.auth = "Antigravity sign-in (system keyring)"
         else:
@@ -159,7 +179,10 @@ def recipients(settings, project=None):
         result[key] = {
             "label": " · ".join(parts),
             "fingerprint": dest.fingerprint,
-            "issue": dest.issue,
+            "issue": dest.issue or (
+                "Google login has no verifiable account ID for restricted access."
+                if target.google_login else ""
+            ),
         }
     if policy := settings.policies.get(project):
         for key in policy.workers.keys() - result.keys():
@@ -183,6 +206,8 @@ def denial(settings, project, key, recipient=None):
             return ""
         if recipient.issue:
             return recipient.issue
+        if target.google_login and not recipient.fingerprint:
+            return "Cannot verify the Google account for restricted access. Choose a verifiable recipient."
         if pin != recipient.fingerprint:
             return "Recipient changed. Review it in Projects."
     else:

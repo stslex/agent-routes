@@ -8,7 +8,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from . import config, history, jobs, permissions
+from . import config, diagnostics, history, jobs, permissions, retry
 
 # Each stdio process serves one local client. Never take the host from tool input.
 host = "codex"
@@ -76,6 +76,36 @@ def routes_preview(
     blockers or infer remaining quota from a model name. Paths only limit patch acceptance.
     """
     return jobs.preview(route, project, phase, tasks, base, competing, host=host)
+
+
+@server.tool(annotations=read)
+def routes_diagnose(integration: config.Slug, project: str) -> dict:
+    """Check Antigravity from this MCP process. Local checks only, no account connection."""
+    settings = config.load()
+    if not settings.host_allowed(project, host):
+        raise ToolError("This host has no project grant. Check Projects.")
+    return diagnostics.test_connection(integration, project, settings=settings, host=host, source="mcp")
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
+def routes_retry_preview(run_id: RunID, worker: Worker, task: jobs.Task) -> dict:
+    """Resupply the original task, title and paths. Compare inputs locally and display the
+    recipient, scope and possible additional cost before requesting explicit approval."""
+    require_access(run_id)
+    return retry.preview(run_id, worker, task, host=host)
+
+
+@server.tool(annotations=start)
+def routes_retry(run_id: RunID, worker: Worker, task: jobs.Task,
+                 preview_id: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")],
+                 confirmed: bool = False) -> dict:
+    """Only after explicit approval of routes_retry_preview. Reuse its ID after a lost reply.
+    Launch one failed worker. Never use routes_start to replay an entire review."""
+    require_access(run_id)
+    try:
+        return retry.confirm(run_id, worker, task, preview_id, host=host, confirmed=confirmed)
+    except permissions.PlanError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 @server.tool(annotations=start)

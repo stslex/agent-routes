@@ -16,6 +16,20 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(target.levels.last, "xhigh")
     }
 
+    func testAntigravityLoginOptIn() throws {
+        let legacy = Data("""
+        {"name":"Antigravity","kind":"agy","profile":"work","model":"gemini-4-neon","effort":"high","deep":"xhigh"}
+        """.utf8)
+        var target = try JSONDecoder().decode(Integration.self, from: legacy)
+        XCTAssertNil(target.google_login)
+        XCTAssertEqual(target.levels.last, "max")
+        let advertised = ModelChoice(id: target.model, name: "Fixture", source: .listing, levels: ["max"])
+        XCTAssertEqual(ModelRules.allowedLevels(for: target, choice: advertised), ["max"])
+        target.google_login = true
+        let saved = try JSONEncoder().encode(target)
+        XCTAssertEqual(try JSONDecoder().decode(Integration.self, from: saved).google_login, true)
+    }
+
     func testLegacyRouteDefaultsToIndependentReviewAfterImplementation() throws {
         let data = Data("""
         {"name":"Mixed","members":["first","second"],"limit":2,"enabled":true}

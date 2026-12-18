@@ -32,12 +32,15 @@ final class EngineRecoveryTests: XCTestCase {
                 *'"action":"activity"'*)
                     if [ -f disconnect ]; then exit 1
                     elif [ -f activity-error ]; then echo '{"error":"Cannot read activity"}'
+                    elif [ -f failed ]; then
+                        echo '{"value":{"workers":[{"key":"run/1","run":"run","worker":1,"host":"Codex","name":"Sample","project":"Example","route":"Mixed","task":"Check","phase":"implement","effort":"high","state":"failed","used":0,"size":0,"started":0,"duration":2,"live":false,"count":2,"completed":0,"locked":false,"steps":[]}],"failed":true}}'
                     elif [ -f worker ]; then
                         echo '{"value":{"workers":[{"key":"run/1","run":"run","worker":1,"host":"Codex","name":"Hermes","project":"Example","route":"Mixed","task":"Check","phase":"review","effort":"high","state":"done","used":0,"size":0,"started":0,"duration":2,"live":false,"count":1,"completed":1,"locked":false,"steps":[]}],"failed":false}}'
                     else echo '{"value":{"workers":[],"failed":false}}'
                     fi ;;
                 *'"action":"inspect"'*)
                     if [ -f inspect-disconnect ]; then exit 1; fi
+                    if [ -f failed ]; then cat retry-state; continue; fi
                     decision=unchecked
                     if [ -f finding-saved ]; then decision=confirmed; fi
                     printf '{"value":{"report":"Review","findings":[{"id":"f1","label":"Finding","decision":"%s"}]}}\\n' "$decision" ;;
@@ -56,6 +59,21 @@ final class EngineRecoveryTests: XCTestCase {
         try Data(script.utf8).write(to: client)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: client.path)
         return (Engine(executable: client, environment: ["FIXTURE": directory.path]), directory)
+    }
+
+    @MainActor
+    func testFailedSelectionRefreshesWhenOnlyRetryEligibilityChanges() async throws {
+        let (engine, directory) = try fixture()
+        for flag in ["loaded", "failed"] { try Data().write(to: directory.appendingPathComponent(flag)) }
+        let store = Store(engine: engine)
+        await store.load()
+        for state in ["Wait for sibling", "Eligible", "Already queued"] {
+            let reply = try JSONSerialization.data(withJSONObject: ["value": ["retrySummary": state]])
+            try (reply + Data([10])).write(to: directory.appendingPathComponent("retry-state"))
+            await store.refresh()
+            XCTAssertEqual(store.selection, "run/1")
+            XCTAssertEqual(store.details?.retrySummary, state)
+        }
     }
 
     @MainActor

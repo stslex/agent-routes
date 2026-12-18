@@ -1,8 +1,9 @@
-"""Native Qt Quick monitor. The panel reads local history and never calls providers."""
+"""Native Qt Quick monitor and settings editor."""
 
 import fcntl
 import sys
 from pathlib import Path
+from threading import Thread
 
 from pydantic import ValidationError
 from PySide6.QtCore import Property, QRect, Qt, QTimer, QUrl, Signal, Slot
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
 )
 
-from . import analytics, clients, config, history, hosts, jobs, permissions, presets
+from . import analytics, config, history, hosts, jobs, permissions, presets
 from . import panel as operations
 
 
@@ -55,12 +56,28 @@ def badge(count, failure, ink):
 worker_row = operations.worker_row
 
 
+def _discover_models(kind, profile, codex_login, google_login, *, refresh):
+    try:
+        from . import models
+
+        return models.discover(
+            kind, profile=profile, codex_login=codex_login,
+            google_login=google_login, refresh=refresh,
+        )
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        # Discovery failures must not expose provider details or block manual entry.
+        reason = "Could not refresh model choices." if refresh else "Could not read local model choices."
+        return {"choices": [], "reason": reason}
+
+
 class Panel(QMainWindow):
     _update_entry = staticmethod(operations.update_entry)
     catalogChanged = Signal()
     historyChanged = Signal()
     colorsChanged = Signal()
     hostsChanged = Signal()
+    modelChoicesReady = Signal(int, "QVariantMap")
+    _modelChoicesFound = Signal(int, "QVariantMap")
 
     def __init__(self):
         super().__init__()
@@ -79,6 +96,9 @@ class Panel(QMainWindow):
         self.menu.addAction("Open panel", self.reveal)
         self.menu.addAction("Quit indicator", QApplication.quit)
         self.tray.setContextMenu(self.menu)
+        self._modelChoicesFound.connect(
+            self._publish_model_choices, Qt.ConnectionType.QueuedConnection
+        )
         self.view = QQuickWidget(self)
         self.view.setResizeMode(QQuickWidget.ResizeMode.SizeRootObjectToView)
         self.setCentralWidget(self.view)
@@ -148,9 +168,27 @@ class Panel(QMainWindow):
             self.detectHosts()
         return ""
 
-    @Slot(str, result=str)
-    def suggestModel(self, kind):
-        return clients.suggestion(kind)
+    @Slot(str, str, bool, bool, result="QVariantMap")
+    def localModels(self, kind, profile, codex_login, google_login):
+        return _discover_models(kind, profile, codex_login, google_login, refresh=False)
+
+    @Slot(int, str, str, bool, bool)
+    def refreshModels(self, request, kind, profile, codex_login, google_login):
+        finished = self._modelChoicesFound
+
+        def lookup():
+            choices = _discover_models(kind, profile, codex_login, google_login, refresh=True)
+            try:
+                finished.emit(request, choices)
+            except RuntimeError:
+                # The panel may have been destroyed during discovery.
+                pass
+
+        Thread(target=lookup, name="agent-routes-models", daemon=True).start()
+
+    @Slot(int, "QVariantMap")
+    def _publish_model_choices(self, request, choices):
+        self.modelChoicesReady.emit(request, choices)
 
     @Property("QVariantMap", notify=colorsChanged)
     def colors(self):
@@ -212,8 +250,8 @@ class Panel(QMainWindow):
     @Slot(str, int, str, result=str)
     def perform(self, run_id, number, action):
         try:
-            if action == "stop":
-                jobs.cancel(run_id, number)
+            if action in ("stop", "stopRun"):
+                jobs.cancel(run_id, number if action == "stop" else None)
             elif action == "copy":
                 QApplication.clipboard().setText(jobs.result(run_id, number)["patch"])
             elif action in ("accept", "reject"):

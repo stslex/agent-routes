@@ -1,0 +1,166 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import AgentRoutes
+
+final class PanelGeometryTests: XCTestCase {
+    func testSixRowsFitTheSpaceBelowTheButtonOnASmallSecondaryScreen() {
+        let visible = NSRect(x: -640, y: -400, width: 640, height: 480)
+        let button = NSRect(x: -45, y: 80, width: 24, height: 24)
+        let small = IndicatorLayout.contentSize(in: visible, below: button, rowCount: 6, hasUpdate: true)
+        let tall = IndicatorLayout.contentSize(in: NSRect(x: 0, y: 0, width: 1440, height: 1000),
+                                               below: NSRect(x: 1200, y: 1000, width: 24, height: 24),
+                                               rowCount: 6, hasUpdate: true)
+        XCTAssertEqual(small.width, 350)
+        XCTAssertLessThan(small.height, 480)
+        XCTAssertLessThan(small.height, tall.height)
+    }
+
+    func testButtonBelowVisibleTopAndNarrowScreenBoundBothAxes() {
+        let visible = NSRect(x: 400, y: 100, width: 300, height: 800)
+        let button = NSRect(x: 680, y: 315, width: 20, height: 20)
+        let size = IndicatorLayout.contentSize(in: visible, below: button, rowCount: 12, hasUpdate: true)
+        XCTAssertGreaterThan(size.width, 0)
+        XCTAssertLessThan(size.width, visible.width)
+        XCTAssertGreaterThan(size.height, 0)
+        XCTAssertLessThan(size.height, button.minY - visible.minY)
+    }
+
+    @MainActor
+    func testDashboardKeepsUserSizeWhenDetailMinimumChanges() async throws {
+        _ = NSApplication.shared
+        guard !NSScreen.screens.isEmpty else { throw XCTSkip("Requires WindowServer for AppKit layout.") }
+        let navigation = Navigation()
+        let window = PanelGeometry.dashboardWindow(Detail(navigation: navigation))
+        defer { window.close() }
+        let host = try XCTUnwrap(window.contentViewController as? NSHostingController<Detail>)
+        XCTAssertTrue(host.sizingOptions.isEmpty)
+        let minimum = window.contentMinSize
+        XCTAssertEqual(minimum, NSSize(width: 890, height: 540))
+        window.setContentSize(NSSize(width: 960, height: 575))
+        let userFrame = window.frame
+        XCTAssertEqual(window.contentRect(forFrameRect: userFrame).height, 575, accuracy: 1)
+
+        for page in [Page.activity, .preferences, .activity] {
+            navigation.page = page
+            await Task.yield()
+            host.view.layoutSubtreeIfNeeded()
+            XCTAssertEqual(window.contentMinSize, minimum)
+            XCTAssertEqual(window.frame, userFrame)
+        }
+    }
+
+    @MainActor
+    func testExplicitPopoverSizeCanGrowAndShrinkWithoutReplacingItsHost() async throws {
+        _ = NSApplication.shared
+        guard !NSScreen.screens.isEmpty else { throw XCTSkip("Requires WindowServer for AppKit layout.") }
+        let popover = PanelGeometry.indicatorPopover(store: Store(), updates: Updates())
+        let host = try XCTUnwrap(popover.contentViewController as? NSHostingController<Indicator>)
+        XCTAssertTrue(host.sizingOptions.isEmpty)
+        let visible = NSRect(x: 0, y: 0, width: 800, height: 450)
+        let button = NSRect(x: 740, y: 450, width: 24, height: 24)
+        func size(rows: Int, update: Bool = false) -> NSSize {
+            PanelGeometry.sizeIndicator(popover, in: visible, below: button, rowCount: rows, hasUpdate: update)
+            XCTAssertTrue(popover.contentViewController === host)
+            return popover.contentSize
+        }
+        let empty = size(rows: 0)
+        let one = size(rows: 1)
+        let six = size(rows: 6)
+        XCTAssertEqual(empty.width, 350)
+        XCTAssertGreaterThan(one.height, empty.height)
+        XCTAssertGreaterThan(six.height, one.height)
+        XCTAssertLessThan(six.height, visible.height)
+        XCTAssertEqual(size(rows: 18, update: true), six)
+        XCTAssertGreaterThan(size(rows: 1, update: true).height, one.height)
+        XCTAssertEqual(size(rows: 0), empty)
+    }
+
+    @MainActor
+    private final class Navigation: ObservableObject {
+        @Published var page: Page = .preferences
+    }
+
+    private struct Detail: View {
+        @ObservedObject var navigation: Navigation
+        var body: some View {
+            Text(navigation.page.rawValue)
+                .frame(minHeight: navigation.page == .activity ? 592 : 540)
+        }
+    }
+}
+
+extension PanelGeometryTests {
+    @MainActor
+    func testRealDashboardAndStatusButton() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["TEST_PANEL_UI"] == "1", let app = env["TEST_APP"] else {
+            throw XCTSkip("Set TEST_PANEL_UI and TEST_APP to measure the real popover.")
+        }
+        _ = NSApplication.shared
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let helper = URL(fileURLWithPath: app).appendingPathComponent("Contents/Resources/engine/agent-routes")
+        let engine = Engine(executable: helper, environment: [
+            "HOME": home.path, "PATH": "/usr/bin:/bin", "XDG_STATE_HOME": home.path, "XDG_CONFIG_HOME": home.path
+        ])
+        let store = Store(engine: engine), updates = Updates()
+        await store.load()
+        XCTAssertTrue(store.hasCatalog)
+        store.page = .preferences
+        let window = PanelGeometry.dashboardWindow(Dashboard(store: store, updates: updates))
+        window.setContentSize(NSSize(width: 930, height: 575))
+        window.orderFront(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(350))
+        let original = window.frame
+        for page in [Page.activity, .routes, .preferences, .activity] {
+            store.page = page
+            try await Task.sleep(for: .milliseconds(350))
+            XCTAssertEqual(window.frame, original)
+            XCTAssertEqual(window.frame.height, 575, accuracy: 1)
+            XCTAssertEqual(window.title, page.rawValue)
+            if page == .routes { XCTAssertNotNil(window.toolbar) }
+        }
+
+        let sample = #"{"key":"run/1","run":"run","worker":1,"host":"Codex","name":"Example","project":"Sample","route":"Mixed","task":"Check","phase":"review","effort":"high","state":"done","used":0,"size":0,"started":0,"duration":2,"live":false,"count":1,"completed":1,"locked":false,"steps":[]}"#
+        let workers = try (1...6).map {
+            try JSONDecoder().decode(Worker.self, from: Data(sample.replacingOccurrences(
+                of: "run/1", with: "run/\($0)").utf8))
+        }
+        let item = NSStatusBar.system.statusItem(withLength: 24)
+        defer { NSStatusBar.system.removeStatusItem(item) }
+        let button = try XCTUnwrap(item.button)
+        button.title = "T"
+        try await Task.sleep(for: .milliseconds(500))
+        let bar = try XCTUnwrap(button.window)
+        let visible = try XCTUnwrap(bar.screen?.visibleFrame)
+        let anchor = bar.convertToScreen(button.convert(button.bounds, to: nil))
+        let popover = PanelGeometry.indicatorPopover(store: store, updates: updates)
+        popover.animates = false
+        store.snapshot.workers = workers
+        let lifetime = try XCTUnwrap(PanelGeometry.showIndicator(
+            popover, below: button, store: store, updates: updates, activate: false
+        ))
+        defer { lifetime.cancel(); popover.close() }
+        for count in [6, 0, 1, 6] {
+            store.snapshot.workers = Array(workers.prefix(count))
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(popover.contentSize, IndicatorLayout.contentSize(
+                in: visible, below: anchor, rowCount: count, hasUpdate: false
+            ))
+            let view = try XCTUnwrap(popover.contentViewController?.view)
+            let panel = try XCTUnwrap(view.window)
+            let frame = panel.frame
+            let content = panel.convertToScreen(view.convert(view.bounds, to: nil))
+            print("Indicator", count, frame, "content", content, "screen", visible)
+            XCTAssertGreaterThanOrEqual(frame.minY, visible.minY)
+            // AppKit draws the arrow into the menu bar. All controls must be below it.
+            XCTAssertTrue(visible.contains(content))
+            XCTAssertLessThanOrEqual(frame.maxY, bar.screen!.frame.maxY)
+            XCTAssertGreaterThanOrEqual(frame.minX, visible.minX)
+            XCTAssertLessThanOrEqual(frame.maxX, visible.maxX)
+        }
+    }
+}

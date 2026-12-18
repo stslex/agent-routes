@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Window
 import QtQuick.Controls.Basic as C
 
 FocusScope {
@@ -22,7 +23,19 @@ FocusScope {
         return !!eff && typeof eff === "object" && Object.keys(eff).length > 0
     })
     property bool codexLogin: false
+    property bool googleLogin: false
     property bool effortsTouched: false
+    property bool updatingTarget: false
+    property int modelRequest: 0
+    property bool modelsLoading: false
+    property var localChoices: []
+    property var modelChoices: []
+    property string modelReason: ""
+    property string pickedModelId: ""
+    readonly property bool usesCodexLogin: kind === "hermes" && codexLogin
+    readonly property bool usesGoogleLogin: kind === "agy" && googleLogin
+    readonly property string modelProfile: kind === "hermes" ? profile.text.trim() : "default"
+    readonly property bool validModelProfile: /^[a-z][a-z0-9-]{0,39}$/.test(modelProfile)
     readonly property bool prefs: group === "preferences"
     readonly property bool routes: group === "routes"
     readonly property bool targets: group === "targets"
@@ -30,10 +43,13 @@ FocusScope {
     readonly property bool adding: !key && !prefs
     readonly property var clients: ({"Hermes":"hermes","Antigravity":"agy","OpenCode":"opencode","Z.ai":"zai","Codex":"codex"})
     readonly property string kind: clients[client.value] || "hermes"
-    readonly property var levels: kind === "zai" ? ["default"] :
+    readonly property var providerLevels: kind === "zai" ? ["default"] :
         kind === "opencode" ? ["default","low","medium","high","xhigh","max"] :
         (kind === "codex" || (kind === "hermes" && codexLogin)) ? ["low","medium","high","xhigh"] :
         ["low","medium","high","xhigh","max"]
+    readonly property var currentModelChoice: modelChoices.find(choice => choice.id === modelField?.text) || null
+    readonly property var levels: allowedEfforts()
+    readonly property string effortIssue: targets ? validateEfforts() : ""
     readonly property var roleChoices: ["", "correctness", "architecture", "security", "testing", "performance"]
     property var access: []
     readonly property bool strict: strictMode.checked
@@ -53,7 +69,25 @@ FocusScope {
     property string previewPhase: "implement"
     property var previewResult: null
     onCfgChanged: clearPreview()
-    onShownChanged: if (!shown) clearPreview()
+    onShownChanged: if (!shown) {
+        clearPreview()
+        invalidateModelRequest()
+    }
+    onModelProfileChanged: modelContextChanged()
+    onCodexLoginChanged: modelContextChanged()
+    onGoogleLoginChanged: modelContextChanged()
+
+    Connections {
+        target: editor.app.bridge
+        function onModelChoicesReady(request, result) {
+            if (editor.shown && editor.targets && request === editor.modelRequest)
+                editor.applyModelRefresh(result)
+        }
+    }
+    Connections {
+        target: editor.Window.window
+        function onActiveFocusItemChanged() { editor.revealFocusedField() }
+    }
     onStrictChanged: clearPreview()
     onAccessChanged: clearPreview()
     onPolicyHostsChanged: clearPreview()
@@ -74,23 +108,129 @@ FocusScope {
         if (phase !== "implement" && src?.deep) return src.deep
         return defaultLevel(k, phase, useCodex)
     }
+    function invalidateModelRequest() {
+        ++modelRequest
+        modelsLoading = false
+    }
+    function modelChoiceSource(choice) {
+        const source = ({
+            example: "Example",
+            saved: "Saved default",
+            listing: "Provider listing",
+            confirmed: "Confirmed model"
+        })[choice.source]
+        const savedDefault = choice.source !== "saved" &&
+            localChoices.some(row => row.id === choice.id && row.source === "saved")
+        return source + (savedDefault ? " · Saved default" : "")
+    }
+    function modelChoiceLabel(choice) {
+        const caption = (choice.name || choice.id) + " · " + modelChoiceSource(choice)
+        return !choice.name || choice.name === choice.id ? caption : caption + "\n" + choice.id
+    }
+    function readLocalModels(prefill, changedContext) {
+        invalidateModelRequest()
+        const result = validModelProfile
+            ? app.bridge.localModels(kind, modelProfile, usesCodexLogin, usesGoogleLogin)
+            : {choices: [], reason: "Enter a valid Hermes profile name to see its model choices."}
+        localChoices = result.choices
+        modelChoices = localChoices
+        modelReason = result.reason || ""
+        if (changedContext && pickedModelId && modelField.text === pickedModelId &&
+                !modelChoices.some(choice => choice.id === pickedModelId)) {
+            pickedModelId = ""
+            modelField.text = ""
+        }
+        if (prefill && !modelField.text) {
+            const preferred = modelChoices.find(choice => choice.source === "saved")
+            if (preferred) chooseModel(preferred.id)
+        }
+    }
+    function modelContextChanged() {
+        if (!shown || !targets || updatingTarget) return
+        updatingTarget = true
+        readLocalModels(false, true)
+        updatingTarget = false
+    }
+    function requestModelRefresh() {
+        if (!shown || !targets || modelsLoading || !validModelProfile) return
+        ++modelRequest
+        modelsLoading = true
+        modelReason = ""
+        app.bridge.refreshModels(modelRequest, kind, modelProfile, usesCodexLogin, usesGoogleLogin)
+    }
+    function applyModelRefresh(result) {
+        const byId = new Map()
+        for (const choice of localChoices) byId.set(choice.id, choice)
+        for (const choice of result.choices) byId.set(choice.id, choice)
+        modelChoices = Array.from(byId.values())
+        modelReason = result.reason || (!result.choices.length && localChoices.length
+            ? "Refresh returned no models." : "")
+        modelsLoading = false
+    }
+    function chooseModel(id) {
+        pickedModelId = id
+        modelField.text = id
+    }
+    function allowedEfforts() {
+        const choice = currentModelChoice
+        return choice?.levels.length
+            ? providerLevels.filter(level => level === "default" || choice.levels.includes(level)) : providerLevels
+    }
+    function validateEfforts() {
+        if (modelField?.text !== modelField?.text.trim())
+            return "Enter the exact ID without spaces before or after it."
+        if (!levels.length)
+            return "This model has no compatible effort levels. Choose another exact ID."
+        const values = {implement: build.value, investigate: investigate.value, review: review.value}
+        const invalid = phaseChoices.filter(p => !levels.includes(values[p[0]]))
+        if (invalid.length)
+            return "Choose a supported effort for " + invalid.map(p => p[1]).join(", ") + "."
+        for (const id of routeIds) {
+            const route = cfg.routes[id]
+            if (!key || !route.members.includes(key)) continue
+            const overrides = route.member_effort?.[key] || {}
+            for (const phase of Object.keys(overrides)) {
+                if (!levels.includes(overrides[phase]))
+                    return "$" + id + " uses " + overrides[phase] + " for " + phase +
+                        ". Change the route override or choose another model."
+            }
+        }
+        return ""
+    }
+    function setClientEfforts(reset) {
+        const allowed = providerLevels
+        const controls = {implement: build, investigate: investigate, review: review}
+        for (const phase of Object.keys(controls)) {
+            const ctrl = controls[phase]
+            if (reset || !allowed.includes(ctrl.value)) {
+                const preferred = defaultLevel(kind, phase, usesCodexLogin)
+                ctrl.value = allowed.includes(preferred) ? preferred : (allowed[0] || "")
+            }
+        }
+    }
     function pick(name, previous) {
-        if (kind !== "hermes") codexLogin = false
-        const suggested = app.bridge.suggestModel(kind)
+        updatingTarget = true
         if (adding && (!slug.text || slug.text === clients[previous])) {
             slug.text = choices.includes(kind) ? "" : kind
         }
         if (!label.text || label.text === previous) label.text = name
-        model.text = suggested
-        const allowed = levels
-        const apply = (ctrl, phase) => {
-            if (((adding || kind === "opencode") && !effortsTouched) || !allowed.includes(ctrl.value)) {
-                ctrl.value = defaultLevel(kind, phase, codexLogin)
-            }
+        pickedModelId = ""
+        modelField.text = ""
+        readLocalModels(true, false)
+        updatingTarget = false
+        setClientEfforts((adding || kind === "opencode") && !effortsTouched)
+    }
+    function revealFocusedField() {
+        const item = editor.Window.window?.activeFocusItem
+        let ancestor = item
+        while (ancestor && ancestor !== fields) ancestor = ancestor.parent
+        if (!ancestor) return
+        const top = item.mapToItem(fields, 0, 0).y
+        if (top < form.contentY) form.contentY = Math.max(0, top - 8)
+        else if (top + item.height > form.contentY + form.height) {
+            const bottom = Math.min(form.contentHeight - form.height, top + item.height + 8 - form.height)
+            form.contentY = Math.max(0, bottom)
         }
-        apply(build, "implement")
-        apply(investigate, "investigate")
-        apply(review, "review")
     }
     readonly property var cfg: app.cfg
     property real reveal: shown ? 1 : 0
@@ -103,6 +243,7 @@ FocusScope {
     function open(section, id) {
         const path = section === "projects" ? (id || app.bridge.chooseProject()) : ""
         if (section === "projects" && !path) return
+        updatingTarget = true
         group = section
         key = id
         const src = prefs ? cfg : (cfg[group]?.[id] ?? {})
@@ -110,10 +251,12 @@ FocusScope {
         removing = false
         slug.text = project ? path : id
         label.text = src.name ?? ""
-        model.text = src.model ?? ""
+        modelField.text = src.model ?? ""
         profile.text = src.profile ?? "work"
         const targetKind = src.kind || "hermes"
-        codexLogin = targetKind === "hermes" && !!src.codex_login
+        codexLogin = !!src.codex_login
+        googleLogin = !!src.google_login
+        pickedModelId = ""
         effortsTouched = false
         client.value = Object.keys(clients).find(name => clients[name] === targetKind) || "Hermes"
         build.value = effectiveLevel(src, "implement", targetKind, codexLogin)
@@ -143,12 +286,24 @@ FocusScope {
         choices = Object.keys(cfg.targets)
         form.contentY = 0
         shown = true
+        if (targets) {
+            readLocalModels(adding, false)
+            if (!adding && modelChoices.some(choice => choice.id === modelField.text))
+                pickedModelId = modelField.text
+        }
+        updatingTarget = false
         forceActiveFocus()
     }
     function commit(remove) {
         if (remove && !removing) { removing = true; return }
         const previous = targets ? cfg.targets[key] : null
-        const sameClient = previous && previous.kind === kind && !!previous.codex_login === codexLogin
+        const sameClient = previous && previous.kind === kind &&
+            !!previous.codex_login === usesCodexLogin && !!previous.google_login === usesGoogleLogin
+        const allowed = levels
+        if (targets && !remove && effortIssue) {
+            issue = effortIssue
+            return
+        }
         const overrides = {}
         if (targets && kind !== "zai") {
             const values = {implement: build.value, investigate: investigate.value, review: review.value}
@@ -161,13 +316,14 @@ FocusScope {
         const targetData = {
             name: label.text,
             kind: kind,
-            model: model.text,
-            profile: profile.text,
-            effort: sameClient ? previous.effort : build.value,
-            deep: sameClient ? previous.deep : review.value,
+            model: modelField.text,
+            profile: kind === "hermes" ? profile.text : (previous?.profile || "default"),
+            effort: sameClient && allowed.includes(previous.effort) ? previous.effort : build.value,
+            deep: sameClient && allowed.includes(previous.deep) ? previous.deep : review.value,
             phase_effort: overrides
         }
-        if (kind === "hermes" && codexLogin) targetData.codex_login = true
+        if (usesCodexLogin) targetData.codex_login = true
+        if (usesGoogleLogin) targetData.google_login = true
         const data = project ? {
             allow: google.checked,
             access: access,
@@ -258,6 +414,7 @@ FocusScope {
         C.TextField {
             id: input
             width: parent.width; height: 35; leftPadding: 10; rightPadding: 10
+            Accessible.name: field.title
             placeholderTextColor: Skin.muted; color: Skin.ink
             selectionColor: Skin.accent; selectedTextColor: Skin.contrast
             font.family: "Inter"; font.pixelSize: 13
@@ -319,6 +476,7 @@ FocusScope {
                     required property string modelData
                     text: choose.capitalize ? Skin.roleLabel(modelData) : modelData
                     padding: 2; primary: choose.value === modelData
+                    focusPolicy: Qt.StrongFocus
                     objectName: choose.objectName + "-" + modelData
                     width: (choose.width+3)/choose.options.length - 3 +
                         (choose === client ? (modelData === "Antigravity" ? 16 : modelData === "Z.ai" ? -16 : 0) : 0)
@@ -344,7 +502,7 @@ FocusScope {
     }
     Rectangle {
         id: drawer
-        width: 446; height: parent.height; color: Skin.rail
+        width: Math.min(446, parent.width); height: parent.height; color: Skin.rail
         x: parent.width - reveal * width
         Rectangle { width: 1; height: parent.height; color: Skin.hair }
         Type {
@@ -386,21 +544,117 @@ FocusScope {
                     visible: editor.targets
                     onPicked: (name, previous) => editor.pick(name, previous)
                 }
-                Field { id: profile; title: "Hermes profile"; visible: editor.targets && client.value === "Hermes" }
                 Field {
-                    id: model; objectName: "model"
-                    title: ["opencode","zai"].includes(editor.kind) ? "Provider / model ID" : "Model ID"
-                    hint: editor.kind === "opencode" ? "provider/model" : ""
+                    id: profile; objectName: "hermes-profile"; title: "Hermes profile"
+                    hint: "default for the main profile"
+                    visible: editor.targets && editor.kind === "hermes"
+                }
+                Toggle {
+                    objectName: "codex-login"; text: "Use Codex login"; focusPolicy: Qt.StrongFocus
+                    visible: editor.targets && editor.kind === "hermes" && (Qt.platform.os === "osx" || editor.codexLogin)
+                    checked: editor.codexLogin
+                    onClicked: editor.codexLogin = checked
+                }
+                Toggle {
+                    objectName: "google-login"; text: "Use Google login"; focusPolicy: Qt.StrongFocus
+                    visible: editor.targets && editor.kind === "agy" && (Qt.platform.os === "osx" || editor.googleLogin)
+                    checked: editor.googleLogin
+                    onClicked: editor.googleLogin = checked
+                }
+                Column {
+                    visible: editor.targets; width: parent.width; spacing: 7
+                    C.ComboBox {
+                        id: modelPicker
+                        KeyNavigation.tab: refreshModels
+                        objectName: "model-picker"
+                        width: parent.width
+                        Accessible.name: "Choose a model"
+                        displayText: "Choose a model"
+                        model: editor.modelChoices
+                        currentIndex: editor.modelChoices.findIndex(choice => choice.id === modelField.text)
+                        enabled: count > 0
+                        focusPolicy: Qt.StrongFocus
+                        onActivated: index => {
+                            const choice = editor.modelChoices[index]
+                            if (choice) editor.chooseModel(choice.id)
+                        }
+                        delegate: C.ItemDelegate {
+                            id: modelOption
+                            required property int index
+                            required property var modelData
+                            width: modelPicker.width
+                            text: editor.modelChoiceLabel(modelData)
+                            implicitHeight: contentItem.implicitHeight + topPadding + bottomPadding
+                            highlighted: modelPicker.highlightedIndex === index
+                            contentItem: Type {
+                                text: modelOption.text
+                                wrapMode: Text.Wrap
+                                elide: Text.ElideNone
+                            }
+                        }
+                    }
+                    Button {
+                        id: refreshModels
+                        objectName: "refresh-models"
+                        text: "Refresh models"
+                        focusPolicy: Qt.StrongFocus
+                        enabled: editor.validModelProfile && !editor.modelsLoading
+                        onClicked: editor.requestModelRefresh()
+                    }
+                    Type {
+                        width: parent.width; wrapMode: Text.Wrap
+                        color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
+                        text: "Refresh may contact the provider or use quota. It sends no project data or task prompt. Login and remaining quota are unverified."
+                    }
+                    Type {
+                        objectName: "model-status"
+                        visible: !!text; width: parent.width; wrapMode: Text.Wrap
+                        color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
+                        text: editor.modelsLoading ? "Refreshing models…" : editor.modelReason ||
+                            (editor.modelChoices.length ? "" : "No model choices available.")
+                    }
+                }
+                Field {
+                    id: modelField; objectName: "model"
+                    title: ["opencode","zai"].includes(editor.kind)
+                        ? "Exact provider/model ID" : "Exact model ID"
+                    hint: ["opencode","zai"].includes(editor.kind)
+                        ? "Enter provider/model manually" : "Enter an ID manually"
                     visible: editor.targets
+                    onTextChanged: {
+                        if (editor.updatingTarget || !editor.shown || !editor.targets) return
+                        if (editor.pickedModelId !== text) editor.pickedModelId = ""
+                    }
                 }
                 Type {
-                    visible: editor.targets && !!text; width: parent.width; wrapMode: Text.Wrap
+                    objectName: "selected-model-source"
+                    visible: editor.targets && !!editor.currentModelChoice
+                    width: parent.width; wrapMode: Text.Wrap
+                    color: Skin.quiet; font.pixelSize: 12
+                    text: editor.currentModelChoice ? editor.modelChoiceSource(editor.currentModelChoice) : ""
+                }
+                Type {
+                    visible: editor.targets; width: parent.width; wrapMode: Text.Wrap
                     color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
                     text: ({
-                        opencode: "Uses an OpenAI-compatible provider defined in OpenCode 2. Default leaves reasoning effort to the model.",
-                        zai: "Runs in OpenCode 2. Use zai-coding-plan/model or zai/model. Sign in with OpenCode or set ZAI_API_KEY. The model controls reasoning.",
-                        codex: "Uses your local Codex login and the selected OpenAI model. Start with a model your account supports."
-                    })[editor.kind] || ""
+                        hermes: "The default profile is the main Hermes profile. Its configured model is model.default.",
+                        opencode: "Use provider/model from a global OpenAI-compatible provider in OpenCode 2. Default effort uses the provider’s settings.",
+                        zai: "Use zai-coding-plan/model for a Coding Plan subscription or zai/model for the Z.ai API. Sign in through OpenCode 2 or set ZAI_API_KEY. The model sets the effort.",
+                        codex: "Uses your local Codex login with the exact OpenAI model ID.",
+                        agy: Qt.platform.os === "linux"
+                            ? "Use the exact model ID supported by Antigravity and sign in through the system keyring."
+                            : "Use the exact model ID supported by Antigravity."
+                    })[editor.kind]
+                }
+                Type {
+                    visible: editor.targets && Qt.platform.os === "linux" && (editor.usesGoogleLogin || editor.usesCodexLogin)
+                    width: parent.width; wrapMode: Text.Wrap
+                    text: "This saved login option requires macOS. Review the account and billing source before switching."
+                }
+                Type {
+                    visible: !!editor.effortIssue
+                    width: parent.width; wrapMode: Text.Wrap
+                    text: editor.effortIssue
                 }
                 Options {
                     id: build; objectName: "effort-implement"; title: "Implementation effort"
@@ -523,13 +777,17 @@ FocusScope {
                             }
                         }
                     }
+                    Type {
+                        width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; font.pixelSize: 12
+                        text: "MCP installation connects a host. Project registration controls who may use this Git root. Workers read a filtered snapshot. Assigned paths limit which implementation changes can be accepted."
+                    }
                     Column {
                         visible: !editor.adding; width: parent.width; spacing: 10; topPadding: 8
                         Rectangle { width: parent.width; height: 1; color: Skin.hair }
                         Type { height: 26; color: Skin.accent; caps: true; text: "Route preview" }
                         Type {
                             width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
-                            text: "Uses saved settings for this repository without starting workers."
+                            text: "Uses saved settings for this repository without starting workers. Login and remaining quota are unverified."
                         }
                         Column {
                             width: parent.width; spacing: 7
@@ -615,7 +873,7 @@ FocusScope {
                                 x: 10; y: 10; width: parent.width - 20; spacing: 6
                                 Type {
                                     objectName: "preview-status"
-                                    text: editor.previewResult?.allowed ? "Allowed" : "Blocked"
+                                    text: editor.previewResult?.allowed ? "Local checks passed" : "Blocked"
                                     color: editor.previewResult?.allowed ? Skin.accent : Skin.error
                                     font.weight: Font.DemiBold; caps: true
                                 }
@@ -766,6 +1024,12 @@ FocusScope {
                                     mono: true; font.pixelSize: 11; color: Skin.quiet
                                     text: editor.formatMemberEffort(effortEntry.eff)
                                 }
+                                Button {
+                                    objectName: "clear-effort-" + effortEntry.modelData
+                                    text: "Use integration efforts"
+                                    focusPolicy: Qt.StrongFocus
+                                    onClicked: editor.clearMemberEffort(effortEntry.modelData)
+                                }
                             }
                         }
                     }
@@ -791,7 +1055,7 @@ FocusScope {
                         }
                     }
                 }
-                NumberField { id: limit; title: "Parallel workers"; visible: editor.routes }
+                NumberField { id: limit; title: "Task limit per run"; visible: editor.routes }
                 Toggle { id: enabledRoute; objectName: "route-enabled"; text: "Enable route in connected hosts"; visible: editor.routes }
             }
         }
@@ -809,7 +1073,11 @@ FocusScope {
         Row {
             anchors.right: parent.right; anchors.rightMargin: 25; y: parent.height - 55; spacing: 8
             Button { text: "Cancel"; onClicked: editor.shown = false }
-            Button { text: "Save"; primary: true; onClicked: editor.commit(false) }
+            Button {
+                text: "Save"; primary: true
+                enabled: !editor.targets || !editor.modelsLoading
+                onClicked: editor.commit(false)
+            }
         }
     }
 }

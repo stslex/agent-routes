@@ -20,6 +20,7 @@ from . import (
     config,
     discovery,
     history,
+    identity,
     permissions,
     reports,
     sandbox,
@@ -266,7 +267,12 @@ def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="c
     backend = sandbox.backend()  # Fail before persisting a task or creating a snapshot.
     if hasattr(backend, "preflight"):
         backend.preflight(jobs)
-    run_id = uuid.uuid4().hex[:16]
+    return enqueue(settings, project, route, phase, jobs, recipients, identity, host, base, competing)
+
+
+def enqueue(settings, project, route, phase, jobs, recipients, plan_id, host, base, competing,
+            *, run_id=None, parent=None):
+    run_id = run_id or uuid.uuid4().hex[:16]
     batch = history.RUNS / run_id
     batch.mkdir(mode=0o700, parents=True)
     now = time.time()
@@ -274,7 +280,7 @@ def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="c
         job = batch / str(i)
         job.mkdir()
         target = spec["target"]
-        write_json(job / "spec.json", {**spec, "preview_id": identity})
+        write_json(job / "spec.json", {**spec, "preview_id": plan_id})
         write_json(
             job / "status.json",
             {
@@ -311,9 +317,20 @@ def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="c
             "competing": competing,
             "base": base if phase == "review" else None,
             **_review_plan(settings, route, phase),
+            **(parent or {}),
         },
     )
-    launch_cli("_worker", run_id)
+    if parent:
+        folder = directory(parent["parent_run"], parent["parent_worker"])
+        write_json(folder / "retry.json", {"child": run_id})
+    try:
+        launch_cli("_worker", run_id)
+    except OSError:
+        for i in range(1, len(jobs) + 1):
+            folder = batch / str(i)
+            (folder / "spec.json").unlink(missing_ok=True)
+            event(folder, "state", state="failed", error="Could not start the supervisor.")
+        raise permissions.PlanError("Could not start the supervisor. Check Activity.") from None
     if settings.tray:
         launch_cli("tray")
     return status(run_id)
@@ -596,20 +613,32 @@ async def supervise(job, info):
 def _prepare_group(info, folders):
     """Check all recipients after snapshot preparation and before opening any worker."""
     saved = [read_json(folder / "spec.json") for folder in folders]
+    if "parent_run" in info:
+        from . import retry
+
+        return [retry.dispatch(info, saved[0], folders[0].parent)]
     shared = info["phase"] == "review" or info["competing"]
     tasks = [Task.model_validate(spec["task"]) for spec in (saved[:1] if shared else saved)]
-    specs, recipients, identity = _evaluate(
-        config.load(), info["project"], info["route"], info["phase"], tasks,
+    settings = config.load()
+    specs, recipients, preview_id = _evaluate(
+        settings, info["project"], info["route"], info["phase"], tasks,
         info["base"], info["competing"], info["host"], prepare=True,
     )
     permissions.require(recipients)
     for row in saved:
-        _check_preview(row["preview_id"], identity)
+        _check_preview(row["preview_id"], preview_id)
     # Forward the exact credentials resolved above in memory, never via run.json.
-    return [
-        {**info, "spec": spec, "credentials": recipients[spec["integration"]].credentials}
-        for spec in specs
-    ]
+    batch = folders[0].parent
+    workers = []
+    for spec in specs:
+        recipient = recipients[spec["integration"]]
+        workers.append({
+            **info,
+            "spec": spec,
+            "credentials": recipient.credentials,
+            "identity": identity.record(info, spec, recipient, settings, batch),
+        })
+    return workers
 
 
 async def work(run_id):
@@ -626,6 +655,8 @@ async def work(run_id):
                 info["diff_bytes"] = diff.stat().st_size
             write_json(batch / "run.json", info)
             workers = await asyncio.to_thread(_prepare_group, info, jobs)
+            for job, worker in zip(jobs, workers, strict=True):
+                write_json(job / "identity.json", worker.pop("identity"))
             await asyncio.gather(*(supervise(job, w) for job, w in zip(jobs, workers, strict=True)))
         except Exception as exc:  # noqa: BLE001 - record failures at the process boundary
             for job in jobs:

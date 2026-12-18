@@ -87,6 +87,7 @@ class Agent:
         self.options = []
         self.usage = {}
         self.tools = {}
+        self.auth_help = "Sign in with the native client."
 
     async def send(self, **msg):
         self.p.stdin.write(json.dumps({"jsonrpc": "2.0", **msg}).encode() + b"\n")
@@ -161,7 +162,7 @@ class Agent:
                 if "error" in frame:
                     err = frame["error"]
                     detail = (
-                        "Sign in with the native client."
+                        self.auth_help
                         if err.get("code") == -32000
                         else clean(err.get("message", ""), 200)
                     )
@@ -182,9 +183,17 @@ class Agent:
             if current != value:
                 raise ProtocolError(f"{category} selection unconfirmed. Expected {value}")
         self.selected[key] = value
+        if not self.selected.keys() <= {option["id"] for option in self.options}:
+            raise ProtocolError("ACP stopped confirming a previously selected option.")
         self.check_selection(self.options)
 
-    async def connect(self, target, level, editable):
+    async def open_session(self, target):
+        if target.kind == "agy" and sys.platform == "darwin":
+            self.auth_help = (
+                "Check agy login --status and unlock the login keychain."
+                if target.google_login else
+                "Check GEMINI_API_KEY in the MCP host environment and restart the host."
+            )
         init = await self.call(
             "initialize",
             protocolVersion=1,
@@ -196,6 +205,10 @@ class Agent:
         s = await self.call("session/new", cwd=worker_root.get(), mcpServers=[])
         self.sid = s["sessionId"]
         self.options = s.get("configOptions", [])
+        return s
+
+    async def connect(self, target, level, editable):
+        s = await self.open_session(target)
         if sys.platform == "darwin" and target.kind == "hermes" and not self.options:
             # Embedded Hermes exposes ACP models/modes instead of configOptions.
             # The generated profile and single-model relay pin effort and model.

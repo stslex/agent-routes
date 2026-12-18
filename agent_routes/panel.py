@@ -12,12 +12,14 @@ from . import (
     analytics,
     clients,
     config,
+    diagnostics,
     history,
     hosts,
     jobs,
     permissions,
     presets,
     reports,
+    retry,
 )
 
 
@@ -172,6 +174,12 @@ def inspect(run_id, number):
     steps, total = activity.event_window(run_id, number)
     data = {"steps": steps, "total": total, "root": run["project"], **run_progress(run)}
     data["tokenSummary"] = token_summary(worker.get("tokens"))
+    data["retrySummary"] = retry.describe(run, number)
+    data["attemptSummary"] = analytics.attempt_summary(run, worker, data["tokenSummary"])
+    if run.get("review_incomplete"):
+        data["missingReviewers"] = ", ".join(
+            f"{w['name']} ({w['state']})" for w in run["workers"] if w["state"] != "done"
+        )
     if worker["state"] != "done" or data["locked"]:
         return data
     try:
@@ -210,7 +218,7 @@ def inspect(run_id, number):
 
 
 class Session:
-    """One local pipe per window. No network listener and no provider calls."""
+    """Local pipe. Only explicit model refresh and account verification may contact a provider."""
 
     def __init__(self):
         self.catalog = None
@@ -279,10 +287,29 @@ class Session:
             if action == "install":
                 hosts.install(request["host"], hosts.launcher())
             return hosts.detect(hosts.launcher())
+        if action == "models":
+            from .models import discover
+
+            return discover(request["kind"], profile=request.get("profile", "default"),
+                            codex_login=request.get("codex_login") is True,
+                            google_login=request.get("google_login") is True,
+                            refresh=request.get("refresh") is True)
+        if action == "confirm_connection":
+            from .agy_probe import probe
+
+            saved = config.load()
+            if request.get("confirmed") is not True or self.catalog != saved:
+                raise ValueError("Reload the saved integration and confirm the network check.")
+            return probe(saved.targets[request["integration"]], confirm=True)
         if action == "suggest":
             return clients.suggestion(request["kind"])
         if action == "recipients":
             return permissions.recipients(self.catalog or config.load(), request.get("project"))
+        if action == "test_connection":
+            host = request.get("host", "agy")
+            if host not in hosts.BY_ID:
+                raise ValueError("Choose a supported host.")
+            return diagnostics.test_connection(request["integration"], request.get("project"), host=host)
         if action == "preview":
             return preview(request["project"], request["route"], request["host"], request["phase"],
                            catalog=self.catalog)

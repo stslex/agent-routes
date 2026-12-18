@@ -1,5 +1,80 @@
 import AppKit
+import Combine
 import SwiftUI
+
+// Keep the hosting controller at the root so SwiftUI still owns the toolbar.
+// AppKit can reset the initial content limits while laying out the title bar.
+private final class DashboardHost<Content: View>: NSHostingController<Content> {
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        if let window = view.window, window.contentMinSize != PanelGeometry.minimum {
+            window.contentMinSize = PanelGeometry.minimum
+        }
+    }
+}
+
+@MainActor
+enum PanelGeometry {
+    static let minimum = NSSize(width: 890, height: 540)
+
+    static func dashboardWindow<Content: View>(_ rootView: Content) -> NSWindow {
+        let host = DashboardHost(rootView: rootView)
+        // Navigation changes the toolbar and detail, but neither owns the window frame.
+        host.sizingOptions = []
+        let window = NSWindow(contentViewController: host)
+        window.styleMask = [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView]
+        window.toolbarStyle = .unified
+        window.contentMinSize = minimum
+        window.setContentSize(NSSize(width: 1050, height: 680))
+        window.center()
+        window.isReleasedWhenClosed = false
+        return window
+    }
+
+    static func indicatorPopover(store: Store, updates: Updates) -> NSPopover {
+        let host = NSHostingController(rootView: Indicator(store: store, updates: updates))
+        // Only the explicit, screen-bounded contentSize should drive AppKit's placement.
+        host.sizingOptions = []
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = host
+        return popover
+    }
+
+    static func sizeIndicator(_ popover: NSPopover, in visibleFrame: NSRect, below anchor: NSRect,
+                              rowCount: Int, hasUpdate: Bool) {
+        let size = IndicatorLayout.contentSize(in: visibleFrame, below: anchor,
+                                               rowCount: rowCount, hasUpdate: hasUpdate)
+        if popover.contentSize != size { popover.contentSize = size }
+    }
+
+    static func showIndicator(_ popover: NSPopover, below button: NSStatusBarButton, store: Store,
+                              updates: Updates, activate: Bool) -> AnyCancellable? {
+        func resize() -> Bool {
+            guard let window = button.window else { return false }
+            let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
+            guard let screen = window.screen ?? NSScreen.screens.first(where: { $0.frame.intersects(anchor) }) else {
+                return false
+            }
+            sizeIndicator(popover, in: screen.visibleFrame, below: anchor,
+                          rowCount: store.snapshot.menu.count, hasUpdate: updates.available != nil)
+            return true
+        }
+        guard resize() else { return nil }
+        if activate { NSApp.activate() }
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        let content = Publishers.CombineLatest(
+            store.$snapshot.map { $0.menu.count }.removeDuplicates(),
+            updates.$available.map { $0 != nil }.removeDuplicates()
+        ).map { _ in () }
+        let screens = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .map { _ in () }
+        // @Published sends before the property changes. Read the new size on the next turn.
+        return content.merge(with: screens).receive(on: DispatchQueue.main).sink {
+            if popover.isShown { _ = resize() }
+        }
+    }
+}
 
 @main
 @MainActor
@@ -8,7 +83,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     let updates = Updates()
     private var window: NSWindow!
     private var item: NSStatusItem?
-    private let popover = NSPopover()
+    private lazy var popover = PanelGeometry.indicatorPopover(store: store, updates: updates)
+    private var indicatorChanges: AnyCancellable?
     private var lock: FileHandle?
     private let background: Bool
     private var lifecycle: WindowLifecycle
@@ -59,17 +135,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         setMenu()
         store.reveal = { [weak self] page in self?.show(page) }
         updates.canRestart = { [weak self] in self?.store.snapshot.active == 0 }
-        window = NSWindow(contentViewController: NSHostingController(rootView: Dashboard(store: store, updates: updates)))
-        window.styleMask = [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView]
-        window.toolbarStyle = .unified
-        window.setContentSize(NSSize(width: 1050, height: 680))
-        window.center()
+        window = PanelGeometry.dashboardWindow(Dashboard(store: store, updates: updates))
         window.setFrameAutosaveName("AgentRoutes")
-        window.isReleasedWhenClosed = false
         window.delegate = self
-        popover.behavior = .transient
         popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: Indicator(store: store, updates: updates))
         if !background, let requested = consumeShowRequest() {
             lifecycle.syncPage(requested)
         }
@@ -153,12 +222,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
                     self.item = nil
                 }
             case .showPopover(let activate):
-                guard let button = item?.button else {
-                    apply(lifecycle.popoverDidClose())
-                    return
+                indicatorChanges = item?.button.flatMap {
+                    PanelGeometry.showIndicator(popover, below: $0, store: store, updates: updates, activate: activate)
                 }
-                if activate { NSApp.activate() }
-                popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+                if indicatorChanges == nil { apply(lifecycle.popoverDidClose()) }
             case .closePopover:
                 if popover.isShown {
                     popover.performClose(nil)
@@ -186,6 +253,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 
     func popoverDidClose(_ notification: Notification) {
         guard let closed = notification.object as? NSPopover, closed === popover else { return }
+        indicatorChanges = nil
         apply(lifecycle.popoverDidClose())
     }
 

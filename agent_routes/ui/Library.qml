@@ -38,7 +38,8 @@ Item {
         return item.name
     }
     function value(item, key) {
-        if (page === 1) return item.enabled ? "Up to " + item.limit + " workers" : "Disabled"
+        if (page === 1) return (item.enabled ? "" : "Disabled · ") +
+            item.limit + (item.limit === 1 ? " task per run" : " tasks per run")
         if (page === 2) return item.model ?? ""
         if (page === 3) {
             const policy = cfg.policies?.[key]
@@ -81,7 +82,8 @@ Item {
 
     Item {
         id: header
-        x: 32; y: 29; width: parent.width - 64; height: 118
+        x: 32; y: 29; width: parent.width - 64
+        height: Math.max(118, intro.y + intro.implicitHeight + 20)
         Type { caps: true; text: "0" + library.page + "    /    Configuration"; color: Skin.accent }
         Type {
             y: 22; text: library.app.pages[library.page] || ""
@@ -109,10 +111,11 @@ Item {
             }
         }
         Type {
+            id: intro
             y: 70; width: parent.width; color: Skin.quiet; wrapMode: Text.Wrap
-            text: ["","Call a route by its ID from a connected host. Configure member order, review policy and focus roles.",
-                   "Choose a worker, its model and the effort used for implementation, investigation and review.",
-                   "Choose which hosts and workers can use each Git repository. New permissions start off.",
+            text: ["","A connected host coordinates the route. Workers carry out its tasks. Set the task limit, member order and review policy.",
+                   "Choose the worker, exact model ID and effort for each phase. Login and remaining quota are unverified.",
+                   "Register the exact Git root and choose which hosts and workers may use it. Connect hosts on the MCP hosts page.",
                    "Changes apply to new runs. Active workers keep their settings.",""][library.page]
         }
     }
@@ -162,7 +165,8 @@ Item {
                     }
                     Column {
                         id: meta
-                        width: Math.max(library.page === 2 ? 270 : 220, parent.width*.38)
+                        width: Math.min(parent.width * .55,
+                            Math.max(library.page === 2 ? 270 : 220, parent.width * .38))
                         anchors.right: parent.right; anchors.rightMargin: 40; anchors.verticalCenter: parent.verticalCenter
                         spacing: 7
                         Type {

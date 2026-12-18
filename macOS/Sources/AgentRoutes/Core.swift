@@ -21,6 +21,7 @@ struct Integration: Codable, Equatable {
     var model = ""
     var profile = "work"
     var codex_login: Bool?
+    var google_login: Bool?
     var usesCodex: Bool { kind == "codex" || (kind == "hermes" && codex_login == true) }
     var effort = "high"
     var deep = "max"
@@ -57,7 +58,7 @@ struct Integration: Codable, Equatable {
 }
 
 extension Integration {
-    private enum CodingKeys: CodingKey { case name, kind, model, profile, codex_login, effort, deep, phase_effort }
+    private enum CodingKeys: CodingKey { case name, kind, model, profile, codex_login, google_login, effort, deep, phase_effort }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -66,6 +67,7 @@ extension Integration {
         model = try fields.decode(String.self, forKey: .model)
         profile = try fields.decode(String.self, forKey: .profile)
         codex_login = try fields.decodeIfPresent(Bool.self, forKey: .codex_login)
+        google_login = try fields.decodeIfPresent(Bool.self, forKey: .google_login)
         effort = try fields.decode(String.self, forKey: .effort)
         deep = try fields.decode(String.self, forKey: .deep)
         phase_effort = try fields.decodeIfPresent([String: String].self, forKey: .phase_effort) ?? [:]
@@ -160,6 +162,7 @@ struct Details: Decodable {
     let locked, review_incomplete: Bool?
     let completed, count: Int?
     let reviewSummary: String?
+    let missingReviewers, retrySummary, attemptSummary: String?
     let root, report, draft, patch, sha256, issue, tokenSummary: String?
     let steps: [Step]?
     let changed: [String]?
@@ -509,7 +512,7 @@ final class Store: ObservableObject {
                 setSelection(snapshot.workers.first?.id)
             }
             if page == .activity, let worker = selected,
-               needsInspection || worker.live || details == nil || worker.state != lastState ||
+               needsInspection || worker.live || worker.state == "failed" || details == nil || worker.state != lastState ||
                 worker.locked != lastLocked || worker.proposal != lastProposal ||
                 worker.tokenSummary != lastTokenSummary {
                 needsInspection = false
