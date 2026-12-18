@@ -61,8 +61,9 @@ struct Library: View {
                                 return name
                             }.joined(separator: "  →  ")
                             let review = "Review: \(route.review_policy.capitalized)  ·  \(route.review_mode.capitalized)"
-                            card(key, route.name, "$" + key, members + "\n" + review,
-                                 route.enabled ? "Up to \(route.limit) tasks per run" : "Disabled")
+                            let limit = "Concurrent worker limit · \(route.limit.formatted())"
+                            let status = route.enabled ? limit : "Disabled · " + limit
+                            card(key, route.name, "$" + key, [status, review, members].joined(separator: "\n"))
                         }
                     }
                     Button("Sync Route Skills") { store.perform("sync") }
@@ -173,6 +174,7 @@ struct Library: View {
                     Text(caption).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 Text(detail).foregroundStyle(.secondary).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: store.page == .routes)
             }
             Spacer()
             if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
@@ -259,6 +261,7 @@ private struct Editor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var key = ""
     @State private var route = Route()
+    @State private var workerLimitText = String(Route.defaultWorkerLimit)
     @State private var target = Integration()
     @State private var models = ModelPickerState()
     @State private var modelRevision = UUID()
@@ -313,6 +316,7 @@ private struct Editor: View {
             guard let original else { return }
             key = original
             route = store.catalog.routes[key] ?? Route()
+            workerLimitText = String(route.limit)
             target = store.catalog.targets[key] ?? Integration()
             project = Grants(allow: store.catalog.projects[key] ?? false, access: store.catalog.access[key] ?? [],
                              policy: store.catalog.policies[key])
@@ -338,8 +342,12 @@ private struct Editor: View {
             Section {
                 TextField("Display name", text: $route.name)
                 Toggle("Enabled", isOn: $route.enabled)
-                Stepper("Task limit per run · \(route.limit)", value: $route.limit, in: max(1,route.members.count)...6)
-                editorNote("This caps tasks submitted in one run. A review shares one task with every reviewer.")
+                TextField("Concurrent worker limit", text: $workerLimitText)
+                if workerLimit == nil {
+                    Text("Enter a whole number from 1 to \(Route.workerLimitRange.upperBound.formatted()).")
+                        .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                }
+                editorNote("Extra tasks queue until a worker slot opens.")
             }
             Section("Review") {
                 Picker("Policy", selection: $route.review_policy) {
@@ -359,46 +367,55 @@ private struct Editor: View {
                      : "Everyone reviews the full diff against the same goal.")
                     .foregroundStyle(.secondary)
             }
-            Section("Integrations in assignment order") {
-                ForEach(Array(route.members.enumerated()), id: \.element) { index, id in
-                    let name = store.catalog.targets[id]?.name ?? id
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("\(index+1).  \(name)")
-                            Spacer()
-                            Button("Move Up", systemImage: "arrow.up") { route.members.swapAt(index, index-1) }.disabled(index == 0)
-                            Button("Move Down", systemImage: "arrow.down") { route.members.swapAt(index, index+1) }.disabled(index+1 == route.members.count)
-                            Button("Remove", systemImage: "minus.circle") { route.removeMember(id) }
-                        }.labelStyle(.iconOnly)
-                        if route.review_mode == "specialized" {
-                            Picker("Review focus", selection: Binding(
-                                get: { route.review_roles[id] ?? "" },
-                                set: { route.review_roles[id] = $0.isEmpty ? nil : $0 }
-                            )) {
-                                Text("General").tag("")
-                                ForEach(Route.reviewRoleOptions, id: \.self) { role in
-                                    Text(role.capitalized).tag(role)
-                                }
-                            }.accessibilityLabel("Review focus for \(name)")
-                        }
-                        if let integration = store.catalog.targets[id], route.member_effort[id]?.isEmpty == false {
-                            routeEffortOverrides(for: id, integration: integration)
-                        }
-                    }
-                }
-                Menu("Add Integration") {
-                    ForEach(store.catalog.targets.keys.sorted().filter { !route.members.contains($0) }, id: \.self) { id in
-                        Button("\(store.catalog.targets[id]?.name ?? id) (\(id))") {
-                            route.members.append(id)
-                            route.limit = max(route.limit, route.members.count)
-                        }
-                    }
-                }.disabled(route.members.count >= min(store.catalog.targets.count, 4))
-            }
+            routeMembers
             if !route.public_instructions.isEmpty {
                 Section("Public instructions · for reference only") {
                     Text(verbatim: route.public_instructions).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private var routeMembers: some View {
+        let added = Set(route.members)
+        let available = store.catalog.targets.keys.filter { !added.contains($0) }.sorted()
+        return Section("Integrations in assignment order") {
+            Menu("Add Integration") {
+                ForEach(available, id: \.self) { id in
+                    Button("\(store.catalog.targets[id]?.name ?? id) (\(id))") { route.addMember(id) }
+                }
+            }.disabled(available.isEmpty)
+            ForEach(Array(route.members.enumerated()), id: \.element) { index, id in
+                let name = store.catalog.targets[id]?.name ?? id
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("\(index + 1).  \(name)")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Move Up", systemImage: "arrow.up") { route.members.swapAt(index, index - 1) }
+                            .disabled(index == 0).help("Move \(name) up")
+                            .accessibilityLabel("Move \(name) up")
+                        Button("Move Down", systemImage: "arrow.down") { route.members.swapAt(index, index + 1) }
+                            .disabled(index + 1 == route.members.count).help("Move \(name) down")
+                            .accessibilityLabel("Move \(name) down")
+                        Button("Remove", systemImage: "minus.circle") { route.removeMember(id) }
+                            .help("Remove \(name)").accessibilityLabel("Remove \(name)")
+                    }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                    if route.review_mode == "specialized" {
+                        Picker("Review focus", selection: Binding(
+                            get: { route.review_roles[id] ?? "" },
+                            set: { route.review_roles[id] = $0.isEmpty ? nil : $0 }
+                        )) {
+                            Text("General").tag("")
+                            ForEach(Route.reviewRoleOptions, id: \.self) { role in
+                                Text(role.capitalized).tag(role)
+                            }
+                        }.accessibilityLabel("Review focus for \(name)")
+                    }
+                    if let integration = store.catalog.targets[id], route.member_effort[id]?.isEmpty == false {
+                        routeEffortOverrides(for: id, integration: integration)
+                    }
                 }
             }
         }
@@ -600,10 +617,13 @@ private struct Editor: View {
         models.finish(request, result: result)
     }
 
+    private var workerLimit: Int? { Route.workerLimit(from: workerLimitText) }
+
     private var canSave: Bool {
         guard store.loaded, !key.isEmpty else { return false }
         switch store.page {
         case .projects: return loadedRecipients
+        case .routes: return workerLimit != nil
         case .targets:
             return !modelsLoading && ModelRules.canSave(target, choice: currentModels.choice(for: target.model),
                                                         routes: store.catalog.routes, member: original)
@@ -696,7 +716,10 @@ private struct Editor: View {
             guard remove || canSave else { return }
             do {
                 switch store.page {
-                case .routes: try await store.save("routes", original: original, key: key, value: route, remove: remove)
+                case .routes:
+                    var draft = route
+                    if let workerLimit { draft.limit = workerLimit }
+                    try await store.save("routes", original: original, key: key, value: draft, remove: remove)
                 case .targets: try await store.save("targets", original: original, key: key, value: target, remove: remove)
                 default: try await store.save("projects", original: original, key: key, value: project, remove: remove)
                 }

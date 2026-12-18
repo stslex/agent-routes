@@ -31,7 +31,7 @@ Each cell reports the median of three trials. Parentheses give the readiness ran
 | Implementation | 1 | 1.95 (1.92–1.96) | 59.20 | 56.75 | 5.67 | 0.66 |
 | Implementation | 2 | 2.31 (2.29–2.37) | 119.08 | 113.49 | 5.26 | 0.75 |
 
-All 18 trials kept older active workers visible and cancellable. The supervisor removed workspaces, source, index, temporary task specs and review diff after cancellation. Overlapping preparations raised median latency by 17–20% while doubling the working copies. Snapshot staging and copying dominate the measured history reads. The fixture does not isolate CPU from disk contention or measure model memory. The existing per-run limit is adequate for this workload. There is no evidence here for a machine-wide queue.
+All 18 trials kept older active workers visible and cancellable. The supervisor removed workspaces, source, index, temporary task specs and review diff after cancellation. Overlapping preparations raised median latency by 17–20% while doubling the working copies. Snapshot staging and copying dominate the measured history reads. The fixture does not isolate CPU from disk contention or measure model memory. These measurements predate the per-route queue. They do not measure scheduling across runs or establish a machine-wide limit.
 
 Repeating all 18 trials on the local changes with the additional file digest gave these results. The same visibility, cancellation and cleanup checks passed in every trial.
 

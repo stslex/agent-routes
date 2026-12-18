@@ -41,8 +41,9 @@ start = ToolAnnotations(
 stop = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
 RunID = Annotated[str, Field(pattern="^[a-f0-9]{16}$")]
 Offset = Annotated[int, Field(ge=0)]
-Worker = Annotated[int, Field(ge=1, le=6)]
-Members = Annotated[list[config.Slug], Field(min_length=1, max_length=4)]
+Worker = Annotated[int, Field(ge=1)]
+Members = Annotated[list[config.Slug], Field(min_length=1)]
+Tasks = Annotated[list[jobs.Task], Field(min_length=1)]
 
 
 @server.tool(annotations=read)
@@ -70,7 +71,7 @@ def routes_preview(
     route: config.Slug,
     project: str,
     phase: config.Phase,
-    tasks: Annotated[list[jobs.Task], Field(min_length=1, max_length=6)],
+    tasks: Tasks,
     base: str = "HEAD",
     competing: bool = False,
     members: Members | None = None,
@@ -80,6 +81,7 @@ def routes_preview(
     Omit members for the full route. For a second opinion select one reviewer. For independent
     reads select several members and send one review or investigation goal. For alternative
     implementations use competing=true and one task with paths.
+    The route limit controls parallelism across runs. Extra workers queue in order.
     For implementation, check review_policy and the potential reviewers. The host starts
     a separate review after integration for always, or only on explicit request for manual.
     Pass identical arguments and the returned preview_id to routes_start. Never bypass
@@ -123,7 +125,7 @@ def routes_start(
     route: config.Slug,
     project: str,
     phase: config.Phase,
-    tasks: Annotated[list[jobs.Task], Field(min_length=1, max_length=6)],
+    tasks: Tasks,
     base: str = "HEAD",
     competing: bool = False,
     preview_id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}(?:[.][a-f0-9]{32}){2}$")] | None = None,
@@ -139,6 +141,7 @@ def routes_start(
     disjoint relative paths per task. For competing implementations supply one task. For independent
     read-only review supply one goal and a base revision, e.g. HEAD or origin/main.
     Specialized roles change focus only. All reviewers receive the same filtered diff.
+    A batch can exceed the route's parallelism. Queued workers are cancellable.
     """
     try:
         return jobs.start(route, project, phase, tasks, base, competing, host=host,

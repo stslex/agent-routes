@@ -13,6 +13,21 @@ FocusScope {
     property bool removing: false
     property var members: []
     property var choices: []
+    readonly property var visibleIntegrations: {
+        const query = memberSearch.text.trim().toLowerCase()
+        const selected = new Set(members)
+        const rows = []
+        function add(id, position) {
+            const name = cfg.targets[id]?.name || id
+            if (!query || id.includes(query) || name.toLowerCase().includes(query))
+                rows.push({key: id, name: name, position: position})
+        }
+        members.forEach(add)
+        for (const id of choices) {
+            if (!selected.has(id)) add(id, -1)
+        }
+        return rows
+    }
     property alias reviewPolicy: policyControl.value
     property alias reviewMode: modeControl.value
     property var reviewRoles: ({})
@@ -276,7 +291,8 @@ FocusScope {
         previewPhase = "implement"
         previewResult = null
         enabledRoute.checked = src.enabled ?? true
-        limit.value = src.limit ?? 2
+        limit.text = String(src.limit ?? 2)
+        memberSearch.text = ""
         members = (src.members || []).slice()
         reviewPolicy = src.review_policy === "manual" ? "manual" : "always"
         reviewMode = src.review_mode === "specialized" ? "specialized" : "independent"
@@ -296,6 +312,12 @@ FocusScope {
     }
     function commit(remove) {
         if (remove && !removing) { removing = true; return }
+        if (routes && !remove && !limit.valid) {
+            issue = limit.rangeIssue
+            limit.focusInput()
+            revealFocusedField()
+            return
+        }
         const previous = targets ? cfg.targets[key] : null
         const sameClient = previous && previous.kind === kind &&
             !!previous.codex_login === usesCodexLogin && !!previous.google_login === usesGoogleLogin
@@ -408,11 +430,14 @@ FocusScope {
         id: field
         property alias text: input.text
         property alias hint: input.placeholderText
+        property alias inputHints: input.inputMethodHints
         property string title
+        function focusInput() { input.forceActiveFocus() }
         width: parent.width; spacing: 7
         Type { text: field.title; font.pixelSize: 12; color: Skin.quiet }
         C.TextField {
             id: input
+            objectName: field.objectName ? field.objectName + "-input" : ""
             width: parent.width; height: 35; leftPadding: 10; rightPadding: 10
             Accessible.name: field.title
             placeholderTextColor: Skin.muted; color: Skin.ink
@@ -539,6 +564,27 @@ FocusScope {
                     text: slug.text; width: parent.width; mono: true; wrapMode: Text.Wrap
                 }
                 Field { id: label; objectName: "label"; title: "Display name"; visible: !editor.project }
+                Column {
+                    visible: editor.routes; width: parent.width; spacing: 6
+                    Field {
+                        id: limit
+                        objectName: "route-limit"
+                        title: "Max concurrent workers"
+                        inputHints: Qt.ImhDigitsOnly
+                        readonly property int maximum: 2147483647
+                        readonly property string rangeIssue: "Enter a whole number from 1 to " + maximum + " for max concurrent workers."
+                        readonly property real numericValue: Number(text)
+                        readonly property bool valid: !/[^0-9]/.test(text) && numericValue >= 1 && numericValue <= maximum
+                        readonly property int value: valid ? numericValue : 0
+                        onValidChanged: if (valid && editor.issue === rangeIssue) editor.issue = ""
+                    }
+                    Type {
+                        width: parent.width; wrapMode: Text.Wrap
+                        color: Skin.quiet; font.pixelSize: 12
+                        text: "Extra tasks wait in a queue until a worker slot opens."
+                    }
+                }
+                Toggle { id: enabledRoute; objectName: "route-enabled"; text: "Enable route in connected hosts"; visible: editor.routes }
                 Options {
                     id: client; objectName: "client"; title: "Worker"; options: Object.keys(editor.clients)
                     visible: editor.targets
@@ -892,34 +938,53 @@ FocusScope {
                 }
                 Column {
                     visible: editor.routes; width: parent.width; spacing: 6
-                    Type { text: "Integration order"; color: Skin.quiet; font.pixelSize: 12 }
+                    Type { text: "Integration order · " + editor.members.length + " selected"; color: Skin.quiet; font.pixelSize: 12 }
+                    Field {
+                        id: memberSearch
+                        objectName: "route-member-search"
+                        title: "Filter integrations"
+                        hint: "Search by name or ID"
+                        visible: editor.choices.length > 0
+                    }
+                    Type {
+                        visible: !editor.visibleIntegrations.length
+                        text: editor.choices.length ? "No matching integrations." : "No integrations configured."
+                        color: Skin.quiet; font.pixelSize: 12
+                    }
                     Repeater {
-                        model: editor.members.concat(editor.choices.filter(m => !editor.members.includes(m)))
+                        model: editor.routes ? editor.visibleIntegrations : []
                         delegate: Row {
                             id: member
-                            required property int index
-                            required property string modelData
-                            readonly property bool chosen: editor.members.includes(modelData)
+                            required property var modelData
+                            readonly property int position: modelData.position
+                            readonly property bool chosen: position >= 0
                             width: fields.width; spacing: 5
                             Button {
-                                objectName: "member-toggle-" + member.modelData
+                                objectName: "member-toggle-" + member.modelData.key
                                 width: parent.width-70
-                                text: (member.chosen ? (member.index+1) + "   " : "+   ") +
-                                    (editor.cfg.targets[member.modelData]?.name || member.modelData)
+                                text: (member.chosen ? (member.position + 1) + "   " : "+   ") + member.modelData.name +
+                                    (member.modelData.name === member.modelData.key ? "" : " (" + member.modelData.key + ")")
+                                hint: member.modelData.key
                                 primary: member.chosen
-                                onClicked: editor.toggle(member.modelData)
+                                focusPolicy: Qt.StrongFocus
+                                Accessible.description: member.chosen ? "Remove from route" : "Add to route"
+                                onClicked: editor.toggle(member.modelData.key)
                             }
                             Button {
-                                objectName: "member-up-" + member.modelData
+                                objectName: "member-up-" + member.modelData.key
                                 text: "↑"; hint: "Move up"; padding: 4; width: 30
-                                visible: member.chosen; enabled: member.index > 0
-                                onClicked: editor.move(member.index,-1)
+                                focusPolicy: Qt.StrongFocus
+                                Accessible.name: "Move " + member.modelData.key + " up"
+                                visible: member.chosen; enabled: member.position > 0
+                                onClicked: editor.move(member.position,-1)
                             }
                             Button {
-                                objectName: "member-down-" + member.modelData
+                                objectName: "member-down-" + member.modelData.key
                                 text: "↓"; hint: "Move down"; padding: 4; width: 30
-                                visible: member.chosen; enabled: member.index+1 < editor.members.length
-                                onClicked: editor.move(member.index,1)
+                                focusPolicy: Qt.StrongFocus
+                                Accessible.name: "Move " + member.modelData.key + " down"
+                                visible: member.chosen; enabled: member.position + 1 < editor.members.length
+                                onClicked: editor.move(member.position,1)
                             }
                         }
                     }
@@ -1055,8 +1120,6 @@ FocusScope {
                         }
                     }
                 }
-                NumberField { id: limit; title: "Task limit per run"; visible: editor.routes }
-                Toggle { id: enabledRoute; objectName: "route-enabled"; text: "Enable route in connected hosts"; visible: editor.routes }
             }
         }
         Type {
@@ -1074,7 +1137,7 @@ FocusScope {
             anchors.right: parent.right; anchors.rightMargin: 25; y: parent.height - 55; spacing: 8
             Button { text: "Cancel"; onClicked: editor.shown = false }
             Button {
-                text: "Save"; primary: true
+                objectName: "editor-save"; text: "Save"; primary: true
                 enabled: !editor.targets || !editor.modelsLoading
                 onClicked: editor.commit(false)
             }

@@ -23,7 +23,7 @@ struct Dashboard: View {
                 HStack(spacing: 7) {
                     Circle().fill(store.snapshot.failed ? .orange : store.snapshot.active > 0 ? .green : Color.secondary.opacity(0.5))
                         .frame(width: 8, height: 8)
-                    Text(store.snapshot.active == 0 ? "No active workers" : "\(store.snapshot.active) active")
+                    Text(store.snapshot.active == 0 ? "No active workers" : store.snapshot.activitySummary)
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button { Task { await store.load(); await store.refresh(reloadDetails: true) } } label: {
@@ -89,20 +89,17 @@ struct Activity: View {
                 }
             }
         } else {
+            let rows = store.snapshot.workers.filter {
+                search.isEmpty || [$0.origin, $0.name, $0.task, $0.state].joined(separator: " ")
+                    .localizedCaseInsensitiveContains(search)
+            }
             HSplitView {
                 List(selection: Binding(get: { store.selection }, set: { id in
                     if let row = store.snapshot.workers.first(where: { $0.id == id }) { store.select(row) }
                 })) {
-                    ForEach([true, false], id: \.self) { live in
-                        let rows = store.snapshot.workers.filter {
-                            $0.live == live && (search.isEmpty || [$0.origin, $0.name, $0.task, $0.state].joined(separator: " ").localizedCaseInsensitiveContains(search))
-                        }
-                        if !rows.isEmpty {
-                            Section(live ? "Running" : "Recent") {
-                                ForEach(rows) { row in WorkerLine(worker: row).tag(row.id) }
-                            }
-                        }
-                    }
+                    workerSection("Running", rows: rows.filter { $0.live && !$0.isQueued })
+                    workerSection("Queued", rows: rows.filter { $0.live && $0.isQueued })
+                    workerSection("Recent", rows: rows.filter { !$0.live })
                 }.listStyle(.inset).frame(minWidth: 250, idealWidth: 310, maxWidth: 440)
                 if let selected = store.selected {
                     Inspector(worker: selected, store: store).id(selected.id).frame(minWidth: 390)
@@ -111,6 +108,14 @@ struct Activity: View {
                 }
             }
             .searchable(text: $search, placement: .toolbar, prompt: "Filter workers")
+        }
+    }
+
+    @ViewBuilder private func workerSection(_ title: String, rows: [Worker]) -> some View {
+        if !rows.isEmpty {
+            Section(title) {
+                ForEach(rows) { row in WorkerLine(worker: row).tag(row.id) }
+            }
         }
     }
 
@@ -161,11 +166,12 @@ struct WorkerLine: View {
                 HStack {
                     Text(worker.name).fontWeight(.semibold)
                     Spacer()
-                    Text(worker.elapsed).monospacedDigit().foregroundStyle(.secondary)
+                    Text(worker.isQueued ? "Queued" : worker.elapsed)
+                        .monospacedDigit().foregroundStyle(.secondary).layoutPriority(1)
                 }
                 Text(worker.origin).foregroundStyle(.secondary).font(.callout)
                 Text(worker.phase.capitalized + " · " + worker.task).font(.callout)
-                if worker.live, let step = worker.steps.first {
+                if worker.live, !worker.isQueued, let step = worker.steps.first {
                     Label([step.tool.capitalized, step.file].filter { !$0.isEmpty }.joined(separator: "  "),
                           systemImage: "chevron.right").font(.caption).foregroundStyle(.secondary)
                 }
@@ -188,13 +194,20 @@ struct Inspector: View {
                 HStack {
                     Label(worker.state.capitalized, systemImage: worker.symbol).foregroundStyle(worker.color)
                     Spacer()
-                    Text(worker.elapsed).monospacedDigit()
-                    if worker.live {
-                        Button("Stop worker", role: .destructive) { store.perform("stop", worker.args) }
+                    if !worker.isQueued { Text(worker.elapsed).monospacedDigit() }
+                }
+                if worker.isQueued {
+                    Text("Waiting for a worker slot.").foregroundStyle(.secondary)
+                }
+                if let stopActionTitle = worker.stopActionTitle {
+                    HStack {
+                        Button(stopActionTitle, role: .destructive) { store.perform("stop", worker.args) }
                         if worker.count > 1 {
-                            Button("Stop all workers in this run") { stopBatch = true }
-                                .confirmationDialog("Stop all workers in this run?", isPresented: $stopBatch) {
-                                    Button("Stop all workers in this run", role: .destructive) { store.perform("stopRun", worker.args) }
+                            Button("Stop Run…") { stopBatch = true }
+                                .confirmationDialog("Stop this run?", isPresented: $stopBatch) {
+                                    Button("Stop Run", role: .destructive) { store.perform("stopRun", worker.args) }
+                                } message: {
+                                    Text("This stops running workers and cancels queued tasks in this run.")
                                 }
                         }
                     }
@@ -208,7 +221,9 @@ struct Inspector: View {
                         field("Review role", worker.review_role?.capitalized ?? "General")
                         field("Review scope", worker.diff_bytes.map { "Full diff · \($0.formatted()) bytes" } ?? "Not recorded")
                     }
-                    field("Started", Date(timeIntervalSince1970: worker.started).formatted())
+                    if !worker.isQueued && worker.never_started != true {
+                        field("Started", Date(timeIntervalSince1970: worker.started).formatted())
+                    }
                     field("Tokens", store.details?.tokenSummary ?? worker.tokenSummary ?? "—")
                     if let root = store.details?.root { field("Project", root) }
                 }
@@ -353,7 +368,7 @@ struct Indicator: View {
             HStack {
                 Text(store.catalog.name).font(.headline).lineLimit(1)
                 Spacer()
-                Text("\(store.snapshot.active) active").foregroundStyle(.secondary).lineLimit(1)
+                Text(store.snapshot.activitySummary).foregroundStyle(.secondary).lineLimit(1)
                 Button { store.reveal(.preferences) } label: { Image(systemName: "gearshape") }
                     .buttonStyle(.plain).help("Settings").accessibilityLabel("Settings")
             }.layoutPriority(1)

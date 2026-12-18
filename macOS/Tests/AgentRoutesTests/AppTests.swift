@@ -81,6 +81,40 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(saved.public_instructions, instructions)
     }
 
+    func testRouteMembershipChangesPreserveIndependentWorkerLimit() throws {
+        var route = Route()
+        XCTAssertEqual(route.limit, 2)
+        let members = (1...9).map { "worker-\($0)" }
+        for id in members {
+            route.addMember(id)
+        }
+        route.addMember(members[0])
+        XCTAssertEqual(route.members, members)
+        XCTAssertEqual(route.limit, 2)
+
+        route.limit = 1
+        route.removeMember(members[0])
+        let saved = try JSONDecoder().decode(Route.self, from: JSONEncoder().encode(route))
+        XCTAssertEqual(saved.members, Array(members.dropFirst()))
+        XCTAssertEqual(saved.limit, 1)
+    }
+
+    func testConcurrentWorkerLimitInputAndNumericRoundTrip() throws {
+        XCTAssertEqual(Route.workerLimit(from: " 1 "), 1)
+        let maximum = try XCTUnwrap(Route.workerLimit(from: "2147483647"))
+        XCTAssertEqual(maximum, Int(Int32.max))
+        for input in ["", "0", "-1", "1.5", "2e3", "2147483648", "99999999999999999999"] {
+            XCTAssertNil(Route.workerLimit(from: input), "Accepted invalid limit \(input)")
+        }
+
+        var route = Route()
+        route.limit = maximum
+        let data = try JSONEncoder().encode(route)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["limit"] as? Int, maximum)
+        XCTAssertEqual(try JSONDecoder().decode(Route.self, from: data).limit, maximum)
+    }
+
     func testRemovingMemberDropsOnlyItsRouteEffortOverride() {
         let effort = ["implement": "high", "investigate": "medium", "review": "xhigh"]
         var route = Route()
@@ -231,6 +265,26 @@ final class AppTests: XCTestCase {
         XCTAssertNil(snapshot.menu.first?.diff_bytes)
     }
 
+    func testQueuedWorkerStaysActiveAndOffersCancellation() throws {
+        let data = Data("""
+        {"workers":[
+          {"key":"run/9","run":"run","worker":9,"host":"Codex","name":"Hermes",
+           "project":"Example","route":"Mixed","task":"Check","phase":"review","effort":"high",
+           "state":"queued","used":0,"size":0,"started":0,"duration":0,"live":true,
+           "count":9,"completed":0,"locked":true,"steps":[]}
+        ],"failed":false}
+        """.utf8)
+        let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+        let worker = try XCTUnwrap(snapshot.menu.first)
+        XCTAssertEqual(snapshot.active, 1)
+        XCTAssertTrue(worker.isQueued)
+        XCTAssertEqual(snapshot.activitySummary, "0 running · 1 queued")
+        XCTAssertEqual(worker.symbol, "clock")
+        XCTAssertEqual(worker.stopActionTitle, "Cancel queued task")
+        XCTAssertEqual(worker.args["run"] as? String, "run")
+        XCTAssertEqual(worker.args["worker"] as? Int, 9)
+    }
+
     func testReviewWorkerDecodesActualScopeAndRole() throws {
         let data = Data("""
         {"key":"run/1","run":"run","worker":1,"host":"Codex","name":"Hermes",
@@ -241,6 +295,7 @@ final class AppTests: XCTestCase {
         let worker = try JSONDecoder().decode(Worker.self, from: data)
         XCTAssertEqual(worker.review_role, "architecture")
         XCTAssertEqual(worker.diff_bytes, 1357)
+        XCTAssertNil(worker.stopActionTitle)
     }
 
     func testPackagedEngine() async throws {

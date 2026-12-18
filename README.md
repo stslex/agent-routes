@@ -6,11 +6,15 @@ Agent Routes lets Codex, Antigravity, OpenCode 2 and ZCode coordinate local work
 
 | Skill | Implementation | Review |
 |---|---|---|
-| `$work-glm` | Hermes at high, up to three tasks | Hermes at max |
-| `$work-neon` | Antigravity at xhigh, up to two tasks | Antigravity at xhigh |
+| `$work-glm` | Hermes at high, up to three at a time | Hermes at max |
+| `$work-neon` | Antigravity at xhigh, up to two at a time | Antigravity at xhigh |
 | `$work-mixed` | One task per integration | Two independent reviews of the same snapshot |
 
-These presets are editable. A review starts fresh sessions with a read-only filesystem. The coordinator receives their reports after both sessions finish. ACP clients confirm model and effort. JSON workers display the requested values. A gateway may have different routing or limits.
+These presets are editable. A review starts fresh sessions with a read-only filesystem. The coordinator receives their reports after all sessions finish. ACP clients confirm model and effort. JSON workers display the requested values. A gateway may have different routing or limits.
+
+In **Routes**, add as many distinct integrations as you need and set the concurrent worker limit separately. With eight reviewers and a limit of two, two start and six wait. Each free slot goes to the next queued worker. All launches of that route share the slots on this machine. Other routes run independently. You can cancel waiting workers in **Activity** or through MCP.
+
+Existing routes keep their saved `limit` as the parallelism setting. Adding members leaves it unchanged. Raising the limit lets waiting workers use the new slots. Lowering it lets running workers finish before the queue admits more. Update the panel and restart the host's MCP server together before saving a larger route.
 
 ## Platform guides
 

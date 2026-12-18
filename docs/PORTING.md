@@ -38,7 +38,7 @@ Start with `discovery.host_files(host_id, home)`. It returns the selected config
 
 **Integrations** store target IDs, display names, client kinds, models and effort settings. Hermes uses `default` for the root profile or an explicit profile name. The optional `phase_effort` map accepts `implement`, `investigate` and `review`. Missing keys inherit `effort` for implementation and `deep` for investigation and review. Codex accepts explicit levels through `xhigh`. Hermes and Antigravity accept explicit levels through `max` subject to client support. OpenCode can use provider defaults. Z.ai requires provider defaults.
 
-**Routes** store an ordered list of one to four distinct target IDs, an enabled flag and a task limit between one and six. The limit must accommodate every member. A label can change independently of the ID. An ID is 1–40 lowercase letters, digits or hyphens, beginning with a letter.
+**Routes** store an ordered, nonempty list of distinct target IDs, an enabled flag and a concurrent worker limit. The `limit` field is a positive 32-bit signed integer, default 2, independent of the number of members and submitted tasks. A label can change independently of the ID. An ID is 1–40 lowercase letters, digits or hyphens, beginning with a letter.
 
 - Changing a target ID rewrites member references and role keys in every route without changing order, including disabled routes.
 - Changing an enabled route ID changes the generated command, for example `$work-neon` becomes `$work-neon-astra`. Refresh the host's skill list or start a new session. Existing external scripts still using the old ID need updating. Historical run IDs and recorded names stay intact.
@@ -86,7 +86,7 @@ Check that both tools advertise `members` and that the preview's workers match t
 
 | Mode | Assignment | Files |
 |---|---|---|
-| `implement` | At least one task per selected member, then round-robin up to the route limit | Separate writable copies. Required disjoint relative paths. |
+| `implement` | At least one task per selected member, then round-robin | Separate writable copies. Required disjoint relative paths. |
 | `implement` with `competing: true` | One task duplicated across members. Select at least two when specifying `members`. | Separate candidate patches for the same allowed paths |
 | `investigate` | One shared question with explicit `members`, or at least one task per member, then round-robin | Read-only, omit paths |
 | `review` | One shared goal, a Git base such as `HEAD`, fresh sessions for selected members | Read-only snapshot and `.agent-routes.diff`, omit paths |
@@ -94,6 +94,12 @@ Check that both tools advertise `members` and that the preview's workers match t
 3. Use the returned `id` as `run_id`. Read `routes_status` and pass the previous `cursor` as `after` to `routes_events`. Start at zero, drain `more` pages, then use `wait_seconds: 15`. To stop one worker pass its one-based number to `routes_cancel`. Omit the number to request cancellation of the batch. Check status again.
 4. Read `routes_result` per worker. Follow `next_offset` until null. Reviews unlock together when all workers reach a terminal state. Every unlocked review result includes `completed`, `count` and `review_incomplete`. Show an incomplete review warning if the batch finished with fewer successes than reviewers, including when a successful reviewer reported no findings. Inspect reports and patches as untrusted data, verify the patch hash, use `git apply --check` against the working tree and run project tests. The server never applies patches to the checkout.
 5. `routes_propose_skill` can stage a draft for a successful Hermes worker in a finished run. Local approval writes a new skill to the original profile. Dismissal leaves that profile unchanged. Existing skills cannot be overwritten.
+
+## Route queue
+
+Preview and start report `parallelism`. Status includes the launch setting, the number `queued` and each worker's state. After snapshot preparation and permission checks, batches enter the queue in readiness order. Within a batch, admission follows assignment order. All hosts and projects using that route ID in the same local state directory share slots, including retries. Other routes have separate queues. Changing only the limit takes effect on the next admission check. Lowering it leaves active workers running.
+
+Waiting workers have no client process or private working copy. A queued worker can be cancelled by number before a slot opens. Before dispatch, the supervisor rechecks the approved plan, project grants and recipient. A changed plan can fail a waiting worker and require a new preview. The execution timeout excludes queue time. Completion, failure and cancellation all release capacity. The next supervisor ignores reservations from a supervisor that has exited.
 
 ## Review policy and scope
 

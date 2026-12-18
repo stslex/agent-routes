@@ -15,6 +15,10 @@ nix run --no-update-lock-file . -- doctor
 
 The default package and `#agent-routes` select the same derivation. The default app launches the CLI. [Checks](../nix/checks.nix) run the installed CLI in an isolated home, register a test host, verify the compatibility import and execute the Python suite against the packaged modules with offscreen Qt. Tests require no model credentials. To update dependencies intentionally, use `nix flake update nixpkgs` and review the lock change before rerunning the checks.
 
+## Update the panel and MCP together
+
+The Linux Qt panel and MCP server use the same packaged route queue. To try the branch before a tagged release, run `nix run --refresh github:stslex/agent-routes/codex/mac-roadmap -- panel`. For a persistent install, update the pinned source revision or flake input, rebuild the profile and restart the panel and host. Check `agent-routes hosts` for registrations pointing to an older store path. Existing route limits control parallelism, including when a route has more members than slots.
+
 ## Publish the Linux flake
 
 [The Nix workflow](../.github/workflows/nix-flake.yml) supports two events.

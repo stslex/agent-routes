@@ -27,6 +27,8 @@ Slug = Annotated[str, Field(pattern=SLUG)]
 Name = Annotated[str, Field(min_length=1, max_length=65, pattern=r"^[^\x00-\x1f]+$")]
 Level = Literal["low", "medium", "high", "xhigh", "max", "default"]
 Phase = Literal["implement", "investigate", "review"]
+# Both desktop clients round-trip a positive signed 32-bit integer.
+Parallelism = Annotated[int, Field(ge=1, le=2**31 - 1)]
 ReviewRole = Literal["correctness", "architecture", "security", "testing", "performance"]
 ReviewPolicy = Literal["always", "manual"]
 ReviewMode = Literal["independent", "specialized"]
@@ -95,8 +97,8 @@ class Target(Schema):
 
 class Route(Schema):
     name: Name
-    members: list[Slug] = Field(min_length=1, max_length=4)
-    limit: int = Field(default=2, ge=1, le=6)
+    members: list[Slug] = Field(min_length=1)
+    limit: Parallelism = 2
     enabled: bool = True
     review_policy: ReviewPolicy = "always"
     review_mode: ReviewMode = "independent"
@@ -160,8 +162,6 @@ class Settings(Schema):
                 or not set(route.members) <= self.targets.keys()
             ):
                 raise ValueError(f"{key}: choose distinct existing integrations")
-            if len(route.members) > route.limit:
-                raise ValueError(f"{key}: raise parallelism to include each integration")
             for member, overrides in route.member_effort.items():
                 try:
                     self.targets[member].check_effort(overrides)
@@ -284,7 +284,7 @@ def initialize():
             save(defaults())
 
 
-def _skill_text(key, *, legacy=False, preview=True, compact=True, policy=True, selection=True):
+def _skill_text(key, *, legacy=False, preview=True, compact=True, policy=True, selection=True, queue=True):
     # Quoting prevents IDs such as "null" and "on" from changing type in YAML.
     name = key if legacy else json.dumps(key)
     dispatch = (
@@ -296,6 +296,11 @@ def _skill_text(key, *, legacy=False, preview=True, compact=True, policy=True, s
         "A focused check never replaces a required review. Respect the user's scope and budget.\n"
         if preview and compact and policy and selection else ""
     )
+    if dispatch and queue:
+        dispatch += (
+            "When preview reports parallelism, it caps concurrent workers across runs of this route.\n"
+            "Extra workers queue automatically. Monitor queued workers without resubmitting them.\n"
+        )
     check = (
         "Call routes_preview with the exact launch arguments. Explain recipients, auth, budget and scope.\n"
         "Stop on blockers. Pass preview_id unchanged to routes_start and preview again if the plan changes.\n"
@@ -350,11 +355,12 @@ def _generated(path, key):
     existing = path.read_bytes()
     return any(
         existing == _skill_text(key, legacy=legacy, preview=preview, compact=compact, policy=policy,
-                                selection=selection)
+                                selection=selection, queue=queue)
         for legacy in (False, True)
-        for preview, compact, policy, selection in (
-            (True, True, True, True), (True, True, True, False), (True, True, False, False),
-            (True, False, False, False), (False, False, False, False)
+        for preview, compact, policy, selection, queue in (
+            (True, True, True, True, True), (True, True, True, True, False),
+            (True, True, True, False, False), (True, True, False, False, False),
+            (True, False, False, False, False), (False, False, False, False, False)
         )
     )
 

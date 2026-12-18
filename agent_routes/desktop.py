@@ -296,12 +296,13 @@ class Panel(QMainWindow):
             self._rows = sorted(rows, key=lambda row: not row["live"])
             self.historyChanged.emit()
         count = sum(row["live"] for row in self._rows)
+        queued = sum(row["state"] == "queued" for row in self._rows)
         failed = bool(runs) and any(
             w["state"] in {"failed", "interrupted"} for w in runs[0]["workers"]
         )
         ink = QColor(self._colors.get("onSurface", self.palette().windowText().color()))
         show_tray = self.settings.tray and QSystemTrayIcon.isSystemTrayAvailable()
-        signature = (count, failed, ink.name(), show_tray)
+        signature = (count, queued, failed, ink.name(), show_tray)
         if self._icon != signature:
             self._icon = signature
             self.setWindowTitle(self.settings.name)
@@ -309,7 +310,8 @@ class Panel(QMainWindow):
             self.setWindowIcon(icon)
             self.tray.setIcon(icon)
             self.tray.setToolTip(
-                f"{self.settings.name} · {count} running" + (" · Failed" if failed else "")
+                f"{self.settings.name} · {count - queued} running"
+                + (f" · {queued} queued" if queued else "") + (" · Failed" if failed else "")
             )
             self.tray.setVisible(show_tray)
 

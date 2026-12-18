@@ -43,8 +43,10 @@ Item {
         return item.name
     }
     function value(item, key) {
-        if (page === 1) return (item.enabled ? "" : "Disabled · ") +
-            item.limit + (item.limit === 1 ? " task per run" : " tasks per run")
+        if (page === 1) {
+            const limit = item.limit ?? 2
+            return "Max " + limit + (limit === 1 ? " concurrent worker" : " concurrent workers")
+        }
         if (page === 2) return item.model ?? ""
         if (page === 3) {
             const policy = cfg.policies?.[key]
@@ -118,7 +120,7 @@ Item {
         Type {
             id: intro
             y: 70; width: parent.width; color: Skin.quiet; wrapMode: Text.Wrap
-            text: ["","A connected host coordinates the route. Workers carry out its tasks. Set the task limit, member order and review policy.",
+            text: ["","A connected host coordinates the route. Set the number of workers that can run at once, the integration order, and the review policy.",
                    "Choose the worker, exact model ID and effort for each phase. Login and remaining quota are unverified.",
                    "Register the exact Git root and choose which hosts and workers may use it. Connect hosts on the MCP hosts page.",
                    "Changes apply to new runs. Active workers keep their settings.",""][library.page]
@@ -145,7 +147,7 @@ Item {
                     required property string modelData
                     required property int index
                     readonly property var dataRow: library.catalog[modelData] ?? ({})
-                    width: contents.width; height: 86
+                    width: contents.width; height: library.page === 1 ? 103 : 86
                     text: library.title(dataRow,modelData) || ""
                     onClicked: library.app.edit(library.preferences ? "" : modelData)
                     background: Rectangle {
@@ -159,12 +161,23 @@ Item {
                         text: String(entry.index+1).padStart(2,"0")
                     }
                     Type {
-                        x: 46; y: 20; width: meta.x-x-12
+                        x: 46; y: library.page === 1 ? 17 : 20; width: meta.x-x-12
                         text: entry.text; font.weight: Font.DemiBold; font.pixelSize: 15
                     }
                     Type {
+                        visible: library.page === 1
+                        objectName: "library-members-" + entry.modelData
+                        x: 46; y: 42; width: meta.x-x-12
+                        text: {
+                            const count = entry.dataRow.members?.length ?? 0
+                            return (entry.dataRow.enabled === false ? "Disabled · " : "") +
+                                count + (count === 1 ? " integration" : " integrations")
+                        }
+                        color: Skin.quiet; font.pixelSize: 12
+                    }
+                    Type {
                         objectName: "library-describe-" + library.group + "-" + entry.modelData
-                        x: 46; y: 48; width: meta.x-x-12
+                        x: 46; y: library.page === 1 ? 65 : 48; width: meta.x-x-12
                         color: Skin.quiet; font.pixelSize: 12; elide: Text.ElideMiddle; showFull: true
                         text: library.describe(entry.dataRow,entry.modelData)
                     }
@@ -175,8 +188,15 @@ Item {
                         anchors.right: parent.right; anchors.rightMargin: 40; anchors.verticalCenter: parent.verticalCenter
                         spacing: 7
                         Type {
+                            objectName: "library-value-" + library.group + "-" + entry.modelData
                             width: parent.width; horizontalAlignment: Text.AlignRight; showFull: true
                             text: library.value(entry.dataRow,entry.modelData); mono: true; color: Skin.ink
+                        }
+                        Type {
+                            visible: library.page === 1
+                            objectName: "library-queue-" + entry.modelData
+                            width: parent.width; horizontalAlignment: Text.AlignRight; showFull: true
+                            text: "Extra tasks wait in a queue"; color: Skin.quiet; font.pixelSize: 12
                         }
                         Type {
                             objectName: "library-detail-" + library.group + "-" + entry.modelData

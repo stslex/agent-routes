@@ -176,6 +176,9 @@ class RenameTest(unittest.TestCase):
 
     def test_skill_upgrade_explains_selection_and_preserves_local_edits(self):
         skill = self.skills / "work-glm/SKILL.md"
+        config.atomic(skill, config._skill_text("work-glm", queue=False))
+        config.sync_skills()
+        self.assertIn("Extra workers queue automatically", skill.read_text())
         old = config._skill_text("work-glm", selection=False)
         config.atomic(skill, old)
         config.sync_skills()

@@ -77,7 +77,7 @@ extension Integration {
 struct Route: Codable, Equatable {
     var name = ""
     var members: [String] = []
-    var limit = 2
+    var limit = Route.defaultWorkerLimit
     var enabled = true
     var review_policy = "always"
     var review_mode = "independent"
@@ -85,7 +85,20 @@ struct Route: Codable, Equatable {
     var member_effort: [String: [String: String]] = [:]
     var public_instructions = ""
 
+    static let defaultWorkerLimit = 2
+    static let workerLimitRange = 1...Int(Int32.max)
     static let reviewRoleOptions = ["correctness", "architecture", "security", "testing", "performance"]
+
+    static func workerLimit(from text: String) -> Int? {
+        guard let limit = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              workerLimitRange.contains(limit) else { return nil }
+        return limit
+    }
+
+    mutating func addMember(_ id: String) {
+        guard !members.contains(id) else { return }
+        members.append(id)
+    }
 
     mutating func removeMember(_ id: String) {
         members.removeAll { $0 == id }
@@ -183,15 +196,21 @@ struct Worker: Decodable, Identifiable {
     let diff_bytes: Int?
     let live, locked: Bool
     let review_incomplete: Bool?
+    let never_started: Bool?
     let started: Double
     let steps: [Step]
     var id: String { key }
+    var isQueued: Bool { state == "queued" }
+    var stopActionTitle: String? {
+        guard live else { return nil }
+        return isQueued ? "Cancel queued task" : "Stop worker"
+    }
     var origin: String { "\(host)  →  \(project)  ·  \(route)" }
     var color: Color {
         switch state {
         case "done": return .green
         case "failed", "interrupted": return .red
-        case "cancelled": return .secondary
+        case "queued", "cancelled": return .secondary
         default: return .accentColor
         }
     }
@@ -199,6 +218,7 @@ struct Worker: Decodable, Identifiable {
         switch state {
         case "done": return "checkmark.circle.fill"
         case "failed", "interrupted": return "exclamationmark.triangle.fill"
+        case "queued": return "clock"
         case "cancelled": return "stop.circle"
         default: return "waveform.circle.fill"
         }
@@ -214,6 +234,10 @@ struct Snapshot: Decodable {
     var workers: [Worker] = []
     var failed = false
     var active: Int { workers.filter(\.live).count }
+    var activitySummary: String {
+        let queued = workers.filter { $0.live && $0.isQueued }.count
+        return queued == 0 ? "\(active) active" : "\(active - queued) running · \(queued) queued"
+    }
     var menu: [Worker] { Array(workers.prefix(max(6, active))) }
 }
 

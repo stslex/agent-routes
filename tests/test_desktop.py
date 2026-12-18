@@ -328,6 +328,77 @@ class PanelTest(unittest.TestCase):
         self.editor.commit(True)
         self.assertNotIn("test-route", config.load().routes)
 
+    def test_many_route_integrations_with_independent_concurrency(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        self.panel.resize(870, 540)
+        settings = self.panel.settings
+        ids = [f"integration-{i:02}" for i in range(12)]
+        settings.targets.update({
+            key: config.Target(name="Shared display name", kind="hermes", model="test")
+            for key in ids
+        })
+        config.save(settings)
+        self.panel.catalogChanged.emit()
+        self.click("nav-routes")
+        self.click("library-add")
+        self.slug.setProperty("text", "many-integrations")
+        self.label.setProperty("text", "Many integrations")
+        limit = self.find_item("route-limit-input")
+        self.assertEqual(limit.property("text"), "2")
+
+        for key in ids[:7]:
+            self.editor.toggle(key)
+        self.click_in_form("route-member-search-input")
+        QTest.keyClicks(self.panel.view, ids[-1])
+        self.app.processEvents()
+        self.assertIsNone(self.find_item("member-toggle-" + ids[0], self.editor))
+        self.click_in_form("member-toggle-" + ids[-1])
+        self.click_in_form("member-up-" + ids[-1])
+        order = [*ids[:6], ids[-1], ids[6]]
+        self.assertEqual(self.qml_value(self.editor, "members"), order)
+        self.assertEqual(limit.property("text"), "2")
+
+        self.click_in_form("route-limit-input")
+        QTest.keyClick(self.panel.view, Qt.Key_A, Qt.ControlModifier)
+        QTest.keyClicks(self.panel.view, "1")
+        self.click("editor-save")
+        self.assertEqual(self.editor.property("issue"), "")
+        route = config.load().routes["many-integrations"]
+        self.assertEqual(route.members, order)
+        self.assertEqual(route.limit, 1)
+        value = "library-value-routes-many-integrations"
+        self.assertEqual(self.find_item(value).property("text"), "Max 1 concurrent worker")
+        members = self.find_item("library-members-many-integrations")
+        self.assertEqual(members.property("text"), "8 integrations")
+        queue = self.find_item("library-queue-many-integrations")
+        self.assertIn("wait in a queue", queue.property("text"))
+
+        self.root.edit("many-integrations")
+        self.assertEqual(self.find_item("route-member-search-input").property("text"), "")
+        self.assertEqual(limit.property("text"), "1")
+        for invalid in ("", "0", "1.5", "2147483648"):
+            with self.subTest(invalid=invalid):
+                limit.setProperty("text", invalid)
+                self.editor.commit(False)
+                self.assertIn("1 to 2147483647", self.editor.property("issue"))
+                self.assertEqual(config.load().routes["many-integrations"].limit, 1)
+
+        self.click_in_form("route-limit-input")
+        QTest.keyClick(self.panel.view, Qt.Key_A, Qt.ControlModifier)
+        QTest.keyClicks(self.panel.view, "2147483647")
+        self.click("editor-save")
+        self.assertEqual(self.editor.property("issue"), "")
+        saved = config.load().routes["many-integrations"]
+        self.assertEqual(saved.members, order)
+        self.assertEqual(saved.limit, 2147483647)
+        summary = self.find_item(value)
+        self.assertEqual(summary.property("text"), "Max 2147483647 concurrent workers")
+        self.assertFalse(summary.property("truncated"))
+        self.root.edit("many-integrations")
+        self.assertEqual(limit.property("text"), "2147483647")
+
     def test_change_route_and_target_ids_in_editor(self):
         config.sync_skills(self.panel.settings)
         self.root.setProperty("page", 1)
@@ -471,6 +542,46 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(partial["steps"][0]["file"], "x")
         (worker / "result.json").write_text("broken")
         self.assertEqual(self.panel.inspect(key, 1)["steps"], partial["steps"])
+
+    def test_queued_worker_presentation_and_cancellation(self):
+        self.panel.resize(870, 540)
+        self.panel.timer.stop()
+        run = "0123456789abcdef"
+        base = {
+            "run": run, "live": True, "phase": "implement", "count": 2, "completed": 0,
+            "name": "Test integration", "started": time.time(),
+        }
+        active = {**base, "key": f"{run}/1", "worker": 1, "state": "working", "task": "First task"}
+        queued = {**base, "key": f"{run}/2", "worker": 2, "state": "queued", "task": "Second task"}
+        with (
+            patch("agent_routes.desktop.operations.inspect", return_value={"count": 2, "completed": 0}),
+            patch.object(jobs, "cancel") as cancel,
+        ):
+            self.panel._rows = [active, queued]
+            self.panel.historyChanged.emit()
+            self.click(f"activity-worker-{run}/2")
+            self.assertTrue(self.find_item(f"activity-state-{run}/2").property("text").startswith("Queued"))
+            self.assertEqual(self.find_item("workerState").property("text"), "Queued")
+            note = self.find_item("workerQueueNote")
+            self.assertTrue(note.isVisible())
+            self.assertEqual(note.property("text"), "Waiting for a worker slot")
+            self.assertFalse(self.find_item("retrySummary").isVisible())
+            self.assertTrue(self.find_item("stopRun").isVisible())
+            stop = self.find_item("stopWorker")
+            self.assertEqual(stop.property("text"), "Cancel queued worker")
+            self.click("stopWorker")
+            cancel.assert_not_called()
+            self.assertEqual(stop.property("text"), "Confirm cancellation")
+            self.click("stopWorker")
+            cancel.assert_called_once_with(run, 2)
+
+            self.panel._rows = [active, {**queued, "live": False, "state": "cancelled"}]
+            self.panel.historyChanged.emit()
+            self.app.processEvents()
+            self.assertFalse(stop.isVisible())
+            self.assertIn("Cancelled", self.find_item("workerState").property("text"))
+            self.click(f"activity-worker-{run}/1")
+            self.assertEqual(stop.property("text"), "Stop worker")
 
     def test_older_active_worker_survives_newer_finished_runs(self):
         settings = self.panel.settings

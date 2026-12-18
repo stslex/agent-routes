@@ -37,34 +37,37 @@ def mark_partial_tokens(worker):
         tokens["partial"] = True
 
 
+def supervisor_alive(batch):
+    # Only the supervisor creates and owns the exclusive lock. Readers must
+    # neither create the file nor exclude one another during a probe.
+    try:
+        with (batch / "running").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        pass
+    return False
+
+
 def status(run_id):
     batch = directory(run_id)
     info = read_json(batch / "run.json")
     paths = [batch / str(i) / "status.json" for i in range(1, info["count"] + 1)]
     jobs = [read_json(path) for path in paths]
-    if any(w["state"] not in DONE for w in jobs) and time.time() - info["created"] > 10:
-        # Only the worker creates and owns the exclusive lock. Readers must
-        # neither create the file nor exclude one another during a probe.
-        try:
-            with (batch / "running").open("rb") as f:
-                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            alive = True
-        except FileNotFoundError:
-            alive = False
-        else:
-            alive = False
-        if not alive:
-            # The supervisor may have published final states and released the lock
-            # between our first read and the probe. Only mark remaining work lost.
-            jobs = [read_json(path) for path in paths]
-            for w in jobs:
-                if w["state"] not in DONE:
-                    w["state"] = "interrupted"
-                    mark_partial_tokens(w)
+    if (any(w["state"] not in DONE for w in jobs) and time.time() - info["created"] > 10
+            and not supervisor_alive(batch)):
+        # The supervisor may have published final states and released the lock
+        # between our first read and the probe. Only mark remaining work lost.
+        jobs = [read_json(path) for path in paths]
+        for w in jobs:
+            if w["state"] not in DONE:
+                w["state"] = "interrupted"
+                mark_partial_tokens(w)
     info["workers"] = jobs
     info["finished"] = all(w["state"] in DONE for w in jobs)
     info["completed"] = sum(w["state"] == "done" for w in jobs)
+    info["queued"] = sum(w["state"] == "queued" for w in jobs)
     if info.get("phase") == "review":
         if "diff_bytes" in info:
             for worker in jobs:

@@ -28,6 +28,8 @@ Item {
     property bool showsRetryPreview: false
     property int tab: 0
     readonly property string current: row.key || ""
+    readonly property bool queued: row.state === "queued" && !!row.live
+    readonly property int queuedCount: rows.filter(w => w.state === "queued" && w.live).length
     readonly property bool canStopWorker: !!row.live
     readonly property bool canStopRun: (progress.count ?? row.count ?? 0) > 1
         && rows.some(w => w.run === row.run && w.live)
@@ -50,6 +52,7 @@ Item {
         else pendingStop = ""
     }
     onCanStopWorkerChanged: if (!canStopWorker && pendingStop === "stop") pendingStop = ""
+    onQueuedChanged: if (pendingStop === "stop") pendingStop = ""
     onCanStopRunChanged: if (!canStopRun && pendingStop === "stopRun") pendingStop = ""
     onCanShowRetryPreviewChanged: if (!canShowRetryPreview) showsRetryPreview = false
     onDetailChanged: {
@@ -97,16 +100,17 @@ Item {
         run(action)
     }
     function run(action) {
+        const stopMessage = queued ? "Cancellation requested for queued worker" : "Stop requested for this worker"
         const error = app.bridge.perform(row.run, row.worker, action)
         if (error) app.notify(error)
         else {
             if (action === "accept" || action === "reject") tab = 0
-            app.notify(({copy:"Patch path copied",stop:"Stop requested for this worker",
+            app.notify(({copy:"Patch path copied",stop:stopMessage,
                          stopRun:"Stop requested for all workers in this run",accept:"Saved to Hermes",
                          reject:"Draft dismissed"})[action])
         }
     }
-    Timer { interval: 1000; repeat: true; running: view.visible && view.app.running > 0
+    Timer { interval: 1000; repeat: true; running: view.visible && view.app.running > view.queuedCount
         onTriggered: view.now = Date.now()/1000 }
     Rectangle {
         id: list
@@ -151,13 +155,15 @@ Item {
                         id: group
                         required property int index
                         readonly property var task: view.rows[index] ?? ({})
+                        readonly property bool queued: task.state === "queued" && !!task.live
                         width: stack.width
                         Item {
                             visible: group.index === 0 || group.index === view.app.running
                             width: parent.width; height: 44
                             Type {
                                 x: 21; y: 6; height: 36; caps: true
-                                text: group.task.live ? "Running" : "Recent"
+                                text: !group.task.live ? "Recent" : !view.queuedCount ? "Running"
+                                    : view.queuedCount === view.app.running ? "Queued" : "Active & queued"
                             }
                             Type {
                                 anchors.right: parent.right; anchors.rightMargin: 21; y: 6; height: 36
@@ -167,8 +173,10 @@ Item {
                         }
                         C.AbstractButton {
                             id: item
+                            objectName: "activity-worker-" + group.task.key
                             x: 10; width: parent.width - 20; height: 76
                             text: group.task.task ?? ""
+                            Accessible.description: group.queued ? "Queued · waiting for a worker slot" : Skin.state(group.task)
                             readonly property bool chosen: group.task.key === view.current
                             onClicked: view.selection = group.task.key
                             background: Rectangle {
@@ -178,9 +186,9 @@ Item {
                             }
                             ActivityGlyph {
                                 x: 11; y: 13; width: 17; height: width
-                                ink: item.chosen ? Skin.accent : group.task.live ? Skin.ink : Skin.quiet
-                                kind: Skin.symbol(group.task,view.now)
-                                motion: !!group.task.live
+                                ink: item.chosen ? Skin.accent : group.task.live && !group.queued ? Skin.ink : Skin.quiet
+                                kind: group.queued ? "branch" : Skin.symbol(group.task,view.now)
+                                motion: !!group.task.live && !group.queued
                             }
                             Type {
                                 x: 37; y: 11; width: parent.width - x - 12; height: 20
@@ -192,18 +200,20 @@ Item {
                                 color: Skin.quiet
                             }
                             Type {
+                                objectName: "activity-state-" + group.task.key
                                 x: 37; y: 51; width: stamp.x - x - 4
                                 font.pixelSize: 11; color: item.chosen ? Skin.quiet : Skin.muted
-                                text: group.task.proposal === "pending" && !group.task.locked && group.task.state === "done" ? "Skill to review" :
-                                    (group.task.name || "") + " " + (group.task.worker ?? "") +
-                                    (group.task.review_role ? " · " + Skin.roleLabel(group.task.review_role) : "") +
-                                    "   ·   " + Skin.state(group.task)
+                                readonly property string worker: (group.task.name || "") + " " + (group.task.worker ?? "") +
+                                    (group.task.review_role ? " · " + Skin.roleLabel(group.task.review_role) : "")
+                                text: group.queued ? "Queued   ·   " + worker :
+                                    group.task.proposal === "pending" && !group.task.locked && group.task.state === "done" ? "Skill to review" :
+                                    worker + "   ·   " + Skin.state(group.task)
                             }
                             Type {
                                 id: stamp
                                 anchors.right: parent.right; anchors.rightMargin: 12; y: 50
                                 mono: true; font.pixelSize: 10; color: item.chosen ? Skin.quiet : Skin.muted
-                                text: group.task.live ? Skin.duration(view.now-group.task.started)
+                                text: group.queued ? "" : group.task.live ? Skin.duration(view.now-group.task.started)
                                     : Qt.formatTime(new Date(group.task.started*1000), "HH:mm")
                             }
                             HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -268,9 +278,11 @@ Item {
                     visible: view.canStopWorker
                     width: Math.min(implicitWidth, controls.width)
                     focusPolicy: Qt.StrongFocus
-                    text: danger ? "Confirm stop worker" : "Stop worker"
+                    text: view.queued ? (danger ? "Confirm cancellation" : "Cancel queued worker")
+                        : (danger ? "Confirm stop worker" : "Stop worker")
                     danger: view.pendingStop === "stop"
-                    Accessible.description: "Stops only the selected worker. Other workers in this run are not stopped."
+                    Accessible.description: view.queued ? "Cancels only the selected queued worker."
+                        : "Stops only the selected worker. Other workers in this run are not stopped."
                     onClicked: view.requestStop("stop")
                 }
                 Button {
@@ -281,12 +293,12 @@ Item {
                     focusPolicy: Qt.StrongFocus
                     text: danger ? "Confirm stop all workers in this run" : "Stop all workers in this run"
                     danger: view.pendingStop === "stopRun"
-                    Accessible.description: "Stops every active worker in the selected run."
+                    Accessible.description: "Stops running workers and cancels queued workers in the selected run."
                     onClicked: view.requestStop("stopRun")
                 }
                 Button {
                     visible: !!view.pendingStop
-                    text: "Cancel stop"; plain: true
+                    text: view.queued && view.pendingStop === "stop" ? "Keep worker" : "Cancel stop"; plain: true
                     focusPolicy: Qt.StrongFocus
                     onClicked: controls.dismissStop()
                 }
@@ -314,10 +326,15 @@ Item {
                 Rectangle { width: parent.width; height: 1; color: Skin.hair }
                 ActivityGlyph {
                     y: 22; width: 24; height: width; ink: Skin.accent
-                    kind: Skin.symbol(view.row,view.now); motion: !!view.row.live
+                    kind: view.queued ? "branch" : Skin.symbol(view.row,view.now)
+                    motion: !!view.row.live && !view.queued
                 }
-                Type { x: 36; y: 15; width: parent.width*.44; font.weight: Font.Medium
-                    text: Skin.state(view.row) + "   " + Skin.duration(view.row.live ? view.now-view.row.started : view.row.duration || 0) }
+                Type {
+                    objectName: "workerState"
+                    x: 36; y: 15; width: parent.width*.44; font.weight: Font.Medium
+                    text: view.queued ? "Queued" : Skin.state(view.row) + "   " +
+                        Skin.duration(view.row.live ? view.now-view.row.started : view.row.duration || 0)
+                }
                 Type {
                     id: workerProgress
                     objectName: "workerProgress"
@@ -330,6 +347,16 @@ Item {
                     text: view.progress.review_incomplete
                         ? (view.progress.completed ?? 0) + " of " + (view.progress.count ?? 0) + " reviewers completed successfully"
                         : (view.progress.completed ?? 0) + " of " + (view.progress.count ?? 0) + " workers done"
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
+                }
+                Type {
+                    id: queueNote
+                    objectName: "workerQueueNote"
+                    visible: view.queued
+                    x: 36; y: workerProgress.y + workerProgress.height + 4; width: parent.width - x
+                    font.pixelSize: 11; color: Skin.quiet; wrapMode: Text.Wrap
+                    text: "Waiting for a worker slot"
                     Accessible.role: Accessible.StaticText
                     Accessible.name: text
                 }
@@ -365,6 +392,7 @@ Item {
                 Type {
                     id: tokensLabel
                     y: incompleteReview.visible ? incompleteReview.y + incompleteReview.height + 8
+                        : queueNote.visible ? queueNote.y + queueNote.height + 8
                         : Math.max(60, workerProgress.y + workerProgress.height + 6)
                     font.pixelSize: 11; color: Skin.quiet
                     text: "Tokens"
@@ -460,7 +488,7 @@ Item {
                         }
                         Type {
                             objectName: "retrySummary"
-                            visible: !view.canShowRetryPreview || view.showsRetryPreview
+                            visible: !view.queued && (!view.canShowRetryPreview || view.showsRetryPreview)
                             width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
                             text: view.canShowRetryPreview
                                 ? "Retry preview\n" + (view.detail.retrySummary || "Retry eligibility could not be verified here.")
@@ -521,7 +549,8 @@ Item {
                             Rectangle { x: 6; width: 1; color: Skin.hair; height: 19; visible: view.events.length > 0 }
                             Rectangle { x: 2; y: 15; width: 9; height: 9; radius: 5; color: Skin.paper; border.color: Skin.muted }
                             Type { x: 24; height: parent.height; color: Skin.muted; mono: true; width: parent.width - 24
-                                text: "Run created   " + Qt.locale("en_US").toString(new Date((view.row.started || 0)*1000), "MMM d, yyyy   HH:mm:ss") }
+                                text: (view.row.started_at ? "Worker started   " : "Run created   ") +
+                                    Qt.locale("en_US").toString(new Date((view.row.started || 0)*1000), "MMM d, yyyy   HH:mm:ss") }
                         }
                     }
                     Type {

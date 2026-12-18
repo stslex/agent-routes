@@ -219,7 +219,7 @@ def attempt_summary(run, worker, tokens):
     readings = _usage(worker)
     cost = rate.estimate(readings) if rate and "measured" in readings else None
     label = f"Estimated API cost ${cost}" if cost is not None else "API cost unavailable"
-    duration = max(0, int((worker.get("finished_at") or worker["updated"]) - run["created"]))
+    duration = activity.elapsed(run, worker, worker.get("finished_at") or worker["updated"])
     parent = f" · from {run['parent_run']} worker {run['parent_worker']}" if attempt > 1 else ""
     return f"Attempt {attempt}{parent} · {duration}s · {tokens} · {label}"
 

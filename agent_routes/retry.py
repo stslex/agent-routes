@@ -81,7 +81,7 @@ def _parent(run_id, worker, task, host):
 
 
 def _check(run, saved, task, batch, *, prepare=False):
-    settings = config.load()
+    settings = jobs._launch_settings(run) if prepare else config.load()
     project, key = run["project"], saved["integration"]
     route = settings.routes.get(run["route"])
     if not settings.host_allowed(project, run["host"]) or not route or not route.enabled or key not in route.members:

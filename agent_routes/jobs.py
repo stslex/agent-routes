@@ -22,6 +22,7 @@ from . import (
     history,
     identity,
     permissions,
+    queueing,
     reports,
     sandbox,
     workspace,
@@ -80,12 +81,12 @@ def _assign(settings, project, route, phase, tasks, competing, *, members=None, 
         raise permissions.PlanError("Route disabled or unknown. Call routes_list.")
     selected = r.members if members is None else members
     if (not isinstance(selected, list) or not selected
-            or any(key not in r.members for key in selected) or len(set(selected)) != len(selected)):
+            or not set(selected).issubset(r.members) or len(set(selected)) != len(selected)):
         raise permissions.PlanError("Choose distinct members of this route from routes_list.")
     if competing and members is not None and len(selected) < 2:
         raise permissions.PlanError("Choose at least two members for competing implementations.")
-    if not tasks or len(tasks) > r.limit:
-        raise permissions.PlanError(f"Provide 1 to {r.limit} tasks")
+    if not tasks:
+        raise permissions.PlanError("Provide at least one task")
     if phase == "review" or competing:
         if len(tasks) != 1:
             raise permissions.PlanError("Send one shared goal for review or competing solutions")
@@ -96,7 +97,7 @@ def _assign(settings, project, route, phase, tasks, competing, *, members=None, 
         raise permissions.PlanError("Give each selected integration a task in assignment order")
     if phase != "implement" and (competing or any(t.paths for t in tasks)):
         raise permissions.PlanError("Only implementation tasks can change files")
-    seen = []
+    assigned, parents = set(), set()
     planned = []
     for i, task in enumerate(tasks):
         if phase == "implement" and not task.paths:
@@ -104,11 +105,15 @@ def _assign(settings, project, route, phase, tasks, competing, *, members=None, 
         for path in task.paths:
             if not workspace.safe(path):
                 raise permissions.PlanError("Invalid or private assignment path")
-            if not competing and any(
-                Path(path).is_relative_to(p) or p.is_relative_to(path) for p in seen
+            candidate = Path(path)
+            if not competing and (
+                candidate in assigned or candidate in parents or any(p in assigned for p in candidate.parents)
             ):
                 raise permissions.PlanError("Overlapping write assignments. Split them or use competing solutions.")
-        seen.extend(map(Path, task.paths))
+        if not competing:
+            for path in map(Path, task.paths):
+                assigned.add(path)
+                parents.update(path.parents)
         key = selected[i % len(selected)]
         target = settings.targets[key]
         planned.append(
@@ -181,7 +186,8 @@ def _root(project):
 
 def _review_plan(settings, route, phase):
     selected = settings.routes[route]
-    plan = {"review_policy": selected.review_policy, "review_mode": selected.review_mode}
+    plan = {"review_policy": selected.review_policy, "review_mode": selected.review_mode,
+            "parallelism": selected.limit}
     if phase == "implement":
         # A follow-up is a separate host decision and needs its own permissions check.
         plan["reviewers"] = [
@@ -360,10 +366,17 @@ def enqueue(settings, project, route, phase, jobs, recipients, plan_id, host, ba
     return status(run_id)
 
 
+def _cancelled(job):
+    return (job.parent / "cancel").exists() or (job / "cancel").exists()
+
+
 def cancel(run_id, worker=None):
     info = status(run_id)
     if worker is not None:
         directory(run_id, worker)
+    else:
+        # Publish one stop signal before writing per-worker markers for older supervisors.
+        (directory(run_id) / "cancel").touch()
     for w in info["workers"]:
         if w["state"] not in DONE and (worker is None or worker == w["worker"]):
             (directory(run_id, w["worker"]) / "cancel").touch()
@@ -511,6 +524,8 @@ def event(job, kind, **data):
             current.setdefault("finished_at", current["updated"])
         elif data.get("state") in DONE:
             current["finished_at"] = now
+            if current["state"] == "queued" and data["state"] in ("failed", "cancelled"):
+                current["never_started"] = True
         current.update(data)
     elif kind == "tokens":
         data = _record_tokens(current, data)
@@ -578,6 +593,8 @@ async def execute(job, info):
         shutil.copytree(job.parent / "source", tree)
     else:
         tree.symlink_to(job.parent / "source")
+    if _cancelled(job):
+        raise asyncio.CancelledError
     event(job, "state", state="connecting")
 
     def emit(kind, **data):
@@ -611,15 +628,60 @@ def failure(exc):
     return f"{type(exc).__name__}. Check configuration, client login and available disk space."
 
 
+def _launch_settings(info):
+    """Pin only the scheduling field for comparison with the approved plan."""
+    settings = config.load()
+    key = info["route"]
+    route = settings.routes.get(key)
+    if route and route.limit != info.get("parallelism", route.limit):
+        routes = {**settings.routes, key: route.model_copy(update={"limit": info["parallelism"]})}
+        return settings.model_copy(update={"routes": routes})
+    return settings
+
+
+def _refresh(job, info):
+    """Recheck a waiter against the approved snapshot before using fresh credentials."""
+    if "parent_run" in info:
+        from . import retry
+
+        return retry.dispatch(info, read_json(job / "spec.json"), job.parent)["credentials"]
+    settings = _launch_settings(info)
+    project, spec = info["project"], info["spec"]
+    key = spec["integration"]
+    route = settings.routes.get(info["route"])
+    if (not settings.host_allowed(project, info["host"]) or not route or not route.enabled
+            or key not in route.members or settings.targets[key].model_dump() != spec["target"]):
+        raise permissions.PlanError("Access or integration changed while queued. Preview a new run.")
+    recipients = permissions.assess(settings, project, [spec], prepare=True)
+    permissions.require(recipients)
+    current = identity.record({**info, "timeout": settings.timeout_minutes}, spec,
+                              recipients[key], settings, job.parent)
+    if current != read_json(job / "identity.json"):
+        raise permissions.PlanError("Worker plan changed while queued. Preview a new run.")
+    return recipients[key].credentials
+
+
+def _remove_workspace(job):
+    tree = job / "workspace"
+    if tree.is_symlink():
+        tree.unlink()
+    else:
+        shutil.rmtree(tree, ignore_errors=True)
+
+
 async def supervise(job, info):
     try:
-        if (job / "cancel").exists():
+        if _cancelled(job):
+            raise asyncio.CancelledError
+        event(job, "state", state="preparing", started_at=time.time())
+        info["credentials"] = await asyncio.to_thread(_refresh, job, info)
+        if _cancelled(job):
             raise asyncio.CancelledError
         task = asyncio.create_task(execute(job, info))
         try:
             async with asyncio.timeout(info["timeout"] * 60):
                 while not task.done():
-                    if (job / "cancel").exists():
+                    if _cancelled(job):
                         raise asyncio.CancelledError
                     await asyncio.wait([task], timeout=0.35)
                 await task
@@ -631,7 +693,13 @@ async def supervise(job, info):
     except asyncio.CancelledError:
         event(job, "state", state="cancelled")
     except Exception as exc:  # noqa: BLE001 - record failures at the process boundary
-        event(job, "state", state="failed", error=failure(exc))
+        if _cancelled(job):
+            event(job, "state", state="cancelled")
+        else:
+            event(job, "state", state="failed", error=failure(exc))
+    finally:
+        info.pop("credentials", None)
+        _remove_workspace(job)
 
 
 def _prepare_group(info, folders):
@@ -643,7 +711,7 @@ def _prepare_group(info, folders):
         return [retry.dispatch(info, saved[0], folders[0].parent)]
     shared = info["phase"] == "review" or info["competing"]
     tasks = [Task.model_validate(spec["task"]) for spec in (saved[:1] if shared else saved)]
-    settings = config.load()
+    settings = _launch_settings(info)
     specs, recipients, preview_id = _evaluate(
         settings, info["project"], info["route"], info["phase"], tasks,
         info["base"], info["competing"], info["host"], members=info.get("members"), prepare=True,
@@ -651,7 +719,7 @@ def _prepare_group(info, folders):
     permissions.require(recipients)
     for row in saved:
         _check_preview(row["preview_id"], preview_id)
-    # Forward the exact credentials resolved above in memory, never via run.json.
+    # Preflight the whole group. Dispatch must resolve the same identity again after admission.
     batch = folders[0].parent
     workers = []
     for spec in specs:
@@ -665,6 +733,36 @@ def _prepare_group(info, folders):
     return workers
 
 
+async def _dispatch(batch, info, jobs, workers):
+    pending = dict(zip(jobs, workers, strict=True))
+    active = set()
+    with queueing.admission(batch, info["route"], info.get("parallelism", len(jobs))) as claim:
+        try:
+            while pending or active:
+                # Cancellation must not depend on a busy worker releasing a slot.
+                for job in list(pending):
+                    if _cancelled(job):
+                        del pending[job]
+                        event(job, "state", state="cancelled")
+                slots = claim(len(active), len(pending))
+                for _ in range(slots or 0):
+                    job = next(iter(pending))
+                    active.add(asyncio.create_task(supervise(job, pending.pop(job))))
+                if active:
+                    done, active = await asyncio.wait(
+                        active, timeout=0.25 if pending or slots is None else None,
+                        return_when=asyncio.FIRST_COMPLETED
+                    )
+                    for task in done:
+                        task.result()
+                elif pending:
+                    await asyncio.sleep(0.25)
+        finally:
+            for task in active:
+                task.cancel()
+            await asyncio.gather(*active, return_exceptions=True)
+
+
 async def work(run_id):
     batch = directory(run_id)
     with (batch / "running").open("a") as lock:
@@ -672,27 +770,29 @@ async def work(run_id):
         info = read_json(batch / "run.json")
         jobs = [batch / str(i) for i in range(1, info["count"] + 1)]
         try:
-            for job in jobs:
-                event(job, "state", state="preparing")
+            if all(_cancelled(job) for job in jobs):
+                for job in jobs:
+                    event(job, "state", state="cancelled")
+                return
             info["snapshot"] = workspace.prepare(batch, Path(info["project"]), info["base"])
             if info["phase"] == "review" and (diff := batch / "changes.diff").is_file():
                 info["diff_bytes"] = diff.stat().st_size
             write_json(batch / "run.json", info)
             workers = await asyncio.to_thread(_prepare_group, info, jobs)
             for job, worker in zip(jobs, workers, strict=True):
+                worker.pop("credentials", None)
                 write_json(job / "identity.json", worker.pop("identity"))
-            await asyncio.gather(*(supervise(job, w) for job, w in zip(jobs, workers, strict=True)))
+            await _dispatch(batch, info, jobs, workers)
         except Exception as exc:  # noqa: BLE001 - record failures at the process boundary
             for job in jobs:
                 if read_json(job / "status.json")["state"] not in DONE:
-                    event(job, "state", state="failed", error=failure(exc))
+                    if _cancelled(job):
+                        event(job, "state", state="cancelled")
+                    else:
+                        event(job, "state", state="failed", error=failure(exc))
         finally:
             for job in jobs:
-                tree = job / "workspace"
-                if tree.is_symlink():
-                    tree.unlink()
-                else:
-                    shutil.rmtree(tree, ignore_errors=True)
+                _remove_workspace(job)
                 (job / "spec.json").unlink(missing_ok=True)
             for name in ("source", "index.git"):
                 shutil.rmtree(batch / name, ignore_errors=True)

@@ -39,6 +39,19 @@ class PresetTest(unittest.TestCase):
         self.assertEqual(config.CONFIG.read_bytes(), before)
         self.assertEqual(list(self.home.iterdir()), [config.CONFIG])
 
+    def test_many_roles_can_share_one_slot(self):
+        members = [f"member-{i}" for i in range(512)]
+        for key in members:
+            self.settings.targets[key] = self.settings.targets["glm"].model_copy()
+        self.settings.routes[KEY] = config.Route(name="Team", members=members, limit=1)
+        text = presets.export(self.settings, KEY)
+        self.assertGreater(len(text), 65536)
+        del self.settings.routes[KEY]
+        config.save(self.settings)
+        restored = presets.apply(self.settings, text, members).routes[KEY]
+        self.assertEqual(restored.members, members)
+        self.assertEqual(restored.limit, 1)
+
     def test_linux_mac_linux_round_trip_and_local_rename(self):
         original = json.loads(TEXT)
         # Simulate the Mac panel with unrelated local integration names, including a rename.
@@ -249,7 +262,8 @@ class PresetTest(unittest.TestCase):
                     {"id": " review-mixed "},
                     {"enabled": True},
                     {"access": {}},
-                    {"limit": 1},
+                    {"limit": 0},
+                    {"limit": 2**31},
                     {"limit": "2"},
                     {"roles": []},
                     {"public_instructions": "a" * 4001},

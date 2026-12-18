@@ -116,6 +116,39 @@ def selected_members(tool, project):
             assert patches[0] != patches[1] and Path(patches[0]).read_bytes() == Path(patches[1]).read_bytes()
 
 
+def queued_review(tool, project, members):
+    def launch(goal, selected):
+        args = {"route": "queue", "project": str(project), "phase": "review",
+                "tasks": [{"goal": goal}], "members": selected}
+        preview = tool("preview", **args)
+        assert preview["allowed"] and preview["parallelism"] == 1, preview
+        return tool("start", **args, preview_id=preview["preview_id"])
+
+    def wait_for(batch, index, state):
+        deadline = time.monotonic() + 25
+        while batch["workers"][index]["state"] != state:
+            assert not batch["finished"] and time.monotonic() < deadline, batch
+            time.sleep(0.2)
+            batch = tool("status", run_id=batch["id"])
+        return batch
+
+    # Two independent supervisor processes must share the same single slot.
+    first = launch("please wait review fixture", members[:1])
+    try:
+        wait_for(first, 0, "working")
+        second = launch("review fixture", members)
+        tool("cancel", run_id=second["id"], worker=8)
+        waiting = wait_for(second, 7, "cancelled")
+        assert waiting["queued"] == 7 and waiting["completed"] == 0, waiting
+    finally:
+        tool("cancel", run_id=first["id"])
+    assert finish(tool, first)["workers"][0]["state"] == "cancelled"
+    result = finish(tool, second)
+    assert result["completed"] == 7 and result["review_incomplete"], result
+    assert "fixture finished" in tool("result", run_id=second["id"], worker=7)["report"]
+    print("Bundled MCP shared one slot across two runs and cancelled a queued eighth worker.")
+
+
 def retry_failed_reviewer(tool, project):
     task = {"goal": "review fixture", "title": "Fixture review"}
     args = {"route": "pair", "project": str(project), "phase": "review", "tasks": [task]}
@@ -184,6 +217,9 @@ def main(home):
     data["routes"]["pair"] = {"name": "Pair", "members": ["test", "fail"]}
     data["targets"]["other"] = {"name": "Other", "kind": "codex", "model": "fixture"}
     data["routes"]["team"] = {"name": "Team", "members": ["fail", "test", "other"], "limit": 3}
+    members = [f"fixture-{i}" for i in range(8)]
+    data["targets"].update(dict.fromkeys(members, data["targets"]["test"]))
+    data["routes"]["queue"] = {"name": "Queue", "members": members, "limit": 1}
     path.write_text(json.dumps(data))
     check_presets(env)
     run(CLI, "register")
@@ -263,6 +299,7 @@ def main(home):
                     run("git", "apply", "--check", str(patch))
             assert source.read_text() == "dirty\n"
         selected_members(tool, project)
+        queued_review(tool, project, members)
         assert source.read_text() == "dirty\n"
         retry_failed_reviewer(tool, project)
         proc.stdin.close()

@@ -66,7 +66,8 @@ def identity(run, worker):
 class _Log:
     """Incrementally read a shared run log. Each worker keeps its own bounded tail."""
 
-    def __init__(self):
+    def __init__(self, count):
+        self.count = count
         self.offset = 0
         self.stamp = None
         self.steps = defaultdict(lambda: deque(maxlen=100))
@@ -103,7 +104,7 @@ class _Log:
     def record(self, event):
         number = event.get("worker")
         when = event.get("time")
-        if type(number) is not int or not 1 <= number <= 6:
+        if type(number) is not int or number < 1 or (self.count is not None and number > self.count):
             return
         if type(when) not in (int, float) or not 0 <= when < 253402300800:
             return
@@ -122,19 +123,25 @@ class _Log:
 
 
 @lru_cache(maxsize=32)
-def _log(path, device, inode):
-    return _Log()
+def _log(path, device, inode, count):
+    return _Log(count)
 
 
-def event_window(run, number, limit=100):
+def event_window(run, number, limit=100, *, count=None):
     path = history.RUNS / run / "events.jsonl"
     try:
         entry = path.stat()
-        log = _log(path, entry.st_dev, entry.st_ino)
+        log = _log(path, entry.st_dev, entry.st_ino, count)
         log.update(path, (entry.st_size, entry.st_mtime_ns))
     except OSError:
         return [], 0
     return list(log.steps[number])[:limit], log.totals[number]
+
+
+def elapsed(run, worker, end):
+    if worker.get("never_started"):
+        return 0
+    return max(0, int(end - worker.get("started_at", run["created"])))
 
 
 def details(run, worker, *, include_steps=True):
@@ -149,6 +156,6 @@ def details(run, worker, *, include_steps=True):
         "toolStatus": tool_status(worker.get("tool_status")),
         "used": used,
         "size": size,
-        "started": run["created"],
-        "steps": event_window(run["id"], worker["worker"], 5)[0] if include_steps else [],
+        "started": worker.get("started_at", run["created"]),
+        "steps": event_window(run["id"], worker["worker"], 5, count=run.get("count"))[0] if include_steps else [],
     }

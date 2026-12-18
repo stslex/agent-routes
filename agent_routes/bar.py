@@ -35,7 +35,7 @@ def summarize(runs, now: float, *, details=False) -> dict:
                 "effort": worker["effort"],
                 "tool": worker.get("tool") or "",
                 "file": filename,
-                "elapsed": max(0, int(end - run["created"])),
+                "elapsed": activity.elapsed(run, worker, end),
             }
             if details:
                 row.update(activity.details(run, worker))

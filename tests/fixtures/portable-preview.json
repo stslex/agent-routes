@@ -3,6 +3,6 @@
     "correctness",
     "architecture"
   ],
-  "summary": "$review-mixed · specialized · review always · limit 2\nNew route · disabled until enabled locally. Project permissions stay unchanged.\n1. correctness → Unbound\nimplement high · investigate medium · review high\n2. architecture → Unbound\nimplement xhigh · investigate xhigh · review xhigh\n\n1. correctness needs a local integration.\n2. architecture needs a local integration.\n\nPublic instructions · for reference only\nCheck migration safety and backwards compatibility.",
+  "summary": "$review-mixed · specialized · review always · parallelism 2\nNew route · disabled until enabled locally. Project permissions stay unchanged.\n1. correctness → Unbound\nimplement high · investigate medium · review high\n2. architecture → Unbound\nimplement xhigh · investigate xhigh · review xhigh\n\n1. correctness needs a local integration.\n2. architecture needs a local integration.\n\nPublic instructions · for reference only\nCheck migration safety and backwards compatibility.",
   "ready": false
 }

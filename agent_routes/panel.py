@@ -42,6 +42,7 @@ def preview(project, route, host, phase, *, catalog=None):
     result = jobs.preview(route, project, phase, tasks, host=host, catalog=settings)
     count = result["count"]
     lines = [f"{host} · {phase} · {count} {'worker' if count == 1 else 'workers'}"]
+    lines.append(f"Up to {selected.limit} at once across this route. Extra workers wait in order.")
     for row in result["workers"]:
         label = f"{row['integration']} · {row['model']} · {row['effort']}"
         if row.get("review_role"):
@@ -102,7 +103,7 @@ def worker_row(run, worker):
         ),
         "phase": run["phase"],
         "live": live,
-        "duration": max(0, int(end - run["created"])),
+        "duration": activity.elapsed(run, worker, end),
         **run_progress(run),
     }
     row["tokenSummary"] = token_summary(row.pop("tokens", None))
@@ -171,7 +172,7 @@ def inspect(run_id, number):
         worker = run["workers"][number - 1]
     except (OSError, ValueError, KeyError, IndexError):
         return {"issue": "The run is no longer available."}
-    steps, total = activity.event_window(run_id, number)
+    steps, total = activity.event_window(run_id, number, count=run["count"])
     data = {"steps": steps, "total": total, "root": run["project"], **run_progress(run)}
     data["tokenSummary"] = token_summary(worker.get("tokens"))
     data["retrySummary"] = retry.describe(run, number)

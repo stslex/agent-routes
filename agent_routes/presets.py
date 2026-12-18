@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections import Counter
 
 from pydantic import ConfigDict, Field, ValidationError
 
@@ -25,10 +26,10 @@ class Preset(config.Schema):
 
     version: int = Field(ge=1, le=1)
     id: config.Slug
-    roles: list[Slot] = Field(min_length=1, max_length=4)
+    roles: list[Slot] = Field(min_length=1)
     review_policy: config.ReviewPolicy
     review_mode: config.ReviewMode
-    limit: int = Field(ge=1, le=6)
+    limit: config.Parallelism
     public_instructions: config.PublicInstructions
 
 
@@ -75,9 +76,12 @@ def _unique(pairs):
     return result
 
 
-def parse(text):
-    if not isinstance(text, str) or len(text) > 65536:
-        raise ValueError("Provide at most 65,536 characters of preset JSON.")
+def parse(text, *, available=0):
+    # Bound untrusted clipboard input while leaving room for a formatted role
+    # per local integration. A valid import binds each integration at most once.
+    size = 65536 + 256 * available
+    if not isinstance(text, str) or len(text) > size:
+        raise ValueError(f"Provide at most {size:,} characters of preset JSON for this catalog.")
     try:
         data = json.loads(text, object_pairs_hook=_unique)
     except (json.JSONDecodeError, RecursionError) as exc:
@@ -95,13 +99,11 @@ def parse(text):
         field = ".".join(map(str, error["loc"]))[:100]
         reason = "Unknown field" if error["type"] == "extra_forbidden" else error["msg"]
         raise ValueError(f"{field} · {reason}") from exc
-    if len(preset.roles) > preset.limit:
-        raise ValueError("Parallelism must cover all roles.")
     return preset
 
 
 def _plan(settings, text, bindings):
-    preset = parse(text)
+    preset = parse(text, available=len(settings.targets))
     if not isinstance(bindings, list) or not all(isinstance(k, str) for k in bindings):
         raise ValueError("Choose local integrations in role order.")
     if not bindings:
@@ -110,7 +112,7 @@ def _plan(settings, text, bindings):
         raise ValueError("Provide one binding per role.")
     key = preset.id
     lines = [
-        f"${key} · {preset.review_mode} · review {preset.review_policy} · limit {preset.limit}",
+        f"${key} · {preset.review_mode} · review {preset.review_policy} · parallelism {preset.limit}",
         "New route · disabled until enabled locally. Project permissions stay unchanged.",
     ]
     issues = []
@@ -125,6 +127,7 @@ def _plan(settings, text, bindings):
         lines[1] = "Changed fields · " + (", ".join(changed) or "none")
     elif os.path.lexists(config.HOME / ".agents/skills" / key):
         issues.append("A local skill already uses this ID.")
+    counts = Counter(bindings)
     labels = []
     for i, (slot, member) in enumerate(zip(preset.roles, bindings, strict=True), 1):
         role = slot.role or "general"
@@ -138,7 +141,7 @@ def _plan(settings, text, bindings):
             issues.append(f"{label} needs a local integration.")
         elif target is None:
             issues.append(f"{label} · unknown integration.")
-        elif bindings.count(member) > 1:
+        elif counts[member] > 1:
             issues.append(f"{label} · choose a different integration for each role.")
         else:
             try:
