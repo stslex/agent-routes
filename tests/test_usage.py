@@ -4,6 +4,8 @@ import asyncio
 import http.client
 import io
 import json
+import socket
+import ssl
 import tempfile
 import threading
 import unittest
@@ -228,6 +230,73 @@ class MeterTest(unittest.IsolatedAsyncioTestCase):
                     with patch.object(agent, "call", return_value={"stopReason": reason}):
                         await agent.prompt("local")
 
+    async def test_openai_rejections_only_expose_recognized_hints(self):
+        cases = [
+            (429, {"code": "credit_balance_exhausted"}, "Prepaid credits exhausted"),
+            (429, {"type": "insufficient_quota"}, "Insufficient API quota"),
+            (429, {"code": "rate_limit_exceeded"}, "Wait before retrying"),
+            (429, {"code": "project_spend_limit_exceeded"}, "project's spending limit"),
+            (400, {"code": "unsupported_value", "param": "reasoning.effort"}, "reasoning.effort"),
+            (403, {"code": "private", "param": "private"}, "Check credentials"),
+            (404, {"code": "model_not_found"}, "model ID"),
+            (401, {"code": ["private"], "param": {"private": "x"}}, "Check credentials"),
+        ]
+        for status, error, expected in cases:
+            with self.subTest(status=status, expected=expected), patch.object(http.client, "HTTPSConnection") as https:
+                response = https.return_value.getresponse.return_value
+                response.status = status
+                response.getheader.return_value = "application/json; charset=utf-8"
+                response.length = None
+                response.read.return_value = json.dumps({"error": {**error, "message": "private"}}).encode()
+                with (
+                    self.assertRaises(relay.ProviderError) as caught,
+                    relay.local(relay.OpenAIResponses("private", object()), "demo", "high", "local") as port,
+                ):
+                    code, body = await asyncio.to_thread(self.post, port)
+                    self.assertEqual(code, status)
+                    self.assertNotIn(b"private", body)
+                    raise jobs.ProtocolError("session/prompt: private")
+                message = jobs.failure(caught.exception)
+                self.assertIn(expected, message)
+                self.assertIn("Billing unknown", message)
+                self.assertNotIn("private", message)
+                response.read.assert_called_once_with(8193)
+                https.return_value.request.assert_called_once()
+
+    def test_api_classification_is_optional_and_bounded(self):
+        response = Mock(status=429, length=8193)
+        response.getheader.return_value = "application/json"
+        self.assertEqual(relay._api_hint(response, Mock()), "")
+        response.read.assert_not_called()
+        response.length = None
+        response.read.side_effect = [TimeoutError("private"), b"{", b"x" * 8193]
+        for _ in range(3):
+            self.assertEqual(relay._api_hint(response, Mock()), "")
+
+    async def test_close_header_and_unfinished_error_body(self):
+        body = b'{"error":{"code":"credit_balance_exhausted"}}'
+        for sent in (body, body[:1]):
+            with self.subTest(length=len(sent)):
+                # Exercise the real HTTP parser, including Connection: close.
+                client, provider = socket.socketpair()
+                with client, provider, closing(http.client.HTTPConnection("test.invalid")) as conn:
+                    conn.sock = client
+                    provider.sendall(
+                        b"HTTP/1.1 429 Limited\r\nConnection: close\r\nContent-Type: application/json\r\n"
+                        + f"Content-Length: {len(body)}\r\n\r\n".encode() + sent
+                    )
+                    with (
+                        patch.object(http.client, "HTTPSConnection", return_value=conn),
+                        self.assertRaises(relay.ProviderError) as caught,
+                        relay.local(relay.OpenAIResponses("test", object()), "demo", "high", "local") as port,
+                    ):
+                        status, _ = await asyncio.wait_for(asyncio.to_thread(self.post, port), 1)
+                        self.assertEqual(status, 429)
+                        raise acp.ProtocolError("session/prompt: failed")
+                    self.assertIsNone(conn.sock)
+                    self.assertIn("HTTP 429", str(caught.exception))
+                    self.assertEqual("credit_balance_exhausted" in str(caught.exception), sent == body)
+
     async def test_non_acp_failure_retains_provider_status_without_acp_label(self):
         credentials = (urlsplit("https://test.invalid/private"), "test", object())
         process = MagicMock()
@@ -256,6 +325,8 @@ class MeterTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError), relay.local(login, "demo", "high", "local"):
             raise asyncio.CancelledError
         for exc, hint in ((TimeoutError, "Timed out"), (ConnectionResetError, "Connection failed"),
+                          (ssl.SSLCertVerificationError, "TLS certificate"), (socket.gaierror, "DNS lookup"),
+                          (ConnectionRefusedError, "Connection refused"),
                           (http.client.BadStatusLine, "Connection failed")):
             with patch.object(http.client, "HTTPSConnection") as https:
                 https.return_value.getresponse.side_effect = exc("private")

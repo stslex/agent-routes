@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import socketserver
 import ssl
 import threading
@@ -152,14 +153,70 @@ class ProviderError(ValueError):
     """Only locally generated hints are safe to copy into history and a retry preview."""
 
 
+# Never pass provider messages, keys, IDs or arbitrary parameter names to the host.
+_API_HINTS = {
+    "credit_balance_exhausted": "Prepaid credits exhausted. Check the API billing balance.",
+    "insufficient_quota": "Insufficient API quota. Check project billing and usage limits.",
+    "billing_hard_limit_reached": "Check the API billing limit.",
+    "project_spend_limit_exceeded": "Check the project's spending limit.",
+    "api_key_spend_limit_exceeded": "Check the API key's spending limit.",
+    "organization_spend_limit_exceeded": "Check the organization's spending limit.",
+    "organization_usage_limit_exceeded": "Check the organization's usage limit.",
+    "rate_limit_exceeded": "Rate limit reached. Wait before retrying.",
+    "slow_down": "Reduce the request rate before retrying.",
+    "invalid_api_key": "Check the API key in the selected profile.",
+    "model_not_found": "Check the model ID and this project's access to it.",
+    "unsupported_country_region_territory": "Check API region availability.",
+    "context_length_exceeded": "Reduce the request context.",
+    "insufficient_permissions": "Check project and API key permissions.",
+}
+
+
+def _api_hint(response, sock):
+    """Best-effort classification of small JSON rejections from the fixed OpenAI endpoint."""
+    limit = 8192
+    content = response.getheader("Content-Type", "")
+    if (sock is None or not isinstance(content, str)
+            or content.partition(";")[0].strip().lower() != "application/json"):
+        return ""
+    if isinstance(response.length, int) and response.length > limit:
+        return ""
+    try:
+        # The rejection can already be returned. Never wait for more bytes
+        # just to improve the hint. The connection is discarded after this.
+        sock.setblocking(False)
+        data = response.read(limit + 1)
+        if not data or len(data) > limit or response.length:
+            return ""
+        body = json.loads(data)
+    except (OSError, ValueError, TypeError, RecursionError, http.client.HTTPException):
+        return ""
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return ""
+    code = error.get("code") or error.get("type")
+    if isinstance(code, str) and code in _API_HINTS:
+        return f"{code}. {_API_HINTS[code]}"
+    param = error.get("param")
+    if response.status == 400 and param in (
+        "reasoning.effort", "reasoning.summary", "service_tier", "tools", "model",
+        "temperature", "store", "input", "include", "max_output_tokens", "previous_response_id",
+    ):
+        return f"Check the {param} parameter for this model."
+    return ""
+
+
 @dataclass
 class RequestStatus:
     status: int | None = None
     failure: str = ""
     usage: bool = False
+    hint: str = ""
 
     def diagnostic(self, source, phase):
-        if self.failure == "timeout":
+        if self.hint:
+            action = self.hint
+        elif self.failure == "timeout":
             action = "Timed out. Check network and provider availability."
         elif self.failure == "stream":
             action = "Stream interrupted. Check client and connection."
@@ -243,11 +300,15 @@ class Completions(BaseHTTPRequestHandler):
                 json.dumps(data).encode(),
                 headers,
             )
+            # HTTPConnection detaches its socket on Connection: close. The
+            # response still owns a readable file on the same descriptor.
+            sock = conn.sock
             result = conn.getresponse()
             trace.status = result.status
             if result.status != 200:
                 # Preserve client errors to avoid retrying a rejected API request as a gateway failure.
                 if isinstance(credentials, OpenAIResponses) and 400 <= result.status < 500:
+                    trace.hint = _api_hint(result, sock)
                     return self.send_error(result.status, f"Provider status {result.status}")
                 return self.send_error(502, f"Provider status {result.status}")
             self.send_response(200)
@@ -280,6 +341,14 @@ class Completions(BaseHTTPRequestHandler):
                 trace.failure = "stream"
             elif trace.status is None:
                 trace.failure = "connection"
+                if isinstance(exc, ssl.SSLCertVerificationError):
+                    trace.hint = "TLS certificate verification failed. Check the CA trust store."
+                elif isinstance(exc, socket.gaierror):
+                    trace.hint = "DNS lookup failed. Check name resolution."
+                elif isinstance(exc, ConnectionRefusedError):
+                    trace.hint = ("Local proxy refused the connection." if
+                                  isinstance(credentials, OpenAIResponses) and credentials.proxy
+                                  else "Connection refused. Check the network.")
             if trace.status is None:
                 self.send_error(502, "Provider unreachable. Check network and CA settings")
         finally:
