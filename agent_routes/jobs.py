@@ -23,10 +23,12 @@ from . import (
     identity,
     permissions,
     queueing,
+    relay,
     reports,
     sandbox,
     workspace,
 )
+from .accounting import SERVICE_TIERS
 from .acp import Agent, ProtocolError
 from .activity import clean
 from .cli_events import MAX_TOKENS, TOKEN_SUBSETS, token_counts
@@ -200,6 +202,37 @@ def _review_plan(settings, route, phase):
     return plan
 
 
+def _follow_up(settings, project, plan):
+    """Local advisory check only. Never reuse this check to authorize a later review."""
+    if plan["review_policy"] == "manual":
+        return {"required": False, "checked": False, "count": 0}
+    reviewers = plan["reviewers"]
+    specs = [{"integration": row["integration"], "level": row["effort"]} for row in reviewers]
+    recipients = permissions.assess(settings, project, specs)
+    rows, blockers = [], []
+    for row in reviewers:
+        key = row["integration"]
+        item = recipients[key]
+        rows.append({
+            **row, "model": settings.targets[key].model,
+            "auth": item.auth, "budget": item.budget,
+            "recipient_id": item.fingerprint[:12] or None,
+            "blocked": bool(item.issue), "issue": item.issue,
+        })
+        if item.issue:
+            blockers.append(item.message(key))
+    return {
+        "required": True, "checked": True, "count": len(rows),
+        "reviewers": rows, "blockers": blockers,
+        "budgets": sorted({row["budget"] for row in rows}),
+        "unchecked": ["online login", "quota", "integrated diff"],
+        "next": (
+            "Check Projects grants and Integrations for blocked reviewers before implementation. "
+            if blockers else ""
+        ) + "Preview the full review again after integration.",
+    }
+
+
 def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host="codex", catalog=None,
             members=None):
     """Read local configuration only. A preview never authorizes a worker."""
@@ -242,6 +275,10 @@ def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host=
             response["review"] += " · selected reviewers only, additional check"
     if not (Path(project) / ".git").exists():
         response["blockers"].append("Choose an existing Git repository root.")
+    elif phase == "implement":
+        response["follow_up"] = _follow_up(settings, project, response)
+        if response["follow_up"].get("blockers"):
+            response["review"] += " · mandatory follow-up blocked"
     for i, spec in enumerate(specs, 1):
         key = spec["integration"]
         item = recipients[key]
@@ -519,6 +556,8 @@ def _record_tokens(current, data):
         else:
             summary[subset] = summary.get(subset, 0) + delta[subset]
     current["tokens"] = summary
+    if data.get("service_tier") in SERVICE_TIERS:
+        delta["service_tier"] = data["service_tier"]
     return {"turn": turn, **delta}
 
 
@@ -605,6 +644,9 @@ async def execute(job, info):
     event(job, "state", state="connecting")
 
     def emit(kind, **data):
+        if kind == "relay_interrupted":
+            info["relay_interrupted"] = data["hint"]
+            return
         event(job, kind, **data)
 
     async with sandbox.launch(
@@ -630,7 +672,7 @@ async def execute(job, info):
 def failure(exc):
     if isinstance(exc, TimeoutError):
         return "Worker timed out"
-    if isinstance(exc, (ProtocolError, permissions.PlanError)) or type(exc) is ValueError:
+    if isinstance(exc, (ProtocolError, permissions.PlanError, relay.ProviderError)) or type(exc) is ValueError:
         return clean(exc, 250)
     return f"{type(exc).__name__}. Check configuration, client login and available disk space."
 
@@ -704,7 +746,10 @@ async def supervise(job, info):
         if _cancelled(job):
             event(job, "state", state="cancelled")
         else:
-            event(job, "state", state="failed", error=failure(exc))
+            if isinstance(exc, TimeoutError) and (hint := info.get("relay_interrupted")):
+                exc = relay.ProviderError(f"Worker timed out · {hint}")
+            details = {"provider_diagnostic": True} if isinstance(exc, relay.ProviderError) else {}
+            event(job, "state", state="failed", error=failure(exc), **details)
     finally:
         info.pop("credentials", None)
         _remove_workspace(job)

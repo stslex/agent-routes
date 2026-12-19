@@ -1,0 +1,5 @@
+{
+  "summary": "1 of 1 projects will change\nGrant request · hosts · zcode  /  workers · api\nWorkers can read the entire filtered snapshot including uncommitted changes and non-ignored untracked files. Hosts can receive results and read permitted history.\nNo runs start here. MCP installation, host approvals, organization rules and paid retries remain separate. Existing runs continue. Remaining quotas are unknown.\n\napi · sol · OpenAI · Hermes OpenAI API key · account unverified · destination only · budget OpenAI API · profile personal · grant\nglm · GLM · gateway · Hermes profile key · account unverified · destination only · budget Unknown · profile work\nneon · gemini-4-neon · Google · Antigravity sign-in (system keyring) · account unverified · destination only · budget Unknown\n\n/work · legacy\nBefore · hosts · agy, codex, opencode  /  workers · glm, neon\nLegacy switches replaced · implicit Codex host and ordinary Hermes, shared Antigravity switch and OpenAI access become explicit. Unresolved and future workers lose implicit access.\nAfter · hosts · agy, codex, opencode, zcode  /  workers · api, glm, neon",
+  "changed": 1,
+  "token": "test"
+}

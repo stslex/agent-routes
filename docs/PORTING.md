@@ -48,6 +48,8 @@ Start with `discovery.host_files(host_id, home)`. It returns the selected config
 
 **Restricted projects** have a `policies[root]` entry. Its `hosts` and `workers` replace all default grants. Workers are keyed by integration ID with a digest of the local recipient configuration. The digest includes the resolved HTTPS endpoint including its path and any explicit CA bundle for relays, and the account ID for a file-backed ChatGPT login. Keys and access tokens are excluded. Native client routing, keyring identities, subscription status and remaining quota cannot be confirmed offline. A client or server environment different from the desktop may produce a different plan. Always check the host's own preview.
 
+**Bulk access** uses the desktop-only `grants.Session`. The Swift pipe exposes `scanProjects` with an absolute folder, `previewGrants` with a selection and `applyGrants` or `undoGrants` with the returned single-use token. The Qt bridge runs the same operations off the GUI thread. Expand route members and project lists at selection time. Display the shared plain-text summary before applying. Reopening the engine invalidates approvals. The catalog lock protects cooperating writers and the final write uses atomic replacement. Repository identities and local recipient configurations are checked again before apply and undo. Optional `grant_groups` are local host IDs and pinned workers for Work and Personal. Omit an empty map on disk and exclude all groups from MCP and route exports.
+
 **MCP hosts** shows installed, available, missing, managed, disabled and conflicting entries. Install only on explicit request. Preserve comments and unrelated settings, check for changes before replacing a file and stop on ambiguous, symlinked or managed destinations. See the [host paths and CLI flags](GUIDE.md#connect-a-host). The unqualified `mcp` command selects Codex. Only on currently registered default projects may Codex see other hosts' runs. For restricted projects, all hosts need a current host grant and may only inspect or act on their own runs. This is application-level filtering. Another process running as the same OS user can access local files.
 
 ## MCP contract
@@ -104,6 +106,8 @@ Waiting workers have no client process or private working copy. A queued worker 
 ## Review policy and scope
 
 An implementation selection applies only to the current batch. Its follow-up plan still lists the full team. For a required review omit `members` and verify the full reviewer plan. A separate targeted review reports completion for its selected workers only. A retry stays bound to the original failed worker.
+
+On a valid implementation preview, `allowed` and `preview_id` apply only to implementation. Inspect `follow_up.required` and `follow_up.blockers` before dispatch. With `always`, the local assessment returns additional worker count, roles, models, effort, authentication, short recipient fingerprints, budgets, unchecked conditions and a recovery step. It never authorizes or reserves the follow-up. With `manual`, the optional reviewers are left unchecked. Use a new preview after integration.
 
 The host handles follow-up. For implementation, preview and start return `review_policy`, `review_mode` and the potential `reviewers` with integration IDs, effective roles and review effort. After integrating and testing, `always` (default) calls for a separate review. With `manual`, start it only on an explicit request. An explicit review remains available under both policies. Preview the actual review separately with its Git base, check the plan again and pass its own preview ID. A changed policy, role or effort invalidates an earlier ID.
 
@@ -170,6 +174,16 @@ To supply external data, optionally create `accounting.json` next to the local A
 Rates use USD per million tokens. Match integration ID, model and budget exactly. API budgets are `OpenAI API`, `Gemini API` and `Provider API`. Use the latest applicable `since` date at run creation in UTC. Omitting `cached_input` means the input rate covers all input. When cache pricing differs, a missing cached count excludes the worker from pricing. Reasoning tokens are already part of output. Estimates cover only fully measured workers with a matching rate. The priced worker count and rate dates accompany each subtotal. Editing the rate file recalculates estimates.
 
 Each measurement represents one externally verified session, identified by a local alias and the complete list of associated run IDs. Only include readings with reliable attribution. All readings are optional, but each row needs at least one. Quota usage is a change in percentage points. Host API cost, quota change and corporate tokens remain separate observations. They can overlap worker usage, so never add them to the estimate. Duplicate sessions, overlapping run groups or invalid data disable the file with a warning. A group with unfinished, missing or mixed-host runs is skipped.
+
+### Request pricing and failure diagnostics
+
+The worker-only estimate above is preserved as `estimated_api_usd`. Each analytics row also has `requests`. This second estimate reads the first event for each distinct run, worker and turn, using the event's UTC day. A retry is a separate run. It includes known requests in partial attempts. The estimates overlap. Do not combine them or use them to infer actual charges.
+
+`observed` counts unique journal entries, including empty token readings. `priced` and `unpriced` partition those readings. `unpriced_reasons`, `missing_ordinals` and `workers_without_events` identify different gaps. Missing journals never become synthetic requests. The last ordinal gives a lower bound on request count. A null estimate means no applicable reading. A measured zero is preserved.
+
+A rate can optionally specify `service_tier` (default, priority, flex or scale) and `min_input_tokens` (inclusive, default 0). Supply the entire schedule on each effective date. If tier-specific rates exist, an exact provider-reported tier is required. The highest applicable input threshold selects the rate for that request. Per-request schedules cannot be applied to aggregated worker counters. Existing unqualified flat rates still work.
+
+An ACP prompt failure can carry a locally generated diagnostic in the worker's `error` field. The relay uses the most recently started request and never stores the provider body or RPC exception text in that diagnostic. The retry preview exposes the safe hint as `previous_diagnostic`. No diagnostic authorizes another call.
 
 ## Data, privacy and recovery
 

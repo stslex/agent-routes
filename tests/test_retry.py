@@ -15,6 +15,7 @@ from agent_routes import (
     history,
     jobs,
     permissions,
+    relay,
     retry,
     workspace,
 )
@@ -234,6 +235,22 @@ class RetryTest(unittest.TestCase):
         self.assertEqual(totals["input_tokens"], 27)
         self.assertEqual(totals["priced"], 1)
         self.assertEqual(Decimal(totals["estimated_api_usd"]), Decimal("0.019"))
+
+    def test_sanitized_relay_diagnostic_reaches_status_and_both_retry_previews(self):
+        async def execute(job, info):
+            if job.name == "2":
+                raise relay.ProviderError(relay.RequestStatus(status=429).diagnostic("OpenAI API", "ACP failed"))
+            await self.execute(job, info)
+
+        with patch.object(jobs, "execute", execute):
+            parent = self.settle_parent()
+        preview = retry.preview(self.parent_id, self.failed_worker, self.task)
+        error = parent["workers"][1]["error"]
+        self.assertIn("HTTP 429", error)
+        self.assertIn(error, retry.describe(parent, self.failed_worker))
+        self.assertEqual(preview["previous_diagnostic"], error)
+        self.assert_private(preview)
+        self.assert_no_retry()
 
     def test_lost_confirmation_response_can_be_replayed_after_child_finishes(self):
         self.settle_parent()

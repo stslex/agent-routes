@@ -1,5 +1,6 @@
 """One local endpoint per job. Provider credentials stay in the supervisor."""
 
+import asyncio
 import hashlib
 import hmac
 import http.client
@@ -19,6 +20,7 @@ from urllib.request import getproxies_environment, proxy_bypass_environment
 import yaml
 from dotenv import dotenv_values
 
+from .acp import ProtocolError
 from .usage import Meter, UsageReader
 
 
@@ -146,6 +148,40 @@ class Relay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         pass  # Never include request headers or provider exceptions in logs.
 
 
+class ProviderError(ValueError):
+    """Only locally generated hints are safe to copy into history and a retry preview."""
+
+
+@dataclass
+class RequestStatus:
+    status: int | None = None
+    failure: str = ""
+    usage: bool = False
+
+    def diagnostic(self, source, phase):
+        if self.failure == "timeout":
+            action = "Timed out. Check network and provider availability."
+        elif self.failure == "stream":
+            action = "Stream interrupted. Check client and connection."
+        elif self.failure == "connection":
+            action = "Connection failed. Check network and CA settings."
+        elif self.status in (401, 403):
+            action = "Check credentials and model access."
+        elif self.status == 429:
+            action = "Check rate limits and credit balance before retrying."
+        elif self.status is None:
+            action = "No successful response. Check client and connectivity."
+        elif self.status >= 500:
+            action = "Upstream failure. Check provider status."
+        elif self.status == 200:
+            action = "Check the client and the response stream."
+        else:
+            action = "Check model and request settings."
+        http = f"HTTP {self.status}" if self.status is not None else "no HTTP status observed"
+        usage = "reported" if self.usage else "unknown"
+        return f"{phase} · {source} · {http}. {action} Usage {usage}. Billing unknown."
+
+
 class Completions(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -196,6 +232,9 @@ class Completions(BaseHTTPRequestHandler):
             conn = http.client.HTTPSConnection(endpoint.hostname, endpoint.port, context=context, timeout=180)
         meter = self.server.meter
         request = meter.begin() if meter else None
+        # An older handler finishing late must not overwrite a newer request's failure.
+        trace = RequestStatus()
+        self.server.latest = trace
         reader = None
         try:
             conn.request(
@@ -205,7 +244,7 @@ class Completions(BaseHTTPRequestHandler):
                 headers,
             )
             result = conn.getresponse()
-            self.server.provider_status = result.status
+            trace.status = result.status
             if result.status != 200:
                 # Preserve client errors to avoid retrying a rejected API request as a gateway failure.
                 if isinstance(credentials, OpenAIResponses) and 400 <= result.status < 500:
@@ -223,15 +262,32 @@ class Completions(BaseHTTPRequestHandler):
                     previous = reader.counts
                     reader.feed(chunk)
                     if reader.counts is not previous:
+                        trace.usage = True
                         meter.observe(request, reader.counts)
-                self.wfile.write(chunk)
-        except OSError:
-            self.server.provider_status = None
-            self.send_error(502, "Provider unreachable. Check network and CA settings")
+                try:
+                    self.wfile.write(chunk)
+                except OSError:
+                    # Clients may close immediately after a terminal SSE frame.
+                    # A downstream disconnect says nothing about upstream health.
+                    return
+            if isinstance(result.length, int) and result.length > 0:
+                # read1 can end quietly before the announced Content-Length.
+                trace.failure = "stream"
+        except (OSError, http.client.HTTPException) as exc:
+            if isinstance(exc, TimeoutError):
+                trace.failure = "timeout"
+            elif trace.status == 200:
+                trace.failure = "stream"
+            elif trace.status is None:
+                trace.failure = "connection"
+            if trace.status is None:
+                self.send_error(502, "Provider unreachable. Check network and CA settings")
         finally:
             conn.close()
             if meter:
-                meter.finish(request, reader.finish() if reader else {})
+                counts = reader.finish() if reader else {}
+                trace.usage = bool(counts)
+                meter.finish(request, counts)
 
 
 @contextmanager
@@ -257,7 +313,9 @@ def local(credentials, model, level, key, *, emit=None):
 def _serve(server, credentials, model, level, emit):
     with server:
         server.credentials = credentials
-        server.provider_status = None
+        server.latest = RequestStatus()
+        source = ("Codex" if isinstance(credentials, CodexLogin) else
+                  "OpenAI API" if isinstance(credentials, OpenAIResponses) else "Provider")
         server.model = model
         server.level = level
         server.meter = Meter(emit) if emit else None
@@ -265,13 +323,28 @@ def _serve(server, credentials, model, level, emit):
         thread.start()
         try:
             yield
+        except (asyncio.CancelledError, TimeoutError):
+            # The supervisor converts the outer deadline into a TimeoutError after
+            # this context has unwound. Preserve cancellation semantics meanwhile.
+            if emit and (server.latest.status is not None or server.latest.failure):
+                emit("relay_interrupted", hint=server.latest.diagnostic(source, "Relay interrupted"))
+            raise
+        except ProtocolError as exc:
+            # CLI decoders and ACP share ProtocolError. A completed HTTP exchange
+            # must not hide a local safety check, stop reason or missing result.
+            if str(exc).startswith("session/prompt:"):
+                phase = "ACP session/prompt failed"
+            elif server.latest.failure or server.latest.status not in (None, 200):
+                phase = "Worker failed"
+            else:
+                raise
+            raise ProviderError(server.latest.diagnostic(source, phase)) from exc
         finally:
             server.shutdown()
             thread.join()
             if server.meter:
                 server.meter.close()
-    if isinstance(credentials, (CodexLogin, OpenAIResponses)) and server.provider_status != 200:
-        source = "Codex" if isinstance(credentials, CodexLogin) else "OpenAI API"
-        if server.provider_status in (401, 403):
-            raise ValueError(f"Check your {source} credentials and model access")
-        raise ValueError(f"No successful response from {source}. Check the model, network and quota.")
+    if isinstance(credentials, (CodexLogin, OpenAIResponses)) and (
+        server.latest.status != 200 or server.latest.failure
+    ):
+        raise ProviderError(server.latest.diagnostic(source, "Relay failed"))

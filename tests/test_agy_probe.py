@@ -54,6 +54,18 @@ class Probes(unittest.TestCase):
             if keep_model:
                 self.assertEqual(result["choices"][0]["levels"], ["low"])
 
+    def test_rpc_failure_cannot_echo_a_private_message(self):
+        proc = Mock()
+        proc.stdout.readline = AsyncMock(return_value=(
+            b'{"id":1,"error":{"code":-32603,"message":"private https://private.invalid/a"}}'
+        ))
+        agent = acp.Agent(proc, None)
+        agent.send = AsyncMock()
+        with self.assertRaisesRegex(acp.ProtocolError, "session/new") as caught:
+            asyncio.run(agent.call("session/new"))
+        self.assertIn("-32603", str(caught.exception))
+        self.assertNotIn("private", str(caught.exception))
+
     def test_auth_failure_and_login_identity(self):
         proc = Mock()
         proc.stdout.readline = AsyncMock(return_value=b'{"id":1,"error":{"code":-32000,"message":"secret"}}')

@@ -4,6 +4,7 @@ import asyncio
 import json
 import threading
 
+from .accounting import SERVICE_TIERS
 from .cli_events import token_counts
 
 MAX_FRAME = 1024 * 1024
@@ -89,6 +90,8 @@ class UsageReader:
                 return
         usage = frame.get("usage") if isinstance(frame, dict) else None
         if isinstance(usage, dict) and (counts := _counts(usage, self.responses)):
+            if frame.get("service_tier") in SERVICE_TIERS:
+                counts["service_tier"] = frame["service_tier"]
             self.counts = counts
 
     def finish(self):

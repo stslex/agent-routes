@@ -17,7 +17,17 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
 )
 
-from . import activity, analytics, config, history, hosts, jobs, permissions, presets
+from . import (
+    activity,
+    analytics,
+    config,
+    grants,
+    history,
+    hosts,
+    jobs,
+    permissions,
+    presets,
+)
 from . import panel as operations
 
 
@@ -82,10 +92,15 @@ class Panel(QMainWindow):
     hostsChanged = Signal()
     modelChoicesReady = Signal(int, "QVariantMap")
     _modelChoicesFound = Signal(int, "QVariantMap")
+    _grantsFinished = Signal(str, object)
+    grantResult = Signal(str, "QVariantMap")
 
     def __init__(self):
         super().__init__()
         self.settings = config.load()
+        self._grants = grants.Session()
+        self._grants_busy = False
+        self._grantsFinished.connect(self._publish_grants, Qt.ConnectionType.QueuedConnection)
         self._colors = system_colors()
         self._rows = []
         self._hosts = []
@@ -125,6 +140,43 @@ class Panel(QMainWindow):
     @Slot(str, result="QVariantMap")
     def recipients(self, project):
         return permissions.recipients(self.settings, project)
+
+    @Slot(str, "QVariantMap")
+    def bulkGrants(self, action, payload):
+        if self._grants_busy:
+            return
+        self._grants_busy = True
+        settings, session, done = self.settings, self._grants, self._grantsFinished
+
+        def run():
+            try:
+                if action == "scanProjects":
+                    result = grants.scan(payload["folder"])
+                elif action == "previewGrants":
+                    result = session.preview(settings, payload["selection"])
+                elif action in ("applyGrants", "undoGrants"):
+                    result = session.commit(settings, payload["token"], undo=action == "undoGrants")
+                else:
+                    raise ValueError("Unknown operation.")
+            except ValidationError as exc:
+                result = {"error": exc.errors()[0]["msg"][:280]}
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                result = {"error": str(exc)[:280]}
+            try:
+                done.emit(action, result)
+            except RuntimeError:
+                pass  # The panel closed during discovery.
+
+        Thread(target=run, name="agent-routes-grants", daemon=True).start()
+
+    @Slot(str, object)
+    def _publish_grants(self, action, result):
+        self._grants_busy = False
+        if isinstance(result, config.Settings):
+            self.settings = result
+            self._catalog_updated()
+            result = {}
+        self.grantResult.emit(action, result)
 
     @Slot(str, str, str, str, result="QVariantMap")
     def preview(self, project, route, host, phase):

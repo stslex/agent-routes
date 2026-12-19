@@ -55,6 +55,9 @@ in
       ''
         export HOME="$TMPDIR/home" XDG_RUNTIME_DIR="$TMPDIR/runtime"
         mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
+        # The offline pilot is a test helper, not part of the installed engine.
+        mkdir -p macOS/scripts
+        cp ${../macOS/scripts/review_fixtures.py} macOS/scripts/review_fixtures.py
         ${package.python}/bin/python3 -B -m unittest discover -s ${tests} -v
         touch "$out"
       '';

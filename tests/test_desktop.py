@@ -50,6 +50,47 @@ class PanelTest(unittest.TestCase):
         self.label = self.editor.findChild(QObject, "label")
         self.app.processEvents()
 
+    def test_bulk_access_review_apply_and_undo(self):
+        from PySide6.QtTest import QTest
+
+        from agent_routes import workspace
+
+        self.panel.resize(870, 540)
+        project = self.home / "repo"
+        project.mkdir()
+        workspace.git(project, "init")
+        self.panel.settings.projects[str(project)] = False
+        config.save(self.panel.settings)
+        self.panel.catalogChanged.emit()
+        before = config.CONFIG.read_bytes()
+        self.click("nav-projects")
+        self.click("bulk-open")
+        self.click("bulk-everything")
+        self.click("bulk-host-opencode")
+        self.click("bulk-preview")
+        bulk = self.find_item("bulk")
+
+        def finish():
+            end = time.monotonic() + 3
+            while bulk.property("busy") and time.monotonic() < end:
+                QTest.qWait(20)
+            self.assertFalse(bulk.property("busy"))
+            self.assertFalse(bulk.property("error"), bulk.property("message"))
+
+        finish()
+        self.assertEqual(config.CONFIG.read_bytes(), before)
+        report = self.find_item("bulk-report").property("text")
+        self.assertIn("zcode", report, bulk.property("message"))
+        self.assertIn("glm", report)
+        self.assertIn("neon", report)
+        self.click("bulk-apply")
+        finish()
+        self.assertTrue(config.load().host_allowed(str(project), "zcode"))
+        self.assertFalse(config.load().host_allowed(str(project), "opencode"))
+        self.click("bulk-undo")
+        finish()
+        self.assertEqual(config.CONFIG.read_bytes(), before)
+
     def test_preset_bridge_matches_shared_panel_fixture(self):
         fixtures = Path(__file__).with_name("fixtures")
         text = (fixtures / "portable-route.json").read_text()

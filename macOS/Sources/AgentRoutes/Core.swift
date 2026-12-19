@@ -138,6 +138,7 @@ struct Catalog: Codable, Equatable {
     var projects: [String: Bool] = [:]
     var access: [String: [String]] = [:]
     var policies: [String: ProjectPolicy] = [:]
+    var grant_groups: [String: ProjectPolicy]?
     var timeout_minutes = 30
     var tray = true
 }

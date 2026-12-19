@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from decimal import Decimal
 
-from . import accounting, activity, config, history, reports
+from . import accounting, activity, config, history, reports, request_costs
 from .cli_events import TOKEN_SUBSETS
 
 DECISIONS = ("unchecked", "confirmed", "duplicate", "false_positive")
@@ -119,6 +119,7 @@ class Summary:
         self.cost = Decimal(0)
         self.review_cost = Decimal(0)
         self.dates = set()
+        self.requests = request_costs.Subtotal()
 
     def add_run(self, run, duration):
         self.count["runs"] += 1
@@ -129,7 +130,8 @@ class Summary:
             self.count["reviews"] += 1
             self.count["incomplete_reviews"] += int(run["review_incomplete"])
 
-    def add_worker(self, worker, quality, readings, cost, rate, *, review):
+    def add_worker(self, worker, quality, readings, cost, rate, requests, *, review):
+        self.requests.add(requests)
         self.count["workers"] += 1
         self.count["successful"] += int(worker["state"] == "done")
         self.count.update(quality)
@@ -182,6 +184,7 @@ class Summary:
             if c["timed_runs"]
             else None,
             "estimated_api_usd": format(self.cost, "f") if c["priced"] else None,
+            "requests": self.requests.result(),
             "review_api_usd_per_confirmed": per_finding,
             "rate_dates": sorted(self.dates),
         }
@@ -252,6 +255,7 @@ def _snapshot(runs):
     hosts = {}
     active = 0
     skipped = 0
+    incomplete_journals = 0
     for run in runs:
         if run is None:
             skipped += 1
@@ -274,7 +278,9 @@ def _snapshot(runs):
         hosts[run["id"]] = run.get("host", "codex")
         duration = _seconds(run)
         represented = {totals}
-        for worker in run["workers"]:
+        attempts, incomplete = request_costs.for_run(run, book)
+        incomplete_journals += int(incomplete)
+        for worker, requests in zip(run["workers"], attempts, strict=True):
             quality = _quality(run, worker)
             readings = _usage(worker)
             rate = (
@@ -301,6 +307,7 @@ def _snapshot(runs):
                     readings,
                     cost,
                     rate,
+                    requests,
                     review=run["phase"] == "review",
                 )
         for summary in represented:
@@ -310,6 +317,8 @@ def _snapshot(runs):
         warnings.append(
             f"History incomplete. Unreadable or invalid runs skipped · {skipped}."
         )
+    if incomplete_journals:
+        warnings.append(f"Unreadable request data skipped in {incomplete_journals} journals.")
     measurements = []
     for item in book.measurements:
         scope = {hosts.get(key) for key in item.runs}
@@ -360,8 +369,18 @@ def _detail(row):
             f"{reading('input_tokens', 'in')} · {reading('output_tokens', 'out')} · "
             f"{reading('cached_input_tokens', 'cached')} · {reading('reasoning_output_tokens', 'reasoning')}"
         ),
-        f"Estimated API subtotal · {cost}",
+        f"Estimated API subtotal · complete workers · {cost}",
     ]
+    requests = row["requests"]
+    subtotal = requests["estimated_api_usd"]
+    lines.append(
+        "Observed requests · " + (f"${subtotal}" if subtotal is not None else "Unavailable")
+        + f" · {requests['priced']}/{requests['observed']} priced"
+        + f" · {requests['unpriced']} unpriced · {requests['missing_ordinals']} gaps"
+        + f" · {requests['workers_without_events']} workers without readings"
+    )
+    if reasons := requests["unpriced_reasons"]:
+        lines.append("Unpriced · " + " · ".join(f"{n} {reason}" for reason, n in sorted(reasons.items())))
     if row["reviews"]:
         unit = row["review_api_usd_per_confirmed"]
         lines += [
@@ -420,6 +439,8 @@ def display():
     overview = "\n".join(
         [
             _detail(data["totals"]),
+            ("Request estimates include partial attempts and overlap complete workers. "
+             "Do not add them. Actual charges and credits are unknown."),
             f"Active runs excluded · {data['active']}. Fractions show worker coverage. Totals include partial readings.",
             *data["warnings"],
         ]

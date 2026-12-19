@@ -45,6 +45,7 @@ struct Library: View {
     @State private var install: Host?
     @State private var connection: Edit?
     @State private var preset: PresetFlow?
+    @State private var bulkAccess = false
 
     var body: some View {
         Form {
@@ -91,6 +92,7 @@ struct Library: View {
                     .foregroundStyle(.secondary)
             case .projects:
                 Section("Permitted repositories") {
+                    Button("Bulk Access…") { bulkAccess = true }
                     if store.catalog.projects.isEmpty {
                         ContentUnavailableView("No projects yet", systemImage: "folder.badge.plus",
                                                description: Text("Choose the exact root of a Git repository."))
@@ -143,6 +145,7 @@ struct Library: View {
         .sheet(item: $edit) { entry in
             Editor(store: store, original: entry.original, label: singular)
         }
+        .sheet(isPresented: $bulkAccess) { BulkGrants(store: store) }
         .sheet(item: $preset) { flow in
             switch flow {
             case .importing: PresetImport(store: store)

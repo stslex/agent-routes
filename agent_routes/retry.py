@@ -56,8 +56,9 @@ def describe(run, number):
             return "Retry creation is pending. Reuse the same confirmation in the original host if interrupted."
         return "A retry was already requested. Check Activity for the separate attempt."
     scope = "filtered snapshot and full review diff" if run["phase"] == "review" else "filtered snapshot"
+    diagnostic = f"{worker['error']}\n" if worker.get("provider_diagnostic") and worker.get("error") else ""
     return (
-        f"{worker['name']} · {saved['integration']} · {saved['model']} · {saved['effort']}\n"
+        f"{diagnostic}{worker['name']} · {saved['integration']} · {saved['model']} · {saved['effort']}\n"
         f"{saved['auth']} · {saved['budget']} · recipient {saved['recipient_fingerprint'][:12]}\n"
         f"{scope} · {saved['review_role'] or run['phase']}. {NOTICE}\n"
         f"Return to {run['host']} with the original task, title and paths. Request routes_retry_preview "
@@ -180,8 +181,10 @@ def preview(run_id, worker, task, *, host="codex"):
                 "token": permissions.digest(preview_id), "identity": permissions.digest(saved),
                 "expires": time.time() + 600,
             })
+        previous = run["workers"][worker - 1]
         return {
             "allowed": True, "reason": "", "preview_id": preview_id, "warning": NOTICE,
+            "previous_diagnostic": previous.get("error") if previous.get("provider_diagnostic") is True else None,
             "parent_run": run_id, "parent_worker": worker, "name": run["workers"][worker - 1]["name"],
             "recipient_id": saved["recipient_fingerprint"][:12], "quota": "Unknown",
             "read_scope": "Filtered repository snapshot" + (" and full diff" if run["phase"] == "review" else ""),

@@ -13,6 +13,7 @@ from . import (
     clients,
     config,
     diagnostics,
+    grants,
     history,
     hosts,
     jobs,
@@ -23,7 +24,7 @@ from . import (
 )
 
 
-def preview(project, route, host, phase, *, catalog=None):
+def preview(project, route, host, phase, *, catalog=None, members=None):
     """Illustrate a standard assignment from the saved catalog, without user prompts."""
     try:
         settings = config.load()
@@ -34,12 +35,12 @@ def preview(project, route, host, phase, *, catalog=None):
     selected = settings.routes.get(route)
     if not selected or phase not in jobs.TASK_LABELS:
         return {"allowed": False, "summary": "Choose a saved route and phase."}
-    count = 1 if phase == "review" else len(selected.members)
+    count = 1 if phase == "review" else len(selected.members if members is None else members)
     tasks = [
         jobs.Task(goal="Preview", paths=[f"assignment-{i}"] if phase == "implement" else [])
         for i in range(count)
     ]
-    result = jobs.preview(route, project, phase, tasks, host=host, catalog=settings)
+    result = jobs.preview(route, project, phase, tasks, host=host, catalog=settings, members=members)
     count = result["count"]
     lines = [f"{host} · {phase} · {count} {'worker' if count == 1 else 'workers'}"]
     lines.append(f"Up to {selected.limit} at once across this route. Extra workers wait in order.")
@@ -53,8 +54,20 @@ def preview(project, route, host, phase, *, catalog=None):
             label += " · " + row["destination"]
         lines.extend(["", label, f"{row['auth']} · Source {row['budget']}"])
     lines.extend(["", result["read_scope"], result["write_scope"], result["review"]])
-    for reviewer in result.get("reviewers", []):
-        lines.append(f"{reviewer['integration']} · {reviewer['review_role'] or 'general'} · {reviewer['effort']}")
+    follow_up = result.get("follow_up", {})
+    if follow_up.get("required"):
+        lines.append(f"Required review · {follow_up['count']} additional workers · "
+                     f"Sources {', '.join(follow_up['budgets'])}")
+        for row in follow_up["reviewers"]:
+            lines.append(f"{row['integration']} · {row['model']} · {row['review_role'] or 'general'} · "
+                         f"{row['effort']} · {row['auth']} · {row['budget']} · "
+                         f"recipient {row['recipient_id'] or 'unverified'}")
+        lines.extend("Review blocked · " + issue for issue in follow_up["blockers"])
+        lines.append("Unchecked · " + ", ".join(follow_up["unchecked"]))
+        lines.append(follow_up["next"])
+    else:
+        for reviewer in result.get("reviewers", []):
+            lines.append(f"{reviewer['integration']} · {reviewer['review_role'] or 'general'} · {reviewer['effort']}")
     lines.append("Remaining quota unknown")
     lines.extend("Blocked · " + problem for problem in result["blockers"])
     return {"allowed": result["allowed"], "summary": "\n".join(lines)}
@@ -223,6 +236,7 @@ class Session:
 
     def __init__(self):
         self.catalog = None
+        self.grants = grants.Session()
         self.runs = []
         self.refresh = 0
         self.stamp = None
@@ -274,6 +288,18 @@ class Session:
         action = request["action"]
         if action == "load":
             self.catalog = config.load()
+            self.grants = grants.Session()
+            return self.catalog.model_dump()
+        if action == "scanProjects":
+            return grants.scan(request["folder"])
+        if action in ("previewGrants", "applyGrants", "undoGrants"):
+            if self.catalog is None:
+                raise ValueError("Reload settings before using project access.")
+            if action == "previewGrants":
+                return self.grants.preview(self.catalog, request["selection"])
+            self.catalog = self.grants.commit(
+                self.catalog, request["token"], undo=action == "undoGrants"
+            )
             return self.catalog.model_dump()
         if action in ("exportPreset", "previewPreset", "importPreset"):
             if self.catalog is None:

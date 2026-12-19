@@ -61,6 +61,8 @@ Open **Routes** or **Integrations** and edit the existing entry. **Display name*
 
 Open **Activity → Analytics** or run `agent-routes analytics` for a summary of finished runs by route, integration, model and budget. Use `agent-routes analytics --json` for per-counter coverage, review counts and dated API estimates. Missing readings stay unknown. Analytics reads local history on demand without contacting providers.
 
+**Complete workers** prices successful workers with complete usage and a suitable flat rate. **Observed requests** prices each usable journal reading, including readings from failed, cancelled and partial attempts. The figures overlap. Never add them together. A gap means an ordinal was missing. A worker without readings has unknown request coverage. Neither estimate tells you how many credits were applied or what you paid.
+
 After a review unlocks, open its report in Activity to label findings or use `agent-routes findings RUN_ID WORKER` to list them with their IDs. Mark one confirmed occurrence of a defect and label other occurrences as duplicates.
 
 ```sh
@@ -142,6 +144,8 @@ Opening the form reads local settings only. Refresh may contact the account prov
 
 ## Retry one worker
 
+When an ACP prompt fails, Activity and the retry preview can show the last observed provider status and a recovery hint. Check access on 401/403, rate limits and balance on 429, and provider health on 5xx. A missing HTTP status leaves the provider cause unknown. A failed request may still consume quota. Checking diagnostics never launches a retry.
+
 Select a failed worker in **Activity** after its run finishes. **Retry worker** shows the original recipient and the next step. The previous request may already have incurred charges. Ask the original coordinating host to call `routes_retry_preview` with run ID, worker number and the exact original task (goal, title and ordered paths). The application retains a digest of those inputs. If the task is unavailable, request a new plan for separate approval.
 
 Review the billing source, recipient, model, effort and scope. On explicit approval only, call `routes_retry` with the same arguments, preview ID and `confirmed=true`. The preview expires after ten minutes. Reuse the same confirmation after a lost reply or a supervisor launch failure. A change to the concurrent worker limit alone preserves retry eligibility. The retry uses the current route queue. A single child runs in a fresh workspace and links to the original. No successful sibling is called again. The old review remains incomplete. Check each attempt separately in Activity. Legacy attempts without a verified identity and changed inputs require a fresh plan.
@@ -152,9 +156,25 @@ The supervisor compares the Git tree, a digest of worker-visible file bytes, pat
 
 Open **Projects**, edit a saved repository and choose a route, host and phase under **Route preview**. **Check route** shows a typical assignment using saved permissions. The MCP tool `routes_preview` checks the exact tasks, including patch paths and competing assignments. Neither preview creates a snapshot, invokes a model or reserves quota. A client login or provider quota can still fail at launch.
 
+From a saved repository, run `agent-routes preview ROUTE --member INTEGRATION` to illustrate a single implementation assignment. Omit `--member` for the whole route. Use `--project`, `--phase` and `--host` for a different root, phase or host. The exit code reflects the current phase. A required follow-up can have its own blockers even if implementation is allowed. Check the additional reviewers, budgets and recovery instructions before starting. After integration, the host still needs a fresh review preview for the full team and actual diff.
+
 Turn on **Strict recipient policy** (Mac **Restrict hosts and integrations**) to replace the default permissions. Select coordinating hosts and individual worker integrations separately. Empty selections deny access. Review the displayed destination before granting access. Gateway paths appear as short fingerprints because they can contain secrets. Changes to the integration ID, model, profile, login method, configured endpoint or custom CA bundle require approval again. Disabling restrictions restores the default switches. Existing projects keep their settings until edited.
 
 The desktop can grant a known destination even if its key is only available to the MCP process. Local checks can read login and provider files. Keys and raw endpoint URLs stay out of MCP results. The actual launch needs valid credentials.
+
+### Change access for several projects
+
+For a single selection use **Select everything** to select all listed projects, hosts and workers together. Exceptions and unverified account settings stay as you chose them. Always review the list before applying.
+
+1. Open **Projects → Bulk access**. **Scan folder** looks for nested Git roots under a folder you choose. It skips directory links and Git metadata. Scanning adds no permissions. Use **All current projects** and deselect any exceptions.
+2. Select the coordinating hosts separately. Choose worker integrations individually, use **All current destinations**, or pick a whole route including its reviewers. A route selects the current IDs once. Future members and projects get no access from this batch.
+3. Keep existing restricted projects excluded unless you want to add access to them. To remove access, select **Revoke selected access**. Revocation includes restricted projects. A changed pin requires revocation before a new grant.
+4. Review the model, destination, authentication, budget and effective grants for each project. A file-backed ChatGPT login can pin an account ID. Keys, gateway profiles and Linux Antigravity sign-in can only pin the configured destination. To add these workers, explicitly allow destination pins with unverified account IDs. A later account or key change at the same destination can use the grant. macOS Antigravity Google login has no supported pin. Missing clients or unresolved providers are skipped.
+5. **Apply batch** writes all reviewed changes together. **Undo last batch** restores the previous settings while the panel remains open and the settings, roots and destinations still match. No workers start. Host tool approvals, MCP installation and paid retries remain separate.
+
+Every changed project uses a strict list after the batch. Existing legacy permissions become individual entries, including the implicit Codex host and available ordinary Hermes profiles. Hermes using OpenAI still needs the old OpenAI grant or explicit selection. Unresolved implicit permissions can be lost when converting. Review the before and after lists carefully. Restricted hosts see only their own history.
+
+Use **Save selection** to remember a **Work** or **Personal** set on this machine. It contains only the host IDs and worker pins. These labels are yours to assign. Selecting a saved set grants nothing until you review and apply. Use the same engine version in all local clients before saving sets, since older engines reject the new settings field.
 
 Refresh generated skills with `agent-routes sync` and restart the MCP client after upgrading. Pass the returned `preview_id` with the same arguments to `routes_start`. Restricted projects require it. If the plan changes, preview again and inspect the differences. The supervisor rechecks the entire group after building the snapshot and before launching workers.
 

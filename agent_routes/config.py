@@ -136,6 +136,7 @@ class Settings(Schema):
     projects: dict[str, bool] = {}
     access: dict[str, list[Grant]] = {}
     policies: dict[str, ProjectPolicy] = {}
+    grant_groups: dict[Literal["work", "personal"], ProjectPolicy] = {}
     timeout_minutes: int = Field(default=30, ge=1, le=180)
     tray: bool = True
 
@@ -211,6 +212,8 @@ def write_json(path, data):
 def save(settings):
     checked = Settings.model_validate(settings.model_dump())
     data = checked.model_dump()
+    if not data["grant_groups"]:
+        del data["grant_groups"]
     # Older engines reject unknown fields. Keep ordinary catalogs readable until
     # they contain settings that an older engine would lose on the next save.
     for target in data["targets"].values():
@@ -284,7 +287,8 @@ def initialize():
             save(defaults())
 
 
-def _skill_text(key, *, legacy=False, preview=True, compact=True, policy=True, selection=True, queue=True):
+def _skill_text(key, *, legacy=False, preview=True, compact=True, policy=True, selection=True,
+                queue=True, follow_up=True):
     # Quoting prevents IDs such as "null" and "on" from changing type in YAML.
     name = key if legacy else json.dumps(key)
     dispatch = (
@@ -301,6 +305,11 @@ def _skill_text(key, *, legacy=False, preview=True, compact=True, policy=True, s
             "When preview reports parallelism, it caps concurrent workers across runs of this route.\n"
             "Extra workers queue automatically. Monitor queued workers without resubmitting them.\n"
         )
+        if follow_up:
+            dispatch += (
+                "For implementation, allowed covers the current phase only. Before launch explain\n"
+                "required follow_up reviewers, budgets and blockers. Check the actual review separately.\n"
+            )
     check = (
         "Call routes_preview with the exact launch arguments. Explain recipients, auth, budget and scope.\n"
         "Stop on blockers. Pass preview_id unchanged to routes_start and preview again if the plan changes.\n"
@@ -353,6 +362,8 @@ Tell the user a draft awaits local review. Never propose skills from another pro
 def _generated(path, key):
     # A marker alone cannot distinguish the generated file from a user-edited copy.
     existing = path.read_bytes()
+    if any(existing == _skill_text(key, legacy=legacy, follow_up=False) for legacy in (False, True)):
+        return True
     return any(
         existing == _skill_text(key, legacy=legacy, preview=preview, compact=compact, policy=policy,
                                 selection=selection, queue=queue)

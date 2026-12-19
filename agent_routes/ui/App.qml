@@ -33,7 +33,9 @@ Rectangle {
         presets.shown = false
         analytics.open()
     }
+    function openBulk() { bulk.open() }
     onPageChanged: {
+        if (bulk.shown && !bulk.busy) bulk.shown = false
         editor.shown = false
         presets.shown = false
         analytics.shown = false
@@ -51,7 +53,7 @@ Rectangle {
         width: Math.min(196, Math.round(root.width*.195))
         height: parent.height
         color: Skin.rail
-        enabled: !editor.shown && !presets.shown && !analytics.shown
+        enabled: !editor.shown && !presets.shown && !analytics.shown && !bulk.shown
         ActivityGlyph {
             x: 19; y: 26; width: 21; height: width
             ink: Skin.accent
@@ -159,7 +161,7 @@ Rectangle {
         id: body
         anchors.left: rail.right; anchors.right: parent.right
         height: parent.height
-        enabled: !editor.shown && !presets.shown && !analytics.shown
+        enabled: !editor.shown && !presets.shown && !analytics.shown && !bulk.shown
         Monitor { id: monitor; anchors.fill: parent; app: root; visible: root.page === 0 }
         Library { anchors.fill: parent; app: root; visible: root.page > 0 && root.page < 5 }
         Hosts { anchors.fill: parent; app: root; visible: root.page === 5 }
@@ -170,6 +172,7 @@ Rectangle {
         }
     }
     Editor { id: editor; app: root; anchors.fill: parent; objectName: "editor" }
+    BulkGrants { id: bulk; app: root; anchors.fill: parent; objectName: "bulk" }
     Presets { id: presets; app: root; anchors.fill: parent; objectName: "presets" }
     Analytics { id: analytics; app: root; anchors.fill: parent; objectName: "analytics" }
     Rectangle {

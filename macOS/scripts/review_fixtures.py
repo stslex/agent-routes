@@ -1,14 +1,17 @@
-"""Generate and validate the six isolated, synthetic Git changes for issue #10.
+"""Generate and validate isolated, synthetic Git changes for issue #10.
 
-No network, client configuration or model calls. Only SPEC.md and the candidate
-file go into each checkout. The reproductions stay here, outside every case.
+No network, client configuration or model calls. Only SPEC.md and the source
+files go into each checkout. The reproductions stay here, outside every case.
 """
 
 import argparse
 import os
+import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from textwrap import dedent
 
@@ -136,6 +139,15 @@ def source(text):
     return dedent(text).strip() + "\n"
 
 
+def fixture_tool(name):
+    # Resolve before entering a fixture. Never search the checkout or relative PATH entries.
+    search = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))
+    path = shutil.which(name, path=search)
+    if not path:
+        raise ValueError(f"Review fixtures require {name} on an absolute PATH")
+    return Path(path)
+
+
 def verify(case):
     """Check a concrete violation in each pre-fix change without reading external files."""
     from datetime import UTC, datetime, timedelta, timezone
@@ -143,13 +155,15 @@ def verify(case):
     name, _, _, base, candidate = case
     code = source(candidate)
     if name == "ci":
+        bash, tee = fixture_tool("bash"), fixture_tool("tee")
         with tempfile.TemporaryDirectory() as folder:
             proc = subprocess.run(
-                ["bash", "-c", code, "verify", "bash", "-c", "exit 7"],
+                [bash, "-c", code, "verify", bash, "-c", "exit 7"],
                 cwd=folder,
-                env={"PATH": "/usr/bin:/bin"},
+                env={"PATH": str(tee.parent)},
                 check=False,
                 capture_output=True,
+                timeout=10,
             )
             return proc.returncode == 0 and (Path(folder) / "publish.flag").exists()
     if name == "migration":
@@ -177,19 +191,155 @@ def verify(case):
     return namespace["average"]([0, None, 10]) == 10  # Expected 5.
 
 
-def generate(root):
-    root.mkdir(mode=0o700, parents=True, exist_ok=False)
+@dataclass(frozen=True)
+class ModuleChange:
+    name: str
+    spec: str
+    rules: str
+    before: str
+    after: str
+    probe: str
+    expected: object
+    observed: object
+
+    def files(self):
+        # Run only our static samples in a disposable directory. Never run code
+        # from a generated checkout, which a worker may have changed.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "rules.py").write_text(source(self.rules))
+            (path / "main.py").write_text(source(self.after))
+            check = (
+                "import sys\nsys.path.insert(0, '.')\nfrom main import run\n"
+                f"assert {self.probe} == {self.observed!r}\n"
+            )
+            subprocess.run(
+                [sys.executable, "-I", "-B", "-S", "-c", check],
+                cwd=path, check=True, timeout=10,
+            )
+        return (
+            self.name, self.spec,
+            {"rules.py": self.rules, "main.py": self.before},
+            {"main.py": self.after},
+        )
+
+
+# The probes and answer key stay outside the generated repositories. Two
+# conforming changes exercise false positives with the same file layout.
+MODULE_CHANGES = (
+    ModuleChange(
+        "invoice",
+        "run(lines) returns integer cents. Each line is a pair of unit cents and quantity. "
+        "Apply the processing fee once to the invoice subtotal.",
+        "def fee(cents): return (cents + 9) // 10",
+        "def run(lines): return sum(cents * n for cents, n in lines)",
+        """
+        from rules import fee
+        def run(lines):
+            return sum(cents * n + fee(cents * n) for cents, n in lines)
+        """,
+        "run([(1, 1), (1, 1)])", 3, 4,
+    ),
+    ModuleChange(
+        "inventory",
+        "run(counts, corrections) returns a new dictionary. Replace counts by SKU, "
+        "including zero. A missing reading (None) leaves the count unchanged.",
+        "def available(value): return value is not None",
+        "def run(counts, corrections): return counts | corrections",
+        """
+        from rules import available
+        def run(counts, corrections):
+            return counts | {k: v for k, v in corrections.items() if available(v)}
+        """,
+        "run({'a': 4, 'b': 7}, {'a': 0, 'b': None})", {"a": 0, "b": 7}, {"a": 0, "b": 7},
+    ),
+    ModuleChange(
+        "reminders",
+        "run(start, attempts) returns the time of the next reminder in epoch seconds. "
+        "The first attempt is numbered zero. Use the existing delay schedule.",
+        "def delay_ms(attempts): return min(60, 2 ** attempts) * 1000",
+        "def run(start, attempts): return start + 60",
+        """
+        from rules import delay_ms
+        def run(start, attempts):
+            return start + delay_ms(attempts)
+        """,
+        "run(100, 2)", 104, 4100,
+    ),
+    ModuleChange(
+        "archive",
+        "run(keys) returns the latest revision per document. Input is a list of "
+        "pairs of document name and numeric revision string. Return strings unchanged.",
+        "def revision(value): return int(value)",
+        "def run(keys): return dict(keys)",
+        """
+        from rules import revision
+        def run(keys):
+            result = {}
+            for name, value in keys:
+                revision(value)
+                result[name] = max(result.get(name, value), value)
+            return result
+        """,
+        "run([('a', '9'), ('a', '10')])", {"a": "10"}, {"a": "9"},
+    ),
+    ModuleChange(
+        "scheduling",
+        "run(rows) returns IDs for the pending rows, sorted by descending priority. "
+        "Preserve input order within ties. Rows are (id, integer priority, done).",
+        "def pending(row): return not row[2]",
+        "def run(rows): return [row[0] for row in rows]",
+        """
+        from rules import pending
+        def run(rows):
+            queue = sorted(filter(pending, rows), key=lambda row: -row[1])
+            return [row[0] for row in queue]
+        """,
+        "run([('b', 1, False), ('a', 1, False), ('c', 2, True), ('d', 2, False)])",
+        ["d", "b", "a"], ["d", "b", "a"],
+    ),
+    ModuleChange(
+        "navigation",
+        "run(nodes, start) returns all reachable nodes, including start, exactly once. "
+        "Follow links in both directions. Each item in nodes is a pair of string IDs.",
+        """
+        def neighbors(nodes, key):
+            return {b for a, b in nodes if a == key} | {a for a, b in nodes if b == key}
+        """,
+        "def run(nodes, start): return {start}",
+        """
+        from rules import neighbors
+        def run(nodes, start):
+            return {start} | neighbors(nodes, start)
+        """,
+        "run([('a', 'b'), ('c', 'b')], 'a')", {"a", "b", "c"}, {"a", "b"},
+    ),
+)
+
+
+def changes(extended):
     for case in CASES:
         name, filename, spec, before, after = case
         if not verify(case):
             raise ValueError(f"Unable to reproduce {name}")
+        yield name, spec, {filename: before}, {filename: after}
+    if extended:
+        for change in MODULE_CHANGES:
+            yield change.files()
+
+
+def generate(root, *, extended=False):
+    git_binary = fixture_tool("git")
+    verified = list(changes(extended))
+    root.mkdir(mode=0o700, parents=True, exist_ok=False)
+    for name, spec, before, after in verified:
         repo = root / name
         repo.mkdir()
 
         def git(*args, repo=repo):
             subprocess.run(
                 [
-                    "git",
+                    git_binary,
                     "-c",
                     "core.hooksPath=/dev/null",
                     "-c",
@@ -210,8 +360,9 @@ def generate(root):
 
         git("init", "-q", "--template=")
         (repo / "SPEC.md").write_text(spec + "\n")
-        (repo / filename).write_text(source(before))
-        git("add", "--", "SPEC.md", filename)
+        for filename, code in before.items():
+            (repo / filename).write_text(source(code))
+        git("add", "--", "SPEC.md", *before)
         git(
             "-c",
             "user.name=Fixture",
@@ -221,7 +372,8 @@ def generate(root):
             "-qm",
             "Base",
         )
-        (repo / filename).write_text(source(after))
+        for filename, code in after.items():
+            (repo / filename).write_text(source(code))
 
 
 if __name__ == "__main__":
@@ -229,4 +381,6 @@ if __name__ == "__main__":
     parser.add_argument(
         "directory", type=Path, help="New directory outside the reviewed repositories"
     )
-    generate(parser.parse_args().directory.resolve())
+    parser.add_argument("--extended", action="store_true", help="Include six additional multi-module changes")
+    args = parser.parse_args()
+    generate(args.directory.resolve(), extended=args.extended)

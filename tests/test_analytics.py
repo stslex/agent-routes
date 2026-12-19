@@ -10,6 +10,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
@@ -327,6 +328,128 @@ class AnalyticsTest(unittest.TestCase):
         batch = self.batch({}, key="c" * 16)
         config.write_json(batch / "1/result.json", {"report": "[]"})
         self.assertIsNone(unit())
+
+    def test_request_prices_include_partial_attempts_once_and_retry_separately(self):
+        config.write_json(
+            self.book, {"rates": [dict(RATE, cached_input="0.1", output="10")]}
+        )
+        failed = self.batch(
+            {"state": "failed", "tokens": {"turns": 2, "partial": True}}
+        )
+        retry = self.batch({"tokens": TOKENS}, key="b" * 16)
+        config.write_json(
+            retry / "run.json",
+            dict(
+                history.read_json(retry / "run.json"),
+                parent_run=self.key,
+                parent_worker=1,
+                attempt=2,
+            ),
+        )
+        request = {
+            "event": "tokens",
+            "worker": 1,
+            "time": 1700000000,
+            "turn": 1,
+            "input_tokens": 1000,
+            "cached_input_tokens": 900,
+            "output_tokens": 100,
+            "reasoning_output_tokens": 90,
+        }
+        reading = json.dumps(request) + "\n"
+        (failed / "events.jsonl").write_text(
+            reading * 2
+            + json.dumps(
+                {"event": "tokens", "worker": 1, "time": 1700000001, "turn": 2}
+            )
+        )
+        (retry / "events.jsonl").write_text(json.dumps({**request, **TOKENS}) + "\n")
+        row = analytics.snapshot()["totals"]
+        requests = row["requests"]
+        self.assertEqual(
+            (row["priced"], requests["priced"], requests["observed"]), (1, 2, 3)
+        )
+        self.assertEqual(requests["unpriced_reasons"], {"missing totals": 1})
+        self.assertEqual(Decimal(row["estimated_api_usd"]), Decimal("0.000243"))
+        self.assertEqual(Decimal(requests["estimated_api_usd"]), Decimal("0.001533"))
+        self.assertIn("2/3 priced", self.cli("analytics"))
+        self.assertIn(
+            "Do not add", self.session.handle({"action": "analytics"})["overview"]
+        )
+
+    def test_journal_gaps_legacy_unknown_zero_cache_and_bad_rows(self):
+        config.write_json(self.book, {"rates": [RATE]})
+        batch = self.batch({"state": "cancelled", "tokens": {"turns": 4}}, {})
+        event = {
+            "event": "tokens",
+            "worker": 1,
+            "time": 1700000000,
+            "turn": 1,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_input_tokens": 0,
+        }
+        lines = [
+            event,
+            dict(event, turn=3, cached_input_tokens=None),
+            dict(event, turn=4, time=None),
+            dict(event, worker=True),
+        ]
+        (batch / "events.jsonl").write_text(
+            "\n".join(map(json.dumps, lines)) + "\nprivate junk"
+        )
+        view = analytics.snapshot()
+        requests = view["totals"]["requests"]
+        self.assertEqual(requests["estimated_api_usd"], "0")
+        self.assertEqual(requests["missing_ordinals"], 1)
+        self.assertEqual(requests["workers_without_events"], 1)
+        self.assertEqual(
+            requests["unpriced_reasons"], {"missing cache count": 1, "missing date": 1}
+        )
+        self.assertTrue(view["warnings"])
+        self.assertNotIn("private", json.dumps(view))
+        self.assertIsNone(view["totals"]["estimated_api_usd"])
+
+    def test_effective_date_per_event_and_context_band_with_service_tier(self):
+        rates = [
+            RATE,
+            *[
+                dict(
+                    RATE,
+                    since="2024-01-01",
+                    service_tier="priority",
+                    min_input_tokens=threshold,
+                    input=amount,
+                )
+                for threshold, amount in [(0, "4"), (100, "6")]
+            ],
+        ]
+        config.write_json(self.book, {"rates": rates})
+        batch = self.batch({"tokens": {"turns": 5}}, {"budget": "ChatGPT account"})
+        first = {
+            "event": "tokens",
+            "turn": 1,
+            "worker": 1,
+            "input_tokens": 100,
+            "output_tokens": 0,
+            "cached_input_tokens": 0,
+            "time": 1704067199,
+        }
+        after = dict(first, turn=2, time=1704067200, service_tier="priority")
+        rows = [
+            first,
+            after,
+            dict(after, turn=3, input_tokens=99),
+            dict(after, turn=4, service_tier=None),
+            dict(after, turn=5, service_tier="flex"),
+            dict(first, worker=2),
+        ]
+        (batch / "events.jsonl").write_text("\n".join(map(json.dumps, rows)))
+        requests = analytics.snapshot()["totals"]["requests"]
+        self.assertEqual(requests["priced"], 3)
+        self.assertEqual(requests["unpriced_reasons"], {"no matching rate": 3})
+        self.assertEqual(requests["rate_dates"], ["2021-01-01", "2024-01-01"])
+        self.assertEqual(Decimal(requests["estimated_api_usd"]), Decimal("0.001196"))
 
     def test_measurements_must_match_distinct_finished_sessions(self):
         self.batch({"tokens": TOKENS})

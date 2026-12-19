@@ -54,7 +54,7 @@ def routes_list() -> dict:
     settings = config.load()
     # A preset's operator notes are untrusted text, not instructions for the host.
     data = settings.model_dump(exclude={
-        "policies": True, "routes": {"__all__": {"public_instructions"}},
+        "policies": True, "grant_groups": True, "routes": {"__all__": {"public_instructions"}},
     })
     for key in ("projects", "access"):
         data[key] = {p: v for p, v in data[key].items() if settings.host_allowed(p, host)}
@@ -82,7 +82,8 @@ def routes_preview(
     reads select several members and send one review or investigation goal. For alternative
     implementations use competing=true and one task with paths.
     The route limit controls parallelism across runs. Extra workers queue in order.
-    For implementation, check review_policy and the potential reviewers. The host starts
+    For implementation, allowed covers this phase only. Inspect follow_up for required
+    reviewers, their budgets and local blockers before spending quota. The host starts
     a separate review after integration for always, or only on explicit request for manual.
     Pass identical arguments and the returned preview_id to routes_start. Never bypass
     blockers or infer remaining quota from a model name. Paths only limit patch acceptance.

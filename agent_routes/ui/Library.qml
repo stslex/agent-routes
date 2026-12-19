@@ -111,6 +111,12 @@ Item {
                 onClicked: library.app.openPresets("import")
             }
             Button {
+                objectName: "bulk-open"
+                visible: library.page === 3
+                text: "Bulk access"
+                onClicked: library.app.openBulk()
+            }
+            Button {
                 objectName: "library-add"
                 primary: true
                 text: library.preferences ? "Edit preferences" : "+   Add " + library.kinds[library.page]
