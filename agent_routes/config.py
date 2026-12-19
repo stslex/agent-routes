@@ -19,6 +19,7 @@ from pydantic import (
 )
 
 from . import discovery
+from . import proxy as network_proxy
 
 HOME = Path.home()
 CONFIG = discovery.config_home(HOME) / "agent-routes/config.json"
@@ -39,7 +40,9 @@ Grant = Literal["codex", "opencode", "zai", "host-opencode", "host-zcode"]
 
 
 class Schema(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    # Validation failures can cross the MCP boundary. A malformed local URL
+    # might include credentials even though a valid catalog cannot store them.
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True)
 
 
 class Target(Schema):
@@ -49,12 +52,18 @@ class Target(Schema):
     profile: Slug = "work"
     codex_login: bool = False
     google_login: bool = False
+    proxy: str = "default"
     effort: Level = "high"
     deep: Level = "max"
     phase_effort: dict[Phase, Level] = {}
 
     def level(self, phase: Phase) -> Level:
         return self.phase_effort.get(phase, self.effort if phase == "implement" else self.deep)
+
+    def worker_settings(self):
+        # The supervisor resolves the network path and binds it to the recipient.
+        # Neither the worker nor the on-disk job spec needs a local proxy address.
+        return self.model_dump(exclude={"proxy"})
 
     def check_effort(self, overrides):
         # Reuse the same provider constraints without changing the shared integration.
@@ -75,6 +84,9 @@ class Target(Schema):
 
     @model_validator(mode="after")
     def check_model(self):
+        if self.proxy != "default" and self.kind not in ("hermes", "opencode", "zai"):
+            raise ValueError("Only relayed integrations support a proxy setting.")
+        network_proxy.validate(self.proxy)
         levels = {self.effort, self.deep, *self.phase_effort.values()}
         if self.kind in ("opencode", "zai"):
             if not re.fullmatch(r"[\w][\w.-]*(?:/[\w.+:-]+)+", self.model):
@@ -217,6 +229,8 @@ def save(settings):
     # Older engines reject unknown fields. Keep ordinary catalogs readable until
     # they contain settings that an older engine would lose on the next save.
     for target in data["targets"].values():
+        if target["proxy"] == "default":
+            del target["proxy"]
         if not target["google_login"]:
             del target["google_login"]
     for route in data["routes"].values():
@@ -239,6 +253,8 @@ def edit_entry(settings, group, original, key, data):
         raise ValueError("Use 1–40 lowercase letters, digits or hyphens, starting with a letter.")
     if key != original and key in entries:
         raise ValueError("This ID is already in use.")
+    if group == "targets" and entries[original]["proxy"] != "default" and "proxy" not in data:
+        raise ValueError("Update the panel before editing an integration with a proxy setting.")
     if group == "routes":
         # An older UI can omit fields it cannot decode. Never silently clear them.
         for field in ("member_effort", "public_instructions"):

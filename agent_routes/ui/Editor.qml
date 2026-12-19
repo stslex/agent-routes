@@ -58,6 +58,7 @@ FocusScope {
     readonly property bool adding: !key && !prefs
     readonly property var clients: ({"Hermes":"hermes","Antigravity":"agy","OpenCode":"opencode","Z.ai":"zai","Codex":"codex"})
     readonly property string kind: clients[client.value] || "hermes"
+    readonly property bool relayed: ["hermes", "opencode", "zai"].includes(kind)
     readonly property var providerLevels: kind === "zai" ? ["default"] :
         kind === "opencode" ? ["default","low","medium","high","xhigh","max"] :
         (kind === "codex" || (kind === "hermes" && codexLogin)) ? ["low","medium","high","xhigh"] :
@@ -225,6 +226,8 @@ FocusScope {
     }
     function pick(name, previous) {
         updatingTarget = true
+        network.value = "Default"
+        proxyAddress.text = ""
         if (adding && (!slug.text || slug.text === clients[previous])) {
             slug.text = choices.includes(kind) ? "" : kind
         }
@@ -269,6 +272,9 @@ FocusScope {
         modelField.text = src.model ?? ""
         profile.text = src.profile ?? "work"
         const targetKind = src.kind || "hermes"
+        const proxy = src.proxy || "default"
+        network.value = proxy === "default" ? "Default" : proxy === "direct" ? "Direct" : "Proxy"
+        proxyAddress.text = network.value === "Proxy" ? proxy : ""
         codexLogin = !!src.codex_login
         googleLogin = !!src.google_login
         pickedModelId = ""
@@ -346,6 +352,16 @@ FocusScope {
         }
         if (usesCodexLogin) targetData.codex_login = true
         if (usesGoogleLogin) targetData.google_login = true
+        targetData.proxy = relayed ? network.value.toLowerCase() : "default"
+        if (targets && !remove && relayed && network.value === "Proxy") {
+            targetData.proxy = proxyAddress.text.trim()
+            if (["", "default", "direct"].includes(targetData.proxy)) {
+                issue = "Enter a local HTTP proxy URL or @name."
+                proxyAddress.focusInput()
+                revealFocusedField()
+                return
+            }
+        }
         const data = project ? {
             allow: google.checked,
             access: access,
@@ -716,6 +732,27 @@ FocusScope {
                     id: review; objectName: "effort-review"; title: "Review effort"
                     options: editor.levels; visible: editor.targets && editor.kind !== "zai"
                     onPicked: editor.effortsTouched = true
+                }
+                Options {
+                    id: network; objectName: "relay-network"; title: "Model connection"
+                    visible: editor.targets && editor.relayed
+                    options: ["Default", "Direct", "Proxy"]
+                }
+                Field {
+                    id: proxyAddress; objectName: "relay-proxy"
+                    visible: network.visible && network.value === "Proxy"
+                    title: "Local HTTP CONNECT proxy or name"
+                    hint: "http://127.0.0.1:8080 or @work"
+                }
+                Type {
+                    visible: network.visible; width: parent.width; wrapMode: Text.Wrap
+                    color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
+                    text: network.value === "Proxy"
+                        ? "Use a local proxy without credentials. A failed connection stops the request. Recheck restricted projects after changes."
+                        : network.value === "Direct" ? "Connect to the configured API or company gateway directly, ignoring proxy variables."
+                        : editor.kind === "hermes" && !editor.usesCodexLogin
+                            ? "OpenAI API follows HTTPS_PROXY and NO_PROXY in the launcher. Custom gateways use a direct connection."
+                            : "The relay connects directly to the configured provider."
                 }
                 NumberField { id: timeout; title: "Timeout in minutes"; high: 180; visible: editor.prefs }
                 Toggle { id: tray; text: "Show tray indicator"; visible: editor.prefs }

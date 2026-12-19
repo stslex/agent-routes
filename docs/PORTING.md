@@ -21,7 +21,7 @@ All paths in this table are under [agent_routes/](../agent_routes).
 | `hosts.py`, `jsonc.py` | Detect and install local MCP entries. Compare configuration before writing. | Verify actual file locations, alternate files, permissions and symlinks. |
 | `config.py` | Settings validation, project access, ID edits and explicit route skills. | Retain schema, stable IDs and safe file replacement. |
 | `jobs.py`, `workspace.py` | Plan tasks, launch the supervisor, snapshot a Git root, check patch scope. | Verify bundled child launch, Git commands and filesystem behavior. |
-| `clients.py`, `relay.py` | Client arguments, generated settings, API key selection and the local model relay. | Adapt authentication and relay transport to the backend. |
+| `clients.py`, `proxy.py`, `relay.py` | Client arguments, generated settings, API key selection and the local model relay. | Adapt authentication and relay transport to the backend. |
 | `acp.py`, `cli_events.py` | ACP sessions and JSON-lines event decoding. | Keep model confirmation, redaction and path normalization. |
 | `history.py`, `activity.py`, `bar.py` | Persistent status, event history and local JSON feeds. | Verify file locking, interruption detection and the menu bar reader. |
 | `desktop.py`, `ui/` | Qt Quick views, Python bridge, system tray and single-instance handling. | Bundle QML, Qt plugins and a working tray. Keep the current layout and interactions. |
@@ -37,6 +37,10 @@ Start with `discovery.host_files(host_id, home)`. It returns the selected config
 ## From a user action to a run
 
 **Integrations** store target IDs, display names, client kinds, models and effort settings. Hermes uses `default` for the root profile or an explicit profile name. The optional `phase_effort` map accepts `implement`, `investigate` and `review`. Missing keys inherit `effort` for implementation and `deep` for investigation and review. Codex accepts explicit levels through `xhigh`. Hermes and Antigravity accept explicit levels through `max` subject to client support. OpenCode can use provider defaults. Z.ai requires provider defaults.
+
+**Relay connection** is an optional local integration field named `proxy`. Its values are `default` (omitted on disk), `direct`, a loopback HTTP CONNECT URL or an `@name` from the [launcher environment](GUIDE.md#choose-a-connection-for-each-integration). The supervisor resolves each selection independently and keeps the configured TLS context and upstream port. Keep addresses and names out of MCP, worker specs, history and portable presets. MCP launch, follow-up and retry previews expose only `network` (`Direct`, `Local proxy` or empty when unavailable). Show the resolved proxy address in local desktop previews and the project permissions editor.
+
+Bind the selection and resolved address to the recipient fingerprint for explicit settings and every OpenAI Responses profile. Older Responses fingerprints cannot distinguish a proxy from a direct request. Require a fresh grant or plan when they change. Other relayed clients previously always connected directly and retain their default fingerprints. Recheck the fingerprint before launch, on queue admission and at retry.
 
 **Routes** store an ordered, nonempty list of distinct target IDs, an enabled flag and a concurrent worker limit. The `limit` field is a positive 32-bit signed integer, default 2, independent of the number of members and submitted tasks. A label can change independently of the ID. An ID is 1–40 lowercase letters, digits or hyphens, beginning with a letter.
 

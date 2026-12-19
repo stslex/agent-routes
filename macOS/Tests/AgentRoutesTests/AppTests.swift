@@ -9,11 +9,26 @@ final class AppTests: XCTestCase {
         """.utf8)
         var target = try JSONDecoder().decode(Integration.self, from: legacy)
         XCTAssertFalse(target.usesCodex)
+        XCTAssertEqual(target.proxyMode, "default")
         XCTAssertTrue(target.levels.contains("max"))
         target.codex_login = true
         let saved = try JSONEncoder().encode(target)
         XCTAssertTrue(try JSONDecoder().decode(Integration.self, from: saved).usesCodex)
         XCTAssertEqual(target.levels.last, "xhigh")
+    }
+
+    func testIntegrationProxyRoundTrip() throws {
+        var target = Integration()
+        XCTAssertTrue(target.supportsProxy)
+        for value in ["direct", "@work", "http://127.0.0.1:8080"] {
+            target.proxy = value
+            let data = try JSONEncoder().encode(target)
+            let decoded = try JSONDecoder().decode(Integration.self, from: data)
+            XCTAssertEqual(decoded.proxy, value)
+            XCTAssertEqual(decoded.proxyMode, value == "direct" ? "direct" : "custom")
+        }
+        target.kind = "agy"
+        XCTAssertFalse(target.supportsProxy)
     }
 
     func testAntigravityLoginOptIn() throws {

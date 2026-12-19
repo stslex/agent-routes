@@ -4,6 +4,7 @@ let
   withCA = import ../default.nix {
     inherit pkgs;
     openCodeCA = "/etc/ssl/certs/agent-routes-test.pem";
+    proxyPorts.work-lab = 3128;
   };
   tests = builtins.path {
     path = ../tests;
@@ -20,6 +21,8 @@ in
     bin="${pkgs.lib.getExe package}"
     grep -Fx "Exec=$bin panel" "${package}/share/applications/agent-routes.desktop"
     grep -Fq "/etc/ssl/certs/agent-routes-test.pem" "${pkgs.lib.getExe withCA}"
+    grep -F "AGENT_ROUTES_PROXY_WORK_LAB" "${pkgs.lib.getExe withCA}" | grep -Fq 'http://127.0.0.1:3128'
+    if grep -Fq "AGENT_ROUTES_PROXY_" "$bin"; then exit 1; fi
 
     # Clients can start the MCP from an arbitrary working directory.
     export HOME="$TMPDIR/home"

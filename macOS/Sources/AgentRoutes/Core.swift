@@ -22,6 +22,16 @@ struct Integration: Codable, Equatable {
     var profile = "work"
     var codex_login: Bool?
     var google_login: Bool?
+    var proxy = "default"
+    var supportsProxy: Bool { ["hermes", "opencode", "zai"].contains(kind) }
+    var proxyMode: String { ["default", "direct"].contains(proxy) ? proxy : "custom" }
+    var networkLabel: String {
+        switch proxy {
+        case "default": return ""
+        case "direct": return " · Direct"
+        default: return proxy.hasPrefix("@") ? " · " + proxy : " · Local proxy"
+        }
+    }
     var usesCodex: Bool { kind == "codex" || (kind == "hermes" && codex_login == true) }
     var effort = "high"
     var deep = "max"
@@ -58,7 +68,7 @@ struct Integration: Codable, Equatable {
 }
 
 extension Integration {
-    private enum CodingKeys: CodingKey { case name, kind, model, profile, codex_login, google_login, effort, deep, phase_effort }
+    private enum CodingKeys: CodingKey { case name, kind, model, profile, codex_login, google_login, proxy, effort, deep, phase_effort }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -68,6 +78,7 @@ extension Integration {
         profile = try fields.decode(String.self, forKey: .profile)
         codex_login = try fields.decodeIfPresent(Bool.self, forKey: .codex_login)
         google_login = try fields.decodeIfPresent(Bool.self, forKey: .google_login)
+        proxy = try fields.decodeIfPresent(String.self, forKey: .proxy) ?? "default"
         effort = try fields.decode(String.self, forKey: .effort)
         deep = try fields.decode(String.self, forKey: .deep)
         phase_effort = try fields.decodeIfPresent([String: String].self, forKey: .phase_effort) ?? [:]

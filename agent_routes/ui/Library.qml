@@ -68,11 +68,14 @@ Item {
             return "$" + key + "  ·  " + policy + " · " + mode
         }
         if (page === 2) {
-            if (item.kind === "zai") return "Model default"
+            const network = !item.proxy || item.proxy === "default" ? "" :
+                item.proxy === "direct" ? " · Direct" :
+                item.proxy.startsWith("@") ? " · " + item.proxy : " · Local proxy"
+            if (item.kind === "zai") return "Model default" + network
             const impl = targetEffort(item, "implement")
             const inv = targetEffort(item, "investigate")
             const rev = targetEffort(item, "review")
-            if (impl || inv || rev) return "Build " + impl + " · Investigate " + inv + " · Review " + rev
+            if (impl || inv || rev) return "Build " + impl + " · Investigate " + inv + " · Review " + rev + network
         }
         if (page === 3) {
             const policy = cfg.policies?.[key]

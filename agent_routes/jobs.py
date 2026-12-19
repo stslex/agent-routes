@@ -121,7 +121,7 @@ def _assign(settings, project, route, phase, tasks, competing, *, members=None, 
         planned.append(
             {
                 "task": task.model_dump(),
-                "target": target.model_dump(),
+                "target": target.worker_settings(),
                 "integration": key,
                 "level": r.level(key, target, phase),
                 "review_role": r.role(key) if phase == "review" else None,
@@ -202,7 +202,7 @@ def _review_plan(settings, route, phase):
     return plan
 
 
-def _follow_up(settings, project, plan):
+def _follow_up(settings, project, plan, *, local=False):
     """Local advisory check only. Never reuse this check to authorize a later review."""
     if plan["review_policy"] == "manual":
         return {"required": False, "checked": False, "count": 0}
@@ -215,6 +215,7 @@ def _follow_up(settings, project, plan):
         item = recipients[key]
         rows.append({
             **row, "model": settings.targets[key].model,
+            "network": item.local_network if local else item.network,
             "auth": item.auth, "budget": item.budget,
             "recipient_id": item.fingerprint[:12] or None,
             "blocked": bool(item.issue), "issue": item.issue,
@@ -276,7 +277,7 @@ def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host=
     if not (Path(project) / ".git").exists():
         response["blockers"].append("Choose an existing Git repository root.")
     elif phase == "implement":
-        response["follow_up"] = _follow_up(settings, project, response)
+        response["follow_up"] = _follow_up(settings, project, response, local=catalog is not None)
         if response["follow_up"].get("blockers"):
             response["review"] += " · mandatory follow-up blocked"
     for i, spec in enumerate(specs, 1):
@@ -287,6 +288,7 @@ def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host=
             "worker": i, "integration": key, "kind": target.kind, "model": target.model,
             "profile": target.profile if target.kind == "hermes" and not target.codex_login else None,
             "effort": spec["level"], "review_role": spec["review_role"],
+            "network": item.local_network if catalog is not None else item.network,
             "auth": item.auth, "budget": item.budget,
             "recipient_id": item.fingerprint[:12] or None,
             "paths": spec["task"]["paths"], "blocked": bool(item.issue),
@@ -700,7 +702,7 @@ def _refresh(job, info):
     key = spec["integration"]
     route = settings.routes.get(info["route"])
     if (not settings.host_allowed(project, info["host"]) or not route or not route.enabled
-            or key not in route.members or settings.targets[key].model_dump() != spec["target"]):
+            or key not in route.members or settings.targets[key].worker_settings() != spec["target"]):
         raise permissions.PlanError("Access or integration changed while queued. Preview a new run.")
     recipients = permissions.assess(settings, project, [spec], prepare=True)
     permissions.require(recipients)

@@ -16,12 +16,12 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
-from urllib.request import getproxies_environment, proxy_bypass_environment
 
 import yaml
 from dotenv import dotenv_values
 
 from .acp import ProtocolError
+from .proxy import Address
 from .usage import Meter, UsageReader
 
 
@@ -29,31 +29,23 @@ from .usage import Meter, UsageReader
 class CodexLogin:
     access: str
     account: str
+    proxy: Address | None = None
 
 
 @dataclass(frozen=True, repr=False)
 class OpenAIResponses:
     key: str
     context: ssl.SSLContext
-    proxy: tuple[str, int] | None = None
+    proxy: Address | None = None
 
 
 OPENAI_API = "https://api.openai.com/v1"
 
 
-def openai_proxy():
-    """Use a configured local HTTP CONNECT proxy without exposing the API key to it."""
-    proxies = getproxies_environment()
-    if not proxies.get("https") or proxy_bypass_environment("api.openai.com", proxies):
-        return None
-    url = urlsplit(proxies["https"])
-    if (
-        url.scheme != "http" or url.hostname not in ("127.0.0.1", "::1", "localhost")
-        or url.username is not None or url.path not in ("", "/") or url.query or url.fragment
-        or url.port == 0
-    ):
-        raise ValueError("Expected a loopback HTTP proxy")
-    return url.hostname, url.port or 80
+@dataclass(frozen=True, repr=False)
+class ProxiedChat:
+    upstream: tuple
+    proxy: Address
 
 
 def codex_login(path):
@@ -282,9 +274,9 @@ class Completions(BaseHTTPRequestHandler):
                 data["reasoning_effort"] = self.server.level
             endpoint, token, context = credentials
         headers["Authorization"] = "Bearer " + token
-        if isinstance(credentials, OpenAIResponses) and credentials.proxy:
-            conn = http.client.HTTPSConnection(*credentials.proxy, context=context, timeout=180)
-            conn.set_tunnel(endpoint.hostname, 443)
+        if self.server.proxy:
+            conn = http.client.HTTPSConnection(*self.server.proxy, context=context, timeout=180)
+            conn.set_tunnel(endpoint.hostname, endpoint.port or 443)
         else:
             conn = http.client.HTTPSConnection(endpoint.hostname, endpoint.port, context=context, timeout=180)
         meter = self.server.meter
@@ -346,8 +338,7 @@ class Completions(BaseHTTPRequestHandler):
                 elif isinstance(exc, socket.gaierror):
                     trace.hint = "DNS lookup failed. Check name resolution."
                 elif isinstance(exc, ConnectionRefusedError):
-                    trace.hint = ("Local proxy refused the connection." if
-                                  isinstance(credentials, OpenAIResponses) and credentials.proxy
+                    trace.hint = ("Local proxy refused the connection." if self.server.proxy
                                   else "Connection refused. Check the network.")
             if trace.status is None:
                 self.send_error(502, "Provider unreachable. Check network and CA settings")
@@ -381,7 +372,8 @@ def local(credentials, model, level, key, *, emit=None):
 @contextmanager
 def _serve(server, credentials, model, level, emit):
     with server:
-        server.credentials = credentials
+        server.proxy = getattr(credentials, "proxy", None)
+        server.credentials = credentials.upstream if isinstance(credentials, ProxiedChat) else credentials
         server.latest = RequestStatus()
         source = ("Codex" if isinstance(credentials, CodexLogin) else
                   "OpenAI API" if isinstance(credentials, OpenAIResponses) else "Provider")

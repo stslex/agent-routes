@@ -3,7 +3,7 @@
 See the [quick start](../README.md) for your first review or the [macOS guide](MACOS.md) for the native app. The examples below use the `agent-routes` command. On macOS, substitute the [CLI inside the installed bundle](MACOS.md#window-and-background-behavior). On Linux, use the installed command or `./result/bin/agent-routes` after a Nix build.
 
 - [Linux setup](#run-locally-on-linux) · [Host registration](#connect-a-host) · [Project access](#preview-and-restrict-a-project)
-- [Worker accounts](#add-a-worker) · [Model IDs](#choose-a-model) · [One-off worker selection](#let-the-host-choose-workers-for-one-call)
+- [Worker accounts](#add-a-worker) · [Proxy settings](#choose-a-connection-for-each-integration) · [Model IDs](#choose-a-model) · [One-off worker selection](#let-the-host-choose-workers-for-one-call)
 - [Review workflows](#choose-a-review-workflow) · [Move presets](#move-a-route-between-linux-and-macos) · [Rename commands](#rename-a-route-or-integration)
 - [Activity and MCP tools](#monitor-and-control) · [Retry a worker](#retry-one-worker) · [Usage and findings](#inspect-local-usage-and-review-quality) · [Privacy](#boundaries)
 
@@ -98,6 +98,32 @@ OpenCode workers have a generated minimal configuration. A local relay holds the
 For an Antigravity chat, try “Use Agent Routes to run work-neon on this repository for a read-only investigation.” The same route names work across connected hosts.
 
 Try `$work-mixed review my current changes against HEAD` on a permitted project. For a feature, specify the behavior and constraints. For competing implementations ask Codex to compare two isolated candidates with identical acceptance tests.
+
+### Choose a connection for each integration
+
+Open **Integrations → Edit integration → Model connection** for Hermes, OpenCode or Z.ai. The setting follows the integration across projects and routes. To use the same model with two different network paths, create two integrations. Native Codex and Antigravity manage their own model traffic.
+
+| Mode | How the relay reaches the configured HTTPS endpoint |
+|---|---|
+| Default | Hermes OpenAI API profiles follow the launcher's `HTTPS_PROXY` and `NO_PROXY`. Other relayed integrations connect directly. |
+| Direct | Connect to the API or company gateway directly, ignoring proxy variables. |
+| Proxy | Use an explicit local HTTP CONNECT proxy such as `http://127.0.0.1:8080` or a name such as `@work`. This takes precedence over `NO_PROXY`. A missing name or failed tunnel stops the request. |
+
+Keep the corporate **API base URL** and CA in the provider configuration. For example, two OpenCode integrations can use GLM and Qwen at the same corporate gateway with **Direct**, while a separate Hermes integration uses **Proxy**. The proxy setting only changes the path to the configured endpoint. Enter a loopback host (`127.0.0.1`, `localhost` or `[::1]`) and port 1–65535. Proxy credentials, remote proxy servers and SOCKS are unsupported.
+
+To keep ports in Home Manager, add names to the package override. Use the actual listening ports of your local proxies. This example starts no services and sets no session-wide proxy.
+
+```nix
+inputs.agent-routes.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
+  openCodeCA = "${config.home.homeDirectory}/.config/certs/corp-ca.pem";
+  proxyPorts.work = 3128;
+  proxyPorts.personal = 8080;
+}
+```
+
+Select **Proxy** and enter `@work` or `@personal` for the relevant integration. Other launchers can set `AGENT_ROUTES_PROXY_WORK=http://127.0.0.1:3128` for both the panel and MCP server. Names use lowercase letters, digits and hyphens, start with a letter and have at most 40 characters. A name such as `@work-lab` maps to `AGENT_ROUTES_PROXY_WORK_LAB`.
+
+Update the panel and MCP server together before saving a non-default mode. Restart both after changing launcher variables. Check the effective connection in the host's preview. A preview checks the configuration offline. The actual request tests connectivity. After changing a connection or named address, review any restricted project grants in **Projects**. Older Hermes OpenAI API grants and retries lack a record of the network path. Renew those grants and request a new run for any old failed attempt.
 
 ### Let the host choose workers for one call
 

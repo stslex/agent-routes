@@ -200,6 +200,8 @@ def _plan(settings, pick):
             label,
             f"budget {item.budget}",
         ]
+        if item.network:
+            detail.append(item.local_network)
         if target.kind == "hermes":
             detail.append(f"profile {target.profile}")
         if key in workers:

@@ -80,7 +80,7 @@ struct Library: View {
                 Section("Worker clients") {
                     ForEach(store.catalog.targets.keys.sorted(), id: \.self) { key in
                         if let target = store.catalog.targets[key] {
-                            let label = target.clientDescription
+                            let label = target.clientDescription + target.networkLabel
                             let effort = Integration.Phase.allCases.map { phase in
                                 "\(phase.label): \(target.effectiveEffort(for: phase))"
                             }.joined(separator: "  ·  ")
@@ -266,6 +266,7 @@ private struct Editor: View {
     @State private var route = Route()
     @State private var workerLimitText = String(Route.defaultWorkerLimit)
     @State private var target = Integration()
+    @State private var customProxy = ""
     @State private var models = ModelPickerState()
     @State private var modelRevision = UUID()
     @State private var project = Grants()
@@ -321,6 +322,7 @@ private struct Editor: View {
             route = store.catalog.routes[key] ?? Route()
             workerLimitText = String(route.limit)
             target = store.catalog.targets[key] ?? Integration()
+            if target.proxyMode == "custom" { customProxy = target.proxy }
             project = Grants(allow: store.catalog.projects[key] ?? false, access: store.catalog.access[key] ?? [],
                              policy: store.catalog.policies[key])
         }
@@ -453,6 +455,8 @@ private struct Editor: View {
                 Picker("Client", selection: Binding(get: { target.kind }, set: { kind in
                     guard target.kind != kind else { return }
                     target.kind = kind
+                    target.proxy = "default"
+                    customProxy = ""
                     target.codex_login = false
                     target.google_login = false
                     resetModelForClientChange()
@@ -509,9 +513,33 @@ private struct Editor: View {
                         refresh: refreshModels)
             if let problem = ModelRules.modelIssue(target) { editorNote(problem) }
             reasoningFields(levels: levels)
+            if target.supportsProxy { proxyFields }
             if target.kind == "codex" { Text("Codex needs a file-backed login. The worker shell is disabled on Mac.") }
             if target.codex_login == true {
                 Text("Hermes uses a temporary profile. Agent Routes sends model requests to OpenAI using your Codex CLI login. Enable Codex workers in Projects.")
+            }
+        }
+    }
+
+    private var proxyFields: some View {
+        Section("Model connection") {
+            Picker("Network", selection: Binding(get: { target.proxyMode }, set: { mode in
+                if mode != target.proxyMode { target.proxy = mode == "custom" ? "" : mode }
+            })) {
+                Text("Default").tag("default")
+                Text("Direct").tag("direct")
+                Text("Proxy").tag("custom")
+            }.pickerStyle(.segmented)
+            if target.proxyMode == "custom" {
+                TextField("Local HTTP CONNECT proxy or name", text: $customProxy,
+                          prompt: Text("http://127.0.0.1:8080 or @work")).autocorrectionDisabled()
+                editorNote("Use a local proxy without credentials. A failed connection stops the request. Recheck restricted projects after changes.")
+            } else if target.proxyMode == "direct" {
+                editorNote("Connect to the configured API or company gateway directly, ignoring proxy variables.")
+            } else if target.kind == "hermes" && !target.usesCodex {
+                editorNote("OpenAI API follows HTTPS_PROXY and NO_PROXY in the launcher. Custom gateways use a direct connection.")
+            } else {
+                editorNote("The relay connects directly to the configured provider.")
             }
         }
     }
@@ -628,6 +656,8 @@ private struct Editor: View {
         case .projects: return loadedRecipients
         case .routes: return workerLimit != nil
         case .targets:
+            let address = customProxy.trimmingCharacters(in: .whitespacesAndNewlines)
+            if target.proxyMode == "custom" && ["", "direct", "default"].contains(address) { return false }
             return !modelsLoading && ModelRules.canSave(target, choice: currentModels.choice(for: target.model),
                                                         routes: store.catalog.routes, member: original)
         default: return true
@@ -723,7 +753,12 @@ private struct Editor: View {
                     var draft = route
                     if let workerLimit { draft.limit = workerLimit }
                     try await store.save("routes", original: original, key: key, value: draft, remove: remove)
-                case .targets: try await store.save("targets", original: original, key: key, value: target, remove: remove)
+                case .targets:
+                    var draft = target
+                    if draft.proxyMode == "custom" {
+                        draft.proxy = customProxy.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    try await store.save("targets", original: original, key: key, value: draft, remove: remove)
                 default: try await store.save("projects", original: original, key: key, value: project, remove: remove)
                 }
                 dismiss()

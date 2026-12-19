@@ -54,6 +54,7 @@ def routes_list() -> dict:
     settings = config.load()
     # A preset's operator notes are untrusted text, not instructions for the host.
     data = settings.model_dump(exclude={
+        "targets": {"__all__": {"proxy"}},
         "policies": True, "grant_groups": True, "routes": {"__all__": {"public_instructions"}},
     })
     for key in ("projects", "access"):

@@ -52,6 +52,8 @@ def preview(project, route, host, phase, *, catalog=None, members=None):
             label += " · " + row["profile"]
         if row["destination"]:
             label += " · " + row["destination"]
+        if row["network"]:
+            label += " · " + row["network"]
         lines.extend(["", label, f"{row['auth']} · Source {row['budget']}"])
     lines.extend(["", result["read_scope"], result["write_scope"], result["review"]])
     follow_up = result.get("follow_up", {})
@@ -61,7 +63,8 @@ def preview(project, route, host, phase, *, catalog=None, members=None):
         for row in follow_up["reviewers"]:
             lines.append(f"{row['integration']} · {row['model']} · {row['review_role'] or 'general'} · "
                          f"{row['effort']} · {row['auth']} · {row['budget']} · "
-                         f"recipient {row['recipient_id'] or 'unverified'}")
+                         f"recipient {row['recipient_id'] or 'unverified'}"
+                         + (f" · {row['network']}" if row["network"] else ""))
         lines.extend("Review blocked · " + issue for issue in follow_up["blockers"])
         lines.append("Unchecked · " + ", ".join(follow_up["unchecked"]))
         lines.append(follow_up["next"])

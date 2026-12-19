@@ -4,11 +4,11 @@ import hashlib
 import json
 import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import yaml
 
-from . import clients, config, discovery, relay
+from . import clients, config, discovery, proxy, relay
 
 
 class PlanError(ValueError):
@@ -30,6 +30,13 @@ class Recipient:
     fingerprint: str = ""
     # Only the supervisor uses the credentials, never serialize this object.
     credentials: object = field(default=None, repr=False)
+    network: str = ""
+    proxy_detail: str = field(default="", repr=False)
+
+    @property
+    def local_network(self):
+        """Only desktop previews and grant dialogs can include the proxy address."""
+        return f"{self.network} · {self.proxy_detail}" if self.proxy_detail else self.network
 
     def message(self, key):
         return f"{key} · {self.issue}"
@@ -75,7 +82,6 @@ def _provider(target, recipient, prepare):
         if responses:
             recipient.openai_responses = True
             recipient.auth, recipient.budget = "Hermes OpenAI API key", "OpenAI API"
-            proxy = relay.openai_proxy()
     else:
         recipient.auth = "Provider API key"
         recipient.budget = (
@@ -95,7 +101,7 @@ def _provider(target, recipient, prepare):
         recipient.issue = "Provider key missing in this environment."
     elif prepare:
         recipient.credentials = (
-            relay.OpenAIResponses(token, tls, proxy) if responses else (endpoint, token, tls)
+            relay.OpenAIResponses(token, tls) if responses else (endpoint, token, tls)
         )
     identity = [endpoint.geturl(), bundle]
     return [*identity, "openai-api", "responses"] if responses else identity
@@ -155,6 +161,30 @@ def resolve(key, target, *, prepare=False):
         recipient.issue = "Check the selected provider, model and login."
     # An editor may know the destination but lack a key supplied only to the MCP host.
     if identity is not None:
+        if kind in ("hermes", "opencode", "zai"):
+            try:
+                address = proxy.resolve(target.proxy, responses=recipient.openai_responses)
+            except proxy.ProxyError as exc:
+                recipient.issue = str(exc)
+                recipient.denied = True
+                recipient.credentials = None
+                return recipient
+            recipient.network = "Local proxy" if address else "Direct"
+            if address:
+                host, port = address
+                label = f"{target.proxy} → " if target.proxy.startswith("@") else ""
+                recipient.proxy_detail = label + (f"[{host}]:{port}" if ":" in host else f"{host}:{port}")
+            # Before network pins only Responses could use an environment proxy.
+            # Its old pins cannot prove even a direct connection. Other legacy
+            # integrations always went direct, so their default pins still work.
+            if recipient.openai_responses or target.proxy != "default":
+                identity = [identity, "network", target.proxy, address]
+            if address and recipient.credentials is not None:
+                credentials = recipient.credentials
+                if isinstance(credentials, (relay.OpenAIResponses, relay.CodexLogin)):
+                    recipient.credentials = replace(credentials, proxy=address)
+                else:
+                    recipient.credentials = relay.ProxiedChat(credentials, address)
         recipient.fingerprint = digest(
             [
                 key,
@@ -179,6 +209,8 @@ def recipients(settings, project=None):
             parts.append(target.profile)
         if dest.destination:
             parts.append(dest.destination)
+        if dest.network:
+            parts.append(dest.local_network)
         result[key] = {
             "label": " · ".join(parts),
             "fingerprint": dest.fingerprint,
@@ -212,6 +244,8 @@ def denial(settings, project, key, recipient=None):
         if target.google_login and not recipient.fingerprint:
             return "Cannot verify the Google account for restricted access. Choose a verifiable recipient."
         if pin != recipient.fingerprint:
+            if recipient.network:
+                return "Recipient changed. Check the provider and connection, then renew access in Projects."
             return "Recipient changed. Review it in Projects."
     else:
         # Direct OpenAI API access shares the existing OpenAI worker grant.

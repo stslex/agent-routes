@@ -20,6 +20,7 @@ from agent_routes import (
     jobs,
     panel,
     permissions,
+    proxy,
     relay,
     server,
 )
@@ -532,13 +533,13 @@ providers:
 
     def test_responses_proxy_honors_no_proxy_and_rejects_nonlocal_servers(self):
         os.environ["HTTPS_PROXY"] = "http://127.0.0.1:8080"
-        self.assertEqual(relay.openai_proxy(), ("127.0.0.1", 8080))
+        self.assertEqual(proxy.resolve("default", responses=True), ("127.0.0.1", 8080))
         os.environ["NO_PROXY"] = "api.openai.com"
-        self.assertIsNone(relay.openai_proxy())
+        self.assertIsNone(proxy.resolve("default", responses=True))
         del os.environ["NO_PROXY"]
         os.environ["HTTPS_PROXY"] = "http://elsewhere.invalid:8080"
         with self.assertRaises(ValueError):
-            relay.openai_proxy()
+            proxy.resolve("default", responses=True)
 
     def test_native_openai_uses_openai_grant_and_selected_phase_effort(self):
         root = config.HOME / ".hermes"

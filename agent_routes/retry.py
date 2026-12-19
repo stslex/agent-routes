@@ -92,7 +92,7 @@ def _check(run, saved, task, batch, *, prepare=False):
     target = settings.targets[key]
     phase = run["phase"]
     spec = {
-        "integration": key, "task": task.model_dump(), "target": target.model_dump(),
+        "integration": key, "task": task.model_dump(), "target": target.worker_settings(),
         "level": route.level(key, target, phase),
         "review_role": route.role(key) if phase == "review" else None,
     }
@@ -175,7 +175,7 @@ def preview(run_id, worker, task, *, host="codex"):
         with _lock(folder):
             if child := _existing_child(folder):
                 raise permissions.PlanError(f"Retry already requested. Check attempt {child}.")
-            _rebuild(run, saved, task)
+            _, _, recipients, _ = _rebuild(run, saved, task)
             preview_id = secrets.token_hex(32)
             config.write_json(folder / "retry-preview.json", {
                 "token": permissions.digest(preview_id), "identity": permissions.digest(saved),
@@ -187,6 +187,7 @@ def preview(run_id, worker, task, *, host="codex"):
             "previous_diagnostic": previous.get("error") if previous.get("provider_diagnostic") is True else None,
             "parent_run": run_id, "parent_worker": worker, "name": run["workers"][worker - 1]["name"],
             "recipient_id": saved["recipient_fingerprint"][:12], "quota": "Unknown",
+            "network": recipients[saved["integration"]].network,
             "read_scope": "Filtered repository snapshot" + (" and full diff" if run["phase"] == "review" else ""),
             "paths": task.paths,
             **{k: saved[k] for k in ("project", "host", "phase", "integration", "auth", "budget",
