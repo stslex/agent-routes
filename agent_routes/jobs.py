@@ -21,6 +21,7 @@ from . import (
     discovery,
     history,
     identity,
+    integration,
     ownership,
     permissions,
     queueing,
@@ -727,6 +728,8 @@ async def execute(job, info):
     if editable:
         files, sha = workspace.finish(job.parent, job, info["snapshot"], spec["task"]["paths"])
         result.update(files=files, patch=str(job / "changes.patch"), sha256=sha)
+        if "managed" in info:
+            integration.capture(info, job, result)
     write_json(job / "result.json", result)
     if "managed" in info and info["phase"] == "review":
         reviews.delivered(info, int(job.name), report)

@@ -6,41 +6,8 @@ from functools import cached_property
 from pathlib import Path
 
 from . import analytics, history, identity, ownership, reports, test_reports, workspace
+from .integration import integrated
 from .permissions import PlanError, digest
-
-INTEGRATION_ERROR = (
-    "Cannot verify integration. Inspect and reintegrate the accepted patch."
-)
-
-
-def integrated(project, row):
-    """Check the delivered patch against both the acceptance record and the live tree."""
-    folder = history.directory(row["handle"], 1)
-    try:
-        patch = (folder / "changes.patch").read_bytes()
-        sha = hashlib.sha256(patch).hexdigest()
-        delivered = history.read_json(folder / "result.json")["sha256"]
-        if sha != delivered or sha != row.get("patch_sha256", sha):
-            raise ValueError("Patch changed after delivery.")
-        if patch:
-            # Git only warns when the expected executable bit is missing. Require
-            # a clean check for a patch that explicitly installs a file mode.
-            mode = b"\nnew mode " in patch or b"\nnew file mode " in patch
-            workspace.git(
-                project,
-                "-c",
-                "core.filemode=true",
-                "apply",
-                "--reverse",
-                "--check",
-                "--whitespace=nowarn",
-                "-",
-                data=patch,
-                strict=mode,
-            )
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise PlanError(INTEGRATION_ERROR) from exc
-    return sha
 
 
 def reference(row):
@@ -210,14 +177,14 @@ class View:
         if key not in self.integrations:
             try:
                 integrated(self.project, row)
-                self.integrations[key] = True
-            except PlanError:
-                self.integrations[key] = False
-        return self.integrations[key]
+                self.integrations[key] = None
+            except PlanError as exc:
+                self.integrations[key] = str(exc)
+        return self.integrations[key] is None
 
     def require_integration(self, row):
         if not self.present(row):
-            raise PlanError(INTEGRATION_ERROR)
+            raise PlanError(self.integrations[row["handle"]])
 
     @cached_property
     def tree(self):

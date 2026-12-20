@@ -40,6 +40,11 @@ def opened(root, name, directory=False):
 
 
 def read(root, name, limit=LIMIT):
+    return read_regular(root, name, limit)[0]
+
+
+def read_regular(root, name, limit):
+    """Return bytes and mode from the same descriptor, without following links."""
     with opened(root, name) as fd:
         before = os.fstat(fd)
         if before.st_nlink != 1 or before.st_size > limit:
@@ -48,7 +53,7 @@ def read(root, name, limit=LIMIT):
             raw = stream.read(limit + 1)
         if len(raw) != before.st_size or before.st_ctime_ns != os.fstat(fd).st_ctime_ns:
             raise ValueError("Input changed while reading.")
-        return raw
+        return raw, before.st_mode
 
 
 def _unique(items):

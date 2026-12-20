@@ -455,7 +455,7 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
         revision = graph.revision
     inputs = workspace.inputs(Path(project), base, phase == "review")
     request = [node.model_dump(), route, phase, tasks[0].model_dump(), base, members]
-    proof = ".".join(digest(x)[:32] for x in (request, [workers, follow, consent, revision], inputs))
+    proof = ".".join(digest(x)[:32] for x in ([request, workers, follow, consent, revision], inputs))
     summary = {
         "allowed": True,
         "revision": revision,
@@ -512,6 +512,8 @@ def check(project, journal, node, policy, summary, route, consent):
                 evidence.load(project, node.workflow_id, consent), last
             ):
                 raise Error("The required review mapping changed. Reload Delivery.")
+            if last["state"] == "accepted" and last.get("renew") and last["renew"] != summary["inputs"]:
+                raise Error("Plan changed (review inputs changed). Renew the review and call routes_preview again.")
             summary["previous"] = reviews.reference(last)
             renew = (
                 last.get("renew") == summary["inputs"]
@@ -533,7 +535,20 @@ def check(project, journal, node, policy, summary, route, consent):
 
 
 def bind(proof, generation, deps):
-    return proof[:66] + digest([proof, generation, {k: v["handle"] for k, v in deps.items()}])[:32]
+    return proof + "." + digest([proof, generation, {k: reviews.reference(v) for k, v in deps.items()}])[:32]
+
+
+def _check_preview(expected, current):
+    if expected == current:
+        return
+    old, new = expected.split("."), current.split(".")
+    reason = "stale preview"
+    if len(old) == 3 and old[0] == new[0]:
+        if old[1] != new[1]:
+            reason = "tree or base inputs changed"
+        elif old[2] != new[2]:
+            reason = "generation or dependency changed"
+    raise Error(f"Plan changed ({reason}). Call routes_preview again.")
 
 
 def submit(
@@ -611,7 +626,7 @@ def submit(
             duplicate["conflicts"] = duplicate.get("conflicts", 0) + 1
             ownership.save(project, journal)
             raise
-        jobs._check_preview(preview_id, summary["preview_id"])
+        _check_preview(preview_id, summary["preview_id"])
         handle = uuid.uuid4().hex[:16]
         generation = summary["generation"]
         response = {"id": handle, "generation": generation, "owner": node.owner}
@@ -707,7 +722,7 @@ def verify(batch, info, *, prepare=False, tree=None):
     if view.latest.get(node.task_id) is not row:
         raise Error("Superseded reservation.")
     proof = bind(summary["preview_id"], row["generation"], view.dependencies(node.requires, node.reviews))
-    jobs._check_preview(row["preview_id"], proof)
+    _check_preview(row["preview_id"], proof)
     saved = history.read_json(batch / workspace.PREPARED_INPUTS)
     if saved["source_sha256"] != summary["inputs"]["source_sha256"]:
         raise Error("Prepared files differ from preview.")
@@ -846,6 +861,8 @@ def progress(project, host, *, light=False):
                     "renew_for_delivery",
                     "report_digests",
                     "prepared",
+                    "image_sha256",
+                    "image_time",
                 )
             }
             for row in journal["attempts"]

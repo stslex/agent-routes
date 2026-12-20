@@ -27,7 +27,7 @@ from agent_routes import coordination as co
 
 
 class DeliveryTest(CoordinationFixture):
-    def implementation(self, calls=7, criteria=None):
+    def implementation(self, calls=7, criteria=None, *, name="tracked"):
         self.settings.targets["three"] = config.Target(
             kind="codex", name="Third", model="fixture-three"
         )
@@ -38,7 +38,7 @@ class DeliveryTest(CoordinationFixture):
         config.save(self.settings)
         self.policy.graph = "plan"
         self.policy.calls = calls
-        self.build = self.node.model_copy(update={"writes": ["tracked"]})
+        self.build = self.node.model_copy(update={"writes": [name]})
         self.review = self.node.model_copy(
             update={
                 "task_id": "check",
@@ -85,7 +85,7 @@ class DeliveryTest(CoordinationFixture):
             self.define(criteria)
         self.args.update(
             node=self.build,
-            tasks=[jobs.Task(goal="private task", paths=["tracked"])],
+            tasks=[jobs.Task(goal="private task", paths=[name])],
             phase="implement",
         )
         h = self.start()
@@ -219,6 +219,10 @@ class DeliveryTest(CoordinationFixture):
         self.assertEqual(rows[2]["previous"]["handle"], first["id"])
         self.assertEqual(len(self.local("history")["decisions"]), 2)
         self.file.chmod(0o700)
+        with self.assertRaisesRegex(ValueError, "integration_required"):
+            self.local("renew-review", handle=second["id"], generation=2)
+        self.file.chmod(0o600)
+        (self.file.parent / "followup").write_text("further edit")
         with self.assertRaisesRegex(ValueError, "limit"):
             self.local("renew-review", handle=second["id"], generation=2)
 
