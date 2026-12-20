@@ -116,14 +116,57 @@ agent-routes coordinate delivery --workflow prefs
 
 For a workflow without a template, a required criterion may link `tasks: ["research"]` and `reviews: ["check"]`. A review referenced directly in `tasks` also has to be current, even with host inspection. After editing the tree, inspect the stale review handle and generation in **Workflow → Runs → Open delivery** or `coordinate show`. Choose **Allow new review** or run `coordinate renew-review` as above. Preview the same task ID, review target, owner, route, base and team, then start with a new request ID. Approval alone starts nothing. A rejected generation uses **Allow retry**. A different review ID cannot satisfy the original link.
 
-For a managed patch, `integration_required` means the recorded checksum or reverse application check failed. Inspect the original patch and the current diff. Restore the accepted change and reapply compatible follow-up edits before previewing again. A rewrite that no longer preserves the patch needs integration work. Neither a green test nor a prior review authorizes a replacement implementation. Once the patch is verifiable, rerun affected checks and review the edited tree without starting the implementation again. An accepted downstream step remains in history while new work requiring the review waits.
+### Recover from a stale preview or missing integration
+
+For a compatible edit, inspect the current tree and repeat the checks. Authorize renewal of the stale accepted review, or approve retry of a rejected review. Request a fresh preview and start with a new request ID. If the tree changes before start, follow the returned reason. A refused start creates no reservation. Reusing an already registered request with its original payload returns its receipt under current consent.
+
+`integration_required` blocks a new review, acceptance and dependent work. Open **Workflow → Runs → Open delivery** and inspect the patch, its generation and the current diff. If you still want the delivered change, restore it manually in its original location. Reapply compatible edits and reopen Delivery. A passing test alone cannot recover a missing implementation.
+
+The server checks the patch digest recorded at worker completion, the authenticated paths and file images, and the current regular files and executable bits. Exact delivered bytes pass directly. For later text edits it partitions the input and result at unique, unchanged, nonblank lines in the same order. Each changed interval must survive between the same boundaries, with its adjacent outer context intact. The enclosing landmarks must survive and the remaining landmarks must have a consistent displacement. A header can shift both blocks. A matching line in another block cannot replace the original edit. A clean reverse application or three-way merge can miss this distinction.
+
+The check is deliberately conservative. Split offsets, missing boundaries, duplicate anchors or reordered blocks can require reintegration. Creation, deletion, binary changes and mode-only changes require the exact result. This checks textual placement. Inspect behavior separately. Delivery caches the checks within one projection and rechecks the live tree on the next operation. A dependent node may proceed once its required review is current even if tests or the final Delivery decision are outstanding.
+
+Only touched files are retained from the actual filtered worker input and output, including dirty and non-ignored untracked bytes. The private images use owner-only files in the local coordination state, up to 128 paths, 16 MiB per file, 32 MiB of combined worker images and 256 MiB encoded per project. They expire after 30 days. Expired images are removed on access or the next publication. The worker tree and index are discarded. The images stay out of MCP, exported templates and logs. Legacy attempts without this evidence remain in history. Restore intact unexpired evidence if available, or start a fresh authorized workflow with a new verified implementation. HEAD alone cannot reconstruct a dirty input.
+
+### Replace an accepted implementation
+
+Keep the proposed edit in the checkout. For example, replace the delivered `setEnabled(true)` with `setEnabled(isAllowed())` at the original edit. Choose **Preview replacement** beside the implementation in Delivery. Compare **Input**, **Delivered** and **Proposed**, including escaped whitespace. Inspect the paths, old generation, affected checks, reviews, decisions and remaining calls. **Cancel** leaves the generation unchanged. **Accept this manual replacement** adopts only the displayed delta.
+
+The same two steps are available locally from the Git root. Use the implementation handle and generation from `coordinate show`. Supply the replacement preview's own proof only after reading it.
+
+```sh
+agent-routes coordinate preview-replacement --workflow prefs \
+  --json '{"task":"settings","handle":"IMPLEMENTATION_HANDLE","generation":1}'
+agent-routes coordinate accept-replacement --workflow prefs \
+  --json '{"task":"settings","handle":"IMPLEMENTATION_HANDLE","generation":1,"proof":"REPLACEMENT_PROOF"}'
+agent-routes coordinate delivery --workflow prefs
+```
+
+This operation supports in-place replacements on previously changed lines of UTF-8 text files up to 1 MiB. Keep line counts and modes unchanged. Separate edits to unrelated lines in those files first. The preview is limited to 256 lines and 64 KiB of rendered changes. Empty reversions, unrelated comments, missing artifacts, conflicting owners and insufficient review budget block adoption. Use a fresh workflow for a larger rewrite. Other paths stay outside the replacement and remain subject to normal tree verification and review.
+
+Confirmation rechecks consent, the task, previous handle and generation, the tree and displayed changes under the project lock. It writes one accepted manual successor linked to the earlier attempt. Repeating that confirmation returns its receipt. It leaves project files untouched, spends no calls and starts no workers. The original base, required reviewers, roles, models and effort remain in force. Earlier checks and decisions remain in history.
+
+Run fresh checks as above. If the last review was accepted, choose **Allow new review** or run the first command below with the **review** handle. For a rejected review use **Allow retry**. Preview and start the full team against the original base with a fresh request ID. Review every report, then accept the new review using `routes_decide`. Inspect the current Delivery proof before the final command.
+
+```sh
+agent-routes coordinate renew-review --workflow prefs \
+  --json '{"handle":"REVIEW_HANDLE","generation":1}'
+# Complete the new full-team review before deciding.
+agent-routes coordinate delivery --workflow prefs
+agent-routes coordinate decision --workflow prefs \
+  --json '{"action":"accept","criterion":"keeps-value","proof":"CURRENT_DELIVERY_PROOF"}'
+```
+
+### Edit checks in either panel
+
+Each check row carries its own ID, check name, variant, test and environment. Use **Up** to reorder rows. Rename a test in its own field. Identical tests can require different JDKs. Clearing the environment displays **Any environment** and allows the latest matching run from any environment. Removing a check is explicit. Changing a binding invalidates previous confirmation and requires fresh evidence. An older client can save the unchanged visible list. Reload in an updated panel if an edit is ambiguous or a second window saved a newer revision.
 
 ## Evidence limits
 
 - Each check records the actor, command digest, variant, environment label, hashes of named inputs and environment values, exit code, times and test outcomes. Additional files use repository-relative paths. The current snapshot includes HEAD, tracked and non-ignored untracked bytes, executable bits and exclusions. `JAVA_HOME` and `ANDROID_HOME` values are included by default. Use `--env NAME` and `--input FILE` repeatedly. Use a different check name or variant for distinct parameter sets. A command without reports establishes only its own exit result.
 - `--junit` accepts a file or a directory of immediate `TEST-*.xml` files. [Gradle merged reruns](https://docs.gradle.org/current/userguide/java_testing.html#sec:java_test_reporting) with flaky failures remain incomplete. `--ctrf build/ctrf.json` reads [CTRF tests](https://ctrf.io/docs/specification/test) and cross-checks the [summary](https://ctrf.io/docs/specification/summary). Use a suite-qualified test ID. Skipped, pending, other, flaky, missing and contradictory results cannot establish a clean run. Reports are limited to 4 MiB each, 16 MiB total, 512 files, 20,000 distinct cases and 32 nesting levels.
 - The wrapper rejects an entire set as `ambiguous_reports` if any requested report has unchanged bytes at its previous path. A new green file cannot hide an unchanged failure. No output is deleted. Historic report successes without the completeness check remain in history as `report_completeness_unknown` and require a fresh run. It rejects links and refuses concurrent local report writers. Use `--request-id` for a retry of the same recording request. A new execution needs a new ID. An interrupted or unfinished run cannot be hidden behind a previous success. Standard streams and full reports are not copied to the ledger.
-- A named environment selects the latest attempt for that check, variant and environment. Omitting it selects the latest attempt across environments. All runs must still match the actual declared inputs. Desktop edits preserve repeated environment bindings. Use `coordinate define` to change those bindings. A selected test can pass while a skipped neighbour makes the suite `incomplete`. Inspect the individual outcome and the suite counts.
+- A named environment selects the latest attempt for that check, variant and environment. Omitting it selects the latest attempt across environments. All runs must still match the actual declared inputs. Edit each environment in Delivery or replace the requirements with `coordinate define`. A selected test can pass while a skipped neighbour makes the suite `incomplete`. Inspect the individual outcome and the suite counts.
 - This is local evidence from a trusted host. It cannot detect a malicious command fabricating reports, a file changing and reverting between observations, undeclared toolchains, remote services or external writers. Inspect the selected command, outputs and scope. No chat transcript is needed. Keep credentials and logs out of names, tests, criteria and reasons.
 
 ## Cached account limits and preview advice
@@ -141,6 +184,8 @@ PYTHONPATH="$PWD" python tests/offline_delivery.py
 python -m unittest discover -s tests -p test_delivery.py -v
 python -m unittest discover -s tests -p test_verification.py -v
 python -m unittest discover -s tests -p test_review_lifecycle.py -v
+python -m unittest discover -s tests -p test_integration.py -v
+python -m unittest discover -s tests -p test_replacement.py -v
 python -m unittest discover -s tests -p test_quota.py -v
 python -m unittest discover -s tests -p test_advice.py -v
 python -m unittest discover -s tests -p test_coordination.py -v
