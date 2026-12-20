@@ -13,8 +13,10 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     StringConstraints,
     ValidationError,
+    model_serializer,
     model_validator,
 )
 
@@ -25,6 +27,9 @@ HOME = Path.home()
 CONFIG = discovery.config_home(HOME) / "agent-routes/config.json"
 SLUG = r"^[a-z][a-z0-9-]{0,39}$"
 Slug = Annotated[str, Field(pattern=SLUG)]
+ModelID = Annotated[str, StringConstraints(strip_whitespace=False, pattern=r"^[\w./:+-]{1,100}$")]
+# Scoped grants cannot collide with integration slugs. The digest still pins the actual destination.
+GrantKey = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,39}(@[\w./:+-]{1,100})?$")]
 Name = Annotated[str, Field(min_length=1, max_length=65, pattern=r"^[^\x00-\x1f]+$")]
 Level = Literal["low", "medium", "high", "xhigh", "max", "default"]
 Phase = Literal["implement", "investigate", "review"]
@@ -48,7 +53,7 @@ class Schema(BaseModel):
 class Target(Schema):
     name: Name
     kind: Literal["hermes", "agy", "opencode", "zai", "codex"]
-    model: Annotated[str, StringConstraints(strip_whitespace=False, pattern=r"^[\w./:+-]{1,100}$")]
+    model: ModelID
     profile: Slug = "work"
     codex_login: bool = False
     google_login: bool = False
@@ -56,6 +61,18 @@ class Target(Schema):
     effort: Level = "high"
     deep: Level = "max"
     phase_effort: dict[Phase, Level] = {}
+
+    _default_model: str | None = PrivateAttr(default=None)
+
+    def grant_id(self, key):
+        return f"{key}@{self.model}" if self._default_model and self.model != self._default_model else key
+
+    def with_model(self, model):
+        if model == self.model:
+            return self
+        variant = Target.model_validate({**self.model_dump(), "model": model})
+        variant._default_model = self._default_model or self.model
+        return variant
 
     def level(self, phase: Phase) -> Level:
         return self.phase_effort.get(phase, self.effort if phase == "implement" else self.deep)
@@ -116,10 +133,20 @@ class Route(Schema):
     review_mode: ReviewMode = "independent"
     review_roles: dict[Slug, ReviewRole] = {}
     member_effort: dict[Slug, dict[Phase, Level]] = {}
+    member_models: dict[Slug, ModelID] = {}
     public_instructions: PublicInstructions = ""
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        row = handler(self)
+        if not self.member_models:
+            row.pop("member_models", None)
+        return row
 
     @model_validator(mode="after")
     def check_roles(self):
+        if not self.member_models.keys() <= set(self.members):
+            raise ValueError("Choose models only for members of this route")
         if not self.review_roles.keys() <= set(self.members):
             raise ValueError("Assign review roles only to members of this route")
         if not self.member_effort.keys() <= set(self.members):
@@ -137,7 +164,7 @@ class ProjectPolicy(Schema):
     """Explicit grants replace the legacy client switches for this repository."""
 
     hosts: list[discovery.HostId] = []
-    workers: dict[Slug, Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = {}
+    workers: dict[GrantKey, Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = {}
 
 
 class Settings(Schema):
@@ -151,6 +178,20 @@ class Settings(Schema):
     grant_groups: dict[Literal["work", "personal"], ProjectPolicy] = {}
     timeout_minutes: int = Field(default=30, ge=1, le=180)
     tray: bool = True
+
+    def for_route(self, route, overrides=None):
+        """Resolve local, saved pins without mutating defaults or other routes."""
+        selected = self.routes.get(route)
+        if not selected:
+            return self
+        changes = {**selected.member_models, **(overrides or {})}
+        if not changes:
+            return self
+        targets = self.targets.copy()
+        for key in selected.members:
+            if key in changes:
+                targets[key] = targets[key].with_model(changes[key])
+        return self.model_copy(update={"targets": targets})
 
     def allows(self, project, kind):
         # A kind alone never grants access to a pinned project.
@@ -175,6 +216,8 @@ class Settings(Schema):
                 or not set(route.members) <= self.targets.keys()
             ):
                 raise ValueError(f"{key}: choose distinct existing integrations")
+            for member, model in route.member_models.items():
+                self.targets[member].with_model(model)
             for member, overrides in route.member_effort.items():
                 try:
                     self.targets[member].check_effort(overrides)
@@ -240,6 +283,12 @@ def save(settings):
     write_json(CONFIG, data)
 
 
+def remove_grants(policy, key):
+    for pin in list(policy["workers"]):
+        if pin.partition("@")[0] == key:
+            del policy["workers"][pin]
+
+
 def edit_entry(settings, group, original, key, data):
     """Return a validated route or integration edit without changing the open catalog."""
     if group not in ("routes", "targets"):
@@ -257,8 +306,8 @@ def edit_entry(settings, group, original, key, data):
         raise ValueError("Update the panel before editing an integration with a proxy setting.")
     if group == "routes":
         # An older UI can omit fields it cannot decode. Never silently clear them.
-        for field in ("member_effort", "public_instructions"):
-            if entries[original][field] and field not in data:
+        for field in ("member_effort", "public_instructions", "member_models"):
+            if entries[original].get(field) and field not in data:
                 raise ValueError("Update the panel before editing a portable route.")
     entries[original] = data
     if key != original:
@@ -267,11 +316,11 @@ def edit_entry(settings, group, original, key, data):
         }
         if group == "targets":
             for policy in values["policies"].values():
-                policy["workers"].pop(original, None)
+                remove_grants(policy, original)
             for route in values["routes"].values():
                 route["members"] = [key if m == original else m for m in route["members"]]
-                for field in ("review_roles", "member_effort"):
-                    mapping = route[field]
+                for field in ("review_roles", "member_effort", "member_models"):
+                    mapping = route.get(field, {})
                     if original in mapping:
                         mapping[key] = mapping.pop(original)
     return Settings.model_validate(values)

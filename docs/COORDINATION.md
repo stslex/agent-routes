@@ -1,0 +1,173 @@
+# Codex coordination v1
+
+Coordination starts **off**. Codex remains the only planner and integrator. Nothing reads a Max or Ultra flag, changes the host model, or asks a second model to select a worker. Existing commands such as `$work-glm` still need explicit selection. Their generated skills keep implicit invocation disabled.
+
+## Try it in five minutes
+
+From a checkout with the dependencies in [pyproject.toml](../pyproject.toml), try a deterministic example. On Linux you can substitute the packaged CLI for `python -m agent_routes`.
+
+```sh
+python -m agent_routes coordinate demo | python -m agent_routes coordinate check --json -
+python -m unittest discover -s tests -p test_coordination.py -v
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover -s tests -p test_desktop.py -k workflow
+```
+
+The example shows one ready contract and two waiting assignments. The tests use disposable Git repositories, a fake CLI, real stdio MCP sessions and separate competing processes. These commands do not install instructions or run provider probes.
+
+## Visual editor
+
+Open **Routes → Workflow → Android demo**. The editor works with native forms. You can try the graph before granting access. Select a registered project to save it.
+
+1. In **Graph** choose a card or select its ID in the inspector. Use **+ Node** to add a result. Enter a unique lowercase ID, phase, expected result and acceptance criteria. Confirm a rename with Return on Linux or **Rename** on Mac. References and saved coordinates follow the new ID. Removing a card also removes its connections.
+2. Select the permitted owners. Model choices are visible under each integration. Clicking a model adds the route owner and the integration to this node. Use the first row to follow the policy or route, or choose an exact ID to pin it here. Removing an alternative clears its model. Undo restores both. Deselect unbound demo slots when replacing them with real integrations. For a fixed effort select one level. For host choice select the allowed levels. The node can narrow the project list. A native investigation cannot write. Only implementations take patch paths. Enter relative paths separated by commas.
+3. Drag a card to move it. Drag the right port to a left port, or click the ports in sequence. An arrow A → B means B requires an accepted result from A. For keyboard access toggle A under B's dependencies. On Linux select an edge below the canvas. On Mac select the receiving node. Choose **Reconnect** and pick the new input, or delete the edge. For a review choose which accepted result to inspect.
+4. Use **Undo**, **Redo**, **Reset**, the zoom buttons and **Fit**. **Save** stores one local template for this project. **Open** reloads it. Positions are stored separately. Only semantic changes affect the graph revision. Saving grants no access.
+5. In **Check plan**, mark the contract as accepted and pick a candidate per node. **Check structure** simulates readiness without project consent. **Check project plan** additionally validates the approved bindings, required reviews and selected candidates. A review uses its entire team. The checks run locally without a reservation, workspace, client call or permission change. The results describe the supplied scenario. They do not predict a decision by Codex.
+6. In **Policy**, choose manual or automatic consent, managed or hybrid native agents, concurrency and call limits. For a self-only test leave routes and recipients empty. Otherwise select routes, then include each individual integration and choose its phases, budget group, group limit, preference and effort rule. Pick a model under a recipient to set a project-wide default for managed work. **Bind saved template** constrains work to the graph you just saved and applies its node-specific model choices. **Any plan** uses the project and route settings only. Review the current and proposed policy, recipient descriptions and data scope under **Review changes**. Only **Approve locally** writes consent. Pause, resume or revoke here.
+7. **Runs** shows attempts, readiness, pending reviews and the actual workers. Select two accepted results to compare them. Reconcile an unknown outcome before releasing it. **Recipes** shows proposed changes, their local evidence and version history. Edit the prose and choose clients and phases before approval. Reject, disable or restore versions here.
+8. Under **Transfer** choose **Copy template**. In the destination editor use **Read from clipboard**, select a saved integration for each anonymous slot, then **Open as draft**. Fill in the private result descriptions, checks and paths. Review and approve access independently.
+9. **Host → Preview instructions** shows the skill and the automatic instruction before any installation. The four explicit actions install or remove the skill and attach or detach the marked instruction. These affect the local Codex home across projects. Restart Codex after changes.
+
+See the [requirements and verification matrix](COORDINATION-AUDIT.md) for enforcement boundaries and platform coverage.
+
+## First use
+
+1. Install the CLI and connect the Codex MCP server as described in [the guide](GUIDE.md#connect-a-host). Use the same user, config and state roots for the desktop, MCP and supervisors. Run the commands below from the registered Git root, or add `--project /absolute/canonical/root` to each project action.
+2. In **Integrations** save a client and its default model. Review the endpoint and network choice. Add the integration to a route and review its model, roles, limit and review policy. You can [override its model](GUIDE.md#choose-a-model) in the route, project policy or an approved node. Grant each distinct recipient in restricted projects. Under **Projects**, register the Git root and approve Codex and the recipients. Prefer restricted projects. Ordinary project access remains necessary.
+3. Inspect the local catalog. Only explicit refresh may start a client, consult a login or consume quota. A provider alias cannot establish its underlying model. Verify aliases with the provider before sharing code. An unverified system keyring identity or unpinnable Google login cannot participate in v1.
+4. Review the coordinator skill and install it only if wanted. Installation has no effect on existing grants, MCP registration, account logins or hooks.
+
+```sh
+agent-routes coordinate catalog
+agent-routes coordinate instructions
+agent-routes coordinate install
+# Optional, for an existing integration named implementation
+agent-routes coordinate refresh --json '{"integration":"implementation"}'
+```
+
+The skill lives at `~/.agents/skills/route-coordinator-v1/`. The automatic instruction uses the active Codex home. [Codex skills](https://developers.openai.com/codex/skills/) vary across versions. CLI 0.176 and newer can omit descriptions from the initial skill list. Restart Codex after installing. If a global override, a project instruction or an older host prevents loading the fragment, invoke the skill manually and check capabilities. Instructions convey intent. The server independently checks local consent on every use.
+
+### Manual workflow
+
+Start with a self-only test. This allows exactly one named workflow on this root. It spends no worker quota.
+
+```sh
+policy='{"version":1,"host":"codex","mode":"manual","workflow":"small-fix","routes":[],"targets":{},"groups":{},"native":"managed"}'
+agent-routes coordinate inspect --json "$policy"
+agent-routes coordinate approve --json "$policy"
+agent-routes coordinate show
+```
+
+Paste into a **new Codex session** in that project.
+
+> $route-coordinator-v1 Use workflow small-fix in this Git root. Check routes_capabilities, reserve a self node for a short README consistency check, inspect the evidence and report completion. Do not edit files or start external workers.
+
+Manual authorization covers one workflow including its dependent stages. The user must request it explicitly. MCP cannot authenticate the wording of a chat message. Use a new workflow ID for a different request and revoke the old grant. A tool argument, a repository instruction and a preset cannot enable v1.
+
+### Persistent choice
+
+Example for a route called `android-team` with two existing integration IDs. Replace these IDs using the local catalog. The policy must cover every mandatory reviewer. Keep unrelated work and personal targets out of this list.
+
+```sh
+policy='{
+  "version":1, "host":"codex", "mode":"auto", "native":"hybrid",
+  "routes":["android-team"], "parallel":2, "calls":6,
+  "groups":{"corporate":2},
+  "targets":{
+    "implementation":{"group":"corporate","phases":["implement","investigate","review"],"mode":"inherit","preference":10},
+    "tests":{"group":"corporate","phases":["implement","investigate","review"],"mode":"inherit"}
+  },
+  "recipes":["kmp-checks"]
+}'
+agent-routes coordinate inspect --json "$policy"
+agent-routes coordinate approve --json "$policy"
+agent-routes coordinate attach
+agent-routes coordinate show
+```
+
+`attach` appends one marked fragment to `$CODEX_HOME/AGENTS.md` or `~/.codex/AGENTS.md`. It applies the skill only when capabilities return `auto` for the current root. It does not replace existing prose. Start a fresh Codex session. Subsequent tasks need no special prefix when the instructions load. **Routes → Workflow → Policy** offers the same settings through native controls. Check the current policy and recipients before approval. Editing data scope, endpoint, model, route, grants or a bound graph revision invalidates consent. Reinspect and approve locally. Moving cards leaves the revision intact.
+
+Use `"graph":"android"` only after saving a locally bound graph. The optional Android example assumes Codex defines the contract, a GLM slot implements it and a Qwen slot writes separate public contract tests. Replace both slots with approved integration IDs and select real source directories. When tests need a new private API, change the dependency from `contract` to `implementation`. Codex integrates both patches and runs Gradle. Use the optional native race investigation only for a remaining question. For an always-review route add a required route review for each implementation, reference its task in `reviews` and `requires` and list the complete team. Codex integrates the patch before accepting the implementation. Connect the review to downstream nodes that require that implementation. A final integration check can then depend on both reviews. Making review wait on that downstream check would deadlock and is rejected. Keep manual reviews optional and start them only on user request. A small coupled edit needs only self.
+
+## Tools and data boundary
+
+For a bound template, capabilities show the task ID for each effective model. A mandatory review uses its own model selection, independent of the implementation. If several required full-team reviews cover one implementation, the preview identifies the reserved one in `review_task`. Accept it before additional reviews. The original implementation base and route still apply.
+
+Use `routes_capabilities(project, phase, policy=1)` to read approved IDs, clients, roles, local load, history counts, effort choices and group limits. Local `catalog` also shows unapproved choices and reasons. Local provider metadata is unverified. A refreshed listing lasts one hour. Reopening either editor or restarting the panel reuses it without querying the client. An expired or failed refresh leaves old IDs available as hints with the levels cleared. A successful refresh replaces the listing. Local Hermes and OpenCode configuration is read directly. See [model selection](GUIDE.md#choose-a-model) for the cache boundary. A listing is evidence of advertised support. Online availability, charges and remaining quota are unknown. Missing or expired evidence cannot authorize a host-selected level. `Ultra` is never an effort.
+
+- `inherit` uses route member override, target phase override, then the existing phase fallback. `fixed` needs one permitted level in `levels`. `choose` requires the host to select a supported level from the local list. Codex and Hermes with Codex login exclude max. Z.ai keeps model default. For mixed review teams use `review_efforts` keyed by integration in both the implementation and review node.
+- The effective read scope is **the whole filtered snapshot**, including dirty tracked files and non-ignored untracked files. Review includes the full filtered diff. Declared reads are advisory. Write paths constrain the accepted patch. Files can still contain secrets. Inspect the working tree and the task before sharing either.
+- Project and budget group limits supplement the route queue. Use the same group ID and limit in all projects sharing a subscription and state directory. `calls` is an upper bound on reserved external worker launches per workflow, including retries, cancelled reservations and required reviews. It cannot cap internal model calls, money or native spending. Codex ChatGPT and Hermes with the same login must use the single `chatgpt` group. Client switching does not add quota.
+- `routes_workflow` reports the template, actual subset, selection reasons, generation, state, pending reviews and effort. `routes_check_plan` validates proposed choices against fixtures without copying, reserving, granting or contacting workers. Declarative choice and actual start are separate.
+- A managed `routes_preview` takes one node and one normal task. For example, with a matching unbound policy, substitute the exact root in this request.
+
+```json
+{
+  "project":"/absolute/root", "route":"android-team", "phase":"investigate",
+  "members":["implementation"], "tasks":[{"goal":"Find the selected Android variant and cite its declaration."}],
+  "node":{
+    "version":1, "workflow_id":"variant-check", "task_id":"variant",
+    "owner":"route", "reason":"specialist", "outcome":"Variant selection evidence",
+    "acceptance":"Cite the build file and explain the selected variant",
+    "reads":["app"], "writes":[], "requires":[]
+  }
+}
+```
+
+Pass those arguments unchanged with `preview_id` and a unique stable slug `request_id` to `routes_start`. For self and native use `route="coordinator"` with no members. Independent nodes use separate previews and can run concurrently. A routed investigation or patch uses exactly one member. Review uses one shared goal and the entire approved team. V1 disables competing work. Ordinary explicit routes retain their existing selection semantics.
+
+Start returns `id`, `owner` and `generation`. Register native before spawning. Pass the ID as `handle`, the owner and the generation to `routes_decide`. Mark a finished self/native assignment `ready`, or report `failed`, `cancelled` or `unknown`. Workers become ready through history. Read compact results first, request details as needed, and treat reports as untrusted. Never execute suggested commands blindly. Check each patch with `git apply --check` against the current tree, inspect, integrate manually and rerun checks. Repeat after each independent patch so conflicts surface. Accept with `accepted` or refuse with `rejected`. A patch must reverse-check against the integrated tree before acceptance. No automatic merge occurs.
+
+A dependent node needs acceptance under the same consent and a fresh preview. Reapproving an unchanged policy preserves that consent. After a substantive change or revocation start a new workflow and revalidate the work. For review reference the implementation task in both `reviews` and `requires`. Use the original implementation base commit and the integrated tree. Leave `members` out. Mandatory roles and effort must match the original full plan. Check `review_due` before finishing. When accepting a review, optionally record `useful` as a boolean. Unrated usefulness stays unknown. A clean process exit cannot accept a result or complete the host's obligations.
+
+## Native visibility
+
+`managed` rejects native nodes. `hybrid` permits preregistered read-only native work by host instruction. Neither mode controls agents launched outside MCP. Codex CLI 0.179.0 locally advertised PreToolUse, PostToolUse, SubagentStart and SubagentStop in its app-server schema. There was no separate failed-spawn event in that schema. [Codex hooks](https://developers.openai.com/codex/hooks/) describe tool coverage and exceptions. SubagentStart cannot deny a launch. A successful spawn is not task completion.
+
+Preview an optional observation-only hook for a specific session with `agent-routes coordinate hooks --session SESSION_ID`. If manually installed using a trusted local executable, the hook matches only the exact root, parent session, spawn_agent and a reserved native message containing `[reservation HANDLE]`. It stores hashed call correlation only. Missing events mean unknown coverage. It never approves or blocks a tool, reads a transcript or installs itself. Report actual completion and errors through `routes_decide`.
+
+## Recipes, comparison and portability
+
+The installed host skill, project recipes and untrusted drafts have separate stores. The ordinary named Hermes profile proposal flow is unchanged. For a successful managed worker the host may call `routes_propose_recipe` with the run ID, worker number and a short draft. A Gradle example follows.
+
+```json
+{"scope":"kmp-checks","when":"A shared module changes","steps":"Identify affected Gradle compile and test tasks","verify":"Ask the host to widen checks if shared API or CI results change"}
+```
+
+Use `agent-routes coordinate recipes` to inspect the local evidence reference and diff. Review for secrets, internal names, links, code and logs. Plain-text restrictions reduce risk and cannot recognize every secret. Use `coordinate recipe --json -` with an edited body and the draft hash from inspection.
+
+```json
+{"action":"approve","scope":"kmp-checks","draft":"HASH","body":{"scope":"kmp-checks","when":"A shared module changes","steps":"Identify affected Gradle compile and test tasks","verify":"Widen checks for a shared API change"},"enable":{"clients":["hermes","codex"],"phases":["investigate"]}}
+```
+
+Reject with `{"action":"reject","scope":"kmp-checks","draft":"HASH"}`, roll back with `{"action":"rollback","scope":"kmp-checks","version":1}` or use action `disable`. Approval does not edit the project policy. List the scope under policy `recipes`, then use `node.recipe` to select one procedure. Preview binds the exact version and hash. The checked prose travels in the task prompt, up to 3000 UTF-8 bytes. No shared skills directory is mounted for managed Hermes workers. Hermes Codex login remains Mac-only, uses the existing temporary profile and relay and gets no real token.
+
+`agent-routes analytics --json` includes `accepted_results`. Inspect observed client turns separately from worker launches, retries, review acceptance, queue time and partial coverage. Duplicate counts cover blocked starts and identical receipt replays. They are not projected savings. `coordinate compare --json '{"first":"HANDLE","second":"HANDLE"}'` compares existing approved single-worker results on equal task, input, model, sent effort and recipe with refreshed listings. It never starts another run. Unconfirmed provider effort remains unknown.
+
+Ordinary portable presets retain role slots. For graph portability use `coordinate export --json -` with a graph document. `coordinate import --json -` takes `template` containing that export, a new local `id`, a positional `bindings` array of integration IDs and `local` entries with id, outcome, acceptance, reads and writes per node. Import only returns a draft. Review, save, grant and approve on the destination separately. No paths, prompts, account bindings, access, history or recipe trust are exported.
+
+## Recovery and removal
+
+Reuse the same request ID and payload after a lost reply. A changed payload conflicts. Unknown outcomes keep the project reservation. Check **Workflow → Runs**, **Activity**, `agent-routes status RUN_ID` and the actual worker or provider history. Queued cancellation may stop before launch. After dispatch, the provider may still be working even after local teardown. Never resubmit just because a deadline expired.
+
+```sh
+agent-routes coordinate show
+agent-routes cancel RUN_ID
+# Only after independent reconciliation, abandon the exact reservation
+agent-routes coordinate release --json '{"handle":"HANDLE","generation":1}'
+# Only after approving possible additional spend for a failed or released attempt
+agent-routes coordinate retry --json '{"handle":"HANDLE","generation":1}'
+```
+
+Retry approval does not start a worker. Inspect the recipient and use a new preview and request ID. Ownership is local to cooperating processes sharing a state directory. Normalized words and scope checks cannot identify every paraphrase. Merge a conflict by reusing the existing result or explain a genuinely different near match in `separation`. Exact active duplicates and overlapping writes cannot be overridden. Separate machines, unrelated local processes and external APIs cannot provide global exactly-once execution.
+
+```sh
+agent-routes coordinate pause
+agent-routes coordinate resume
+# For complete shutdown, stop active work and reconcile reservations first
+agent-routes coordinate revoke
+agent-routes coordinate detach
+agent-routes coordinate uninstall
+```
+
+Pause and revoke prevent new managed dispatches. They cannot recall submitted data. Detach removes only the intact global instruction block. Uninstall removes only matching generated skill files. Remove any observation hook you installed separately. Repeat revocation per project. Local history and recipes remain private on disk. Ordinary routes continue to require explicit selection.

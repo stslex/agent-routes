@@ -1,0 +1,111 @@
+{
+  "graph": {
+    "version": 1,
+    "id": "android",
+    "nodes": [
+      {
+        "id": "contract",
+        "outcome": "Codex defines the public KMP contract",
+        "acceptance": "Report evidence, checks and remaining uncertainty.",
+        "phase": "investigate",
+        "owners": [
+          "self"
+        ],
+        "alternatives": [],
+        "requires": [],
+        "reads": [],
+        "writes": [],
+        "effort": "inherit",
+        "levels": [],
+        "reviews": null,
+        "optional": false
+      },
+      {
+        "id": "implementation",
+        "outcome": "Implement the agreed behavior",
+        "acceptance": "Report evidence, checks and remaining uncertainty.",
+        "phase": "implement",
+        "owners": [
+          "route"
+        ],
+        "alternatives": [
+          "glm-slot"
+        ],
+        "requires": [
+          "contract"
+        ],
+        "reads": [],
+        "writes": [
+          "shared/src/commonMain"
+        ],
+        "effort": "inherit",
+        "levels": [],
+        "reviews": null,
+        "optional": false
+      },
+      {
+        "id": "tests",
+        "outcome": "Test the public contract independently",
+        "acceptance": "Report evidence, checks and remaining uncertainty.",
+        "phase": "implement",
+        "owners": [
+          "route"
+        ],
+        "alternatives": [
+          "qwen-slot"
+        ],
+        "requires": [
+          "contract"
+        ],
+        "reads": [],
+        "writes": [
+          "shared/src/commonTest"
+        ],
+        "effort": "inherit",
+        "levels": [],
+        "reviews": null,
+        "optional": false
+      },
+      {
+        "id": "integrate",
+        "outcome": "Codex checks patches and runs Gradle",
+        "acceptance": "Report evidence, checks and remaining uncertainty.",
+        "phase": "investigate",
+        "owners": [
+          "self"
+        ],
+        "alternatives": [],
+        "requires": [
+          "implementation",
+          "tests"
+        ],
+        "reads": [],
+        "writes": [],
+        "effort": "inherit",
+        "levels": [],
+        "reviews": null,
+        "optional": false
+      },
+      {
+        "id": "race",
+        "outcome": "Inspect the remaining race question",
+        "acceptance": "Report evidence, checks and remaining uncertainty.",
+        "phase": "investigate",
+        "owners": [
+          "native"
+        ],
+        "alternatives": [],
+        "requires": [
+          "integrate"
+        ],
+        "reads": [],
+        "writes": [],
+        "effort": "inherit",
+        "levels": [],
+        "reviews": null,
+        "optional": true
+      }
+    ]
+  },
+  "layout": {}
+}

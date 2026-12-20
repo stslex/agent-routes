@@ -229,4 +229,17 @@ final class ModelPickerTests: XCTestCase {
         target.kind = "codex"
         XCTAssertFalse(ModelRules.canSave(target, choice: nil, routes: [:], member: nil))
     }
+
+    func testCacheRefreshDropsRemovedModelsAndOldLevels() {
+        let lookup = ModelLookup(target: Integration(), session: UUID(), revision: UUID())
+        var state = ModelPickerState()
+        let local = state.begin(lookup, refresh: false)
+        state.finish(local, result: .success(ModelDiscovery(
+            choices: [choice("old"), choice("same", levels: ["low"])], reason: "", cache: "fresh")))
+        let refresh = state.begin(lookup, refresh: true)
+        state.finish(refresh, result: .success(ModelDiscovery(
+            choices: [choice("same")], reason: "Timeout", cache: "expired")))
+        XCTAssertNil(state.choice(for: "old"))
+        XCTAssertEqual(state.choice(for: "same")?.levels, [])
+    }
 }

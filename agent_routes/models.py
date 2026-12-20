@@ -5,8 +5,12 @@ import json
 import os
 import re
 import signal
+import sys
 import tempfile
+import time
+import tomllib
 from contextlib import suppress
+from pathlib import Path
 
 import yaml
 
@@ -71,10 +75,17 @@ async def _catalogue(process):
 
 
 async def _codex():
-    # Keep the CLI's existing login in place. Never call login, auth export or thread/start.
+    # Worker Codex ignores user config. Use the same provider for model/list, never a
+    # custom endpoint, plugin or MCP entry from the coordinator's config.toml.
     with tempfile.TemporaryDirectory() as cwd:
         env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "USER", "TMPDIR") if k in os.environ}
-        env["CODEX_HOME"] = str(clients.codex_home())
+        isolated = Path(cwd) / ".codex"
+        isolated.mkdir(mode=0o700)
+        auth = clients.codex_home() / "auth.json"
+        if auth.is_file():
+            with os.fdopen(os.open(auth, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+                config.atomic(isolated / "auth.json", stream.read())
+        env.update(HOME=cwd, CODEX_HOME=str(isolated))
         async with asyncio.timeout(DEADLINE):
             process = await asyncio.create_subprocess_exec(
                 discovery.command("codex"), "app-server", cwd=cwd, env=env, start_new_session=True,
@@ -135,8 +146,8 @@ def _opencode(kind):
                 continue
 
 
-def discover(kind, *, profile="default", codex_login=False, google_login=False, refresh=False):
-    """No cross-account cache. Each call reads the current profile or global configuration."""
+def _read(kind, *, profile="default", codex_login=False, google_login=False, refresh=False):
+    """Read the current profile. Client probes are strictly opt-in."""
     rows, reason = {}, ""
     try:
         if kind == "codex" or kind == "hermes" and codex_login:
@@ -163,3 +174,222 @@ def discover(kind, *, profile="default", codex_login=False, google_login=False, 
     if not rows and not reason:
         reason = "No local models found. Check the client settings or enter an ID manually."
     return {"choices": list(rows.values()), "reason": reason}
+
+
+TTL = 3600
+
+
+def _identity(path):
+    try:
+        info = os.stat(path)
+        return [str(path), info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size]
+    except OSError:
+        return [str(path)]
+
+
+def _listing_path(kind, profile, codex_login, google_login):
+    from .permissions import digest
+
+    client = "codex" if codex_login else kind
+    context = ["isolated-v1", sys.platform, str(config.HOME), kind, profile if kind == "hermes" else "", codex_login,
+               google_login, _identity(discovery.which(client) or "")]
+    if client == "codex":
+        context.append(_identity(clients.codex_home() / "auth.json"))
+    elif sys.platform == "linux":
+        context.append(_identity(config.HOME / ".config/antigravity/credential-user-scope"))
+    elif google_login:
+        context.append(_identity(config.HOME / "Library/Application Support/Antigravity/credential-user-scope"))
+        context.append(_identity(config.HOME / "Library/Keychains/login.keychain-db"))
+    else:
+        # Keep the credential out of the filename, cache payload and response.
+        context.append(os.getenv("GEMINI_API_KEY", ""))
+    return config.CONFIG.parent / "model-cache-v1" / (digest(context) + ".json")
+
+
+def _cached(path):
+    try:
+        if path.is_symlink() or path.stat().st_size > 4_000_000:
+            return [], ""
+        data = json.loads(path.read_bytes())
+        age = time.time() - data["time"]
+        rows = []
+        for r in data["rows"]:
+            if r["source"] not in ("listing", "saved", "confirmed") or not isinstance(r["levels"], list):
+                raise ValueError("Malformed catalog")
+            rows.append(_choice(r["id"], r["source"], r.get("name"),
+                                [v for v in ("none", "minimal", *LEVELS, "default") if v in r["levels"]]))
+        return rows, "fresh" if 0 <= age < TTL else "expired"
+    except ERRORS:
+        return [], ""
+
+
+def _codex_hints():
+    """Use a local client cache as ID hints only, never as capability evidence."""
+    root = clients.codex_home()
+    path = root / "models_cache.json"
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 4_000_000:
+            return
+        if (root / "auth.json").stat().st_mtime_ns > path.stat().st_mtime_ns:
+            return
+        preferences = root / "config.toml"
+        if preferences.exists():
+            data = tomllib.loads(preferences.read_text())
+            if data.get("model_provider", "openai") != "openai":
+                return
+        rows = json.loads(path.read_bytes())["models"]
+        if not isinstance(rows, list):
+            return
+        for row in rows:
+            if not isinstance(row, dict) or row.get("visibility") != "list" or row.get("hidden"):
+                continue
+            try:
+                yield _choice(row.get("slug"), "hint", row.get("display_name"))
+            except ValueError:
+                continue
+    except ERRORS:
+        return
+
+
+def discover(kind, *, profile="default", codex_login=False, google_login=False, refresh=False):
+    """Reuse the last explicit listing across editors. Local files are always read directly."""
+    opts = {"profile": profile, "codex_login": codex_login, "google_login": google_login}
+    if kind not in ("agy", "codex") and not codex_login:
+        return _read(kind, **opts, refresh=refresh)
+    path = _listing_path(kind, **opts)
+    result = _read(kind, **opts, refresh=refresh)
+    if path != _listing_path(kind, **opts):
+        return {"choices": [], "reason": "Login or client changed. Reopen the model list."}
+    cached, state = _cached(path)
+    if refresh:
+        listing = [r for r in result["choices"] if r["source"] in ("listing", "confirmed")]
+        success = bool(listing and not result["reason"])
+        if success or cached:
+            try:
+                config.write_json(path, {"time": time.time() if success else -1,
+                                         "rows": listing if success else cached})
+            except OSError:
+                result["reason"] = "Could not save the model cache."
+        if success:
+            return {**result, "cache": "refreshed"}
+        state = "expired"
+    if not cached:
+        if not refresh and (kind == "codex" or codex_login):
+            choices = {row["id"]: row for row in result["choices"]}
+            for hint in _codex_hints():
+                choices.setdefault(hint["id"], hint)
+            if choices:
+                return {"choices": list(choices.values()), "reason": ""}
+        return result
+    rows = {r["id"]: r for r in result["choices"] if r["source"] == "saved"}
+    for row in cached:
+        if row["id"] in rows:
+            row["savedDefault"] = True
+        if state != "fresh":
+            row["levels"] = []
+        rows[row["id"]] = row
+    return {"choices": list(rows.values()), "reason": result["reason"] if refresh else "", "cache": state}
+
+
+def _cache_path(key, target):
+    from . import permissions
+
+    recipient = permissions.resolve(key, target)
+    if not recipient.fingerprint or recipient.issue:
+        raise ValueError("Check the integration and its login before refresh.")
+    if target.kind in ("codex", "agy") or target.codex_login:
+        return _listing_path(target.kind, target.profile, target.codex_login, target.google_login)
+    client = discovery.which("opencode" if target.kind == "zai" else target.kind)
+    signature = [key, target.model_dump(), recipient.fingerprint, client]
+    if target.kind == "hermes":
+        signature.append(_identity(discovery.hermes_profile(config.HOME, target.profile) / "config.yaml"))
+    else:
+        signature.append(_identity(clients.opencode_path()))
+    if client and os.path.isfile(client):
+        signature.append(os.stat(client).st_mtime_ns)
+    return config.CONFIG.parent / "model-cache-v1" / (permissions.digest(signature) + ".json")
+
+
+def refresh_target(key):
+    """User action only. Keep successful catalog absence distinct from probe failure."""
+    target = config.load().targets[key]
+    path = _cache_path(key, target)
+    if target.kind == "agy":
+        result = agy_probe.probe(target, confirm=False)
+    else:
+        result = discover(target.kind, profile=target.profile, codex_login=target.codex_login, refresh=True)
+    if path != _cache_path(key, target):
+        raise ValueError("Destination changed during discovery.")
+    rows = [r for r in result["choices"] if r["source"] != "example"
+            and not ((target.kind == "codex" or target.codex_login) and r["source"] == "saved")]
+    if result["reason"] or not rows:
+        cached, _ = _cached(path)
+        if cached:
+            config.write_json(path, {"time": -1, "rows": cached})
+        return {"available": "unknown", "reason": result["reason"] or "No verified listing"}
+    config.write_json(path, {"time": time.time(), "rows": rows})
+    return {"catalog": rows, "available": "listed" if target.model in {r["id"] for r in rows} else "absent"}
+
+
+def evidence(key, target):
+    try:
+        saved, state = _cached(_cache_path(key, target))
+    except ERRORS:
+        saved, state = [], ""
+    if target.kind == "agy" and (target.google_login or sys.platform == "linux"):
+        # A keyring switch can be invisible to the filesystem. Only offer picker hints.
+        return {}, "unverified", "unknown"
+    if saved and state == "fresh":
+        row = next((r for r in saved if r["id"] == target.model), None)
+        return row or {}, "fresh", "listed" if row else "absent"
+    choices = _read(target.kind, profile=target.profile, codex_login=target.codex_login,
+                    google_login=target.google_login)["choices"]
+    row = next((r for r in choices if r["id"] == target.model and r["source"] != "example"), {})
+    return row, state or "local", "unknown"
+
+
+def _context(target):
+    return (target.kind, target.profile if target.kind == "hermes" else "default",
+            target.codex_login, target.google_login)
+
+
+def _saved(settings, context, editing=None):
+    """Match the client, profile and login. Saved IDs supply no provider evidence."""
+    keys = {k for k, t in settings.targets.items() if _context(t) == context}
+    for key, target in settings.targets.items():
+        if key in keys and key != editing:
+            yield target.model
+    for route in settings.routes.values():
+        for key, model in route.member_models.items():
+            if key in keys:
+                yield model
+
+
+def editor_choices(settings, listing, kind, profile, codex_login, google_login, editing=None):
+    if not settings:
+        return listing
+    context = (kind, profile if kind == "hermes" else "default", codex_login, google_login)
+    rows = {r["id"]: r for r in listing["choices"]}
+    for model in _saved(settings, context, editing):
+        rows.setdefault(model, _choice(model, "hint"))
+    if rows and listing["reason"].startswith("No local models found"):
+        listing = {**listing, "reason": "Showing saved IDs. Availability is unverified."}
+    return {**listing, "choices": list(rows.values())}
+
+
+def catalog(settings):
+    """Inline choices for saved integrations. Never contact an adapter on open."""
+    found, result = {}, {}
+    for key, target in settings.targets.items():
+        context = _context(target)
+        if context not in found:
+            listing = discover(context[0], profile=context[1], codex_login=context[2],
+                               google_login=context[3])
+            found[context] = editor_choices(settings, listing, *context)
+        listing = found[context]
+        rows = {target.model: _choice(target.model, "saved")}
+        for row in listing["choices"]:
+            if row["source"] != "example" and not (row["id"] == target.model and row["source"] == "hint"):
+                rows[row["id"]] = row
+        result[key] = {**listing, "choices": list(rows.values())}
+    return result

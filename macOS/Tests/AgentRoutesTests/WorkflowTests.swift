@@ -1,0 +1,74 @@
+import XCTest
+@testable import AgentRoutes
+
+final class WorkflowTests: XCTestCase {
+    func testRouteAndNodeModelPinsAreLocalAndRemovable() throws {
+        let old = #"{"name":"Team","members":["one"],"enabled":true,"limit":1}"#
+        var route = try JSONDecoder().decode(Route.self, from: Data(old.utf8))
+        XCTAssertTrue(route.member_models.isEmpty)
+        route.member_models["one"] = "provider/model"
+        let data = try JSONEncoder().encode(route)
+        XCTAssertEqual(try JSONDecoder().decode(Route.self, from: data), route)
+        route.removeMember("one")
+        XCTAssertTrue(route.member_models.isEmpty)
+
+        var step = WorkflowStep(id: "build")
+        step.chooseModel("provider/model", for: "one")
+        XCTAssertEqual(step.owners, ["self", "route"])
+        XCTAssertEqual(step.alternatives, ["one"])
+        let saved = try JSONEncoder().encode(step)
+        XCTAssertEqual(try JSONDecoder().decode(WorkflowStep.self, from: saved), step)
+        step.chooseModel("", for: "one")
+        XCTAssertNil(step.models)
+        step.chooseModel("another", for: "one")
+        step.owners = ["self"]
+        step.reconcileAlternatives()
+        XCTAssertTrue(step.alternatives.isEmpty)
+        XCTAssertNil(step.models)
+    }
+
+    func testFixtureAndRewiring() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../tests/fixtures/workflow.json")
+        let initial = try JSONDecoder().decode(WorkflowDocument.self, from: Data(contentsOf: file))
+        var history = WorkflowHistory()
+        history.edit { $0 = initial }
+        history.edit { $0.link("implementation", to: "tests") }
+        XCTAssertEqual(history.value.graph.nodes[2].requires, ["contract", "implementation"])
+        history.edit { $0.link("implementation", to: "race", replacing: "tests") }
+        XCTAssertEqual(history.value.graph.nodes[2].requires, ["contract"])
+        XCTAssertTrue(history.value.graph.nodes[4].requires.contains("implementation"))
+        history.edit { $0.link("implementation", to: nil, replacing: "race") }
+        XCTAssertEqual(history.value, initial)
+        history.undo()
+        XCTAssertNotEqual(history.value, initial)
+        history.redo()
+        let saved = try JSONEncoder().encode(history.value)
+        XCTAssertEqual(try JSONDecoder().decode(WorkflowDocument.self, from: saved), initial)
+    }
+
+    func testRenameAndRemoveMaintainLayoutReviewAndDependencies() {
+        let a = WorkflowStep(id: "build")
+        let b = WorkflowStep(id: "check", phase: "review", requires: ["build"], reviews: "build")
+        var doc = WorkflowDocument(graph: WorkflowGraph(nodes: [a, b]), layout: ["build": [71, 23]])
+        doc.replace("build", with: WorkflowStep(id: "compile"))
+        XCTAssertEqual(doc.graph.nodes.last?.requires, ["compile"])
+        XCTAssertEqual(doc.graph.nodes.last?.reviews, "compile")
+        XCTAssertEqual(doc.layout, ["compile": [71, 23]])
+        doc.replace("compile", with: nil)
+        XCTAssertTrue(doc.layout.isEmpty)
+        XCTAssertNil(doc.graph.nodes.last?.reviews)
+        XCTAssertEqual(doc.graph.nodes.last?.requires, [])
+    }
+
+    func testPolicyEditorKeepsSharedLimitsAndRoundTrips() throws {
+        var policy = WorkflowPolicy()
+        policy.set("one", recipient: WorkflowRecipient(group: "chatgpt"))
+        policy.groups["chatgpt"] = 2
+        policy.set("two", recipient: WorkflowRecipient(group: "chatgpt", model: "different"))
+        policy.set("one", recipient: nil)
+        XCTAssertEqual(policy.groups, ["chatgpt": 2])
+        let data = try JSONEncoder().encode(policy)
+        XCTAssertEqual(try JSONDecoder().decode(WorkflowPolicy.self, from: data), policy)
+    }
+}

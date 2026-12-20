@@ -199,33 +199,61 @@ def resolve(key, target, *, prepare=False):
     return recipient
 
 
+def label(target, dest):
+    parts = [target.name, target.model, dest.auth]
+    if target.kind == "hermes" and not target.codex_login:
+        parts.append(target.profile)
+    if dest.destination:
+        parts.append(dest.destination)
+    if dest.network:
+        parts.append(dest.local_network)
+    return " · ".join(parts)
+
+
 def recipients(settings, project=None):
-    """Settings editor choices. Never substitute a new pin for an existing grant."""
+    """Offer separate grants for each exact model. Never transfer an existing pin."""
+    choices = {k: (k, t) for k, t in settings.targets.items()}
+    policy = settings.policies.get(project)
+    if project:
+        from . import models, process
+
+        extra = {k: [r["id"] for r in v["choices"]] for k, v in models.catalog(settings).items()}
+        if process.paths(project)[0].is_file():
+            try:
+                for step in process.load(project).nodes:
+                    for key, model in step.models.items():
+                        if key in extra:
+                            extra[key].append(model)
+            except (OSError, ValueError):
+                pass  # An unreadable draft must not prevent revocation.
+        if policy:
+            for pin in policy.workers:
+                key, _, model = pin.partition("@")
+                if key in extra and model:
+                    extra[key].append(model)
+        for key, values in extra.items():
+            target = settings.targets[key]
+            for model in dict.fromkeys(values):
+                pin = f"{key}@{model}"
+                if model != target.model or policy and pin in policy.workers:
+                    try:
+                        choices[pin] = (key, target.with_model(model))
+                    except ValueError:
+                        continue
     result = {}
-    for key, target in settings.targets.items():
+    for pin, (key, target) in choices.items():
         dest = resolve(key, target)
-        parts = [target.name, target.model, dest.auth]
-        if target.kind == "hermes" and not target.codex_login:
-            parts.append(target.profile)
-        if dest.destination:
-            parts.append(dest.destination)
-        if dest.network:
-            parts.append(dest.local_network)
-        result[key] = {
-            "label": " · ".join(parts),
+        result[pin] = {
+            "label": label(target, dest),
             "fingerprint": dest.fingerprint,
             "issue": dest.issue or (
                 "Google login has no verifiable account ID for restricted access."
                 if target.google_login else ""
             ),
         }
-    if policy := settings.policies.get(project):
+    if policy:
         for key in policy.workers.keys() - result.keys():
-            result[key] = {
-                "label": key,
-                "fingerprint": "",
-                "issue": "Integration removed.",
-            }
+            result[key] = {"label": key, "fingerprint": "", "issue": "Integration removed."}
     return result
 
 
@@ -234,7 +262,7 @@ def denial(settings, project, key, recipient=None):
     if target.codex_login and sys.platform != "darwin":
         return "Hermes with Codex login requires macOS."
     if policy := settings.policies.get(project):
-        pin = policy.workers.get(key)
+        pin = policy.workers.get(target.grant_id(key))
         if not pin:
             return "Integration disabled in Projects."
         if recipient is None:
@@ -243,7 +271,7 @@ def denial(settings, project, key, recipient=None):
             return recipient.issue
         if target.google_login and not recipient.fingerprint:
             return "Cannot verify the Google account for restricted access. Choose a verifiable recipient."
-        if pin != recipient.fingerprint:
+        if recipient.fingerprint != pin:
             if recipient.network:
                 return "Recipient changed. Check the provider and connection, then renew access in Projects."
             return "Recipient changed. Review it in Projects."
@@ -287,6 +315,20 @@ def effort_issue(target, levels, recipient=None):
     return ""
 
 
+def _variant_issue(key, target, level):
+    if target.grant_id(key) == key:
+        return ""
+    from . import models
+
+    row, _, availability = models.evidence(key, target)
+    if availability == "absent":
+        return f"{target.model} is missing from the refreshed catalog."
+    levels = row.get("levels")
+    if levels and level != "default" and level not in levels:
+        return f"{target.model} supports {', '.join(levels)}. Check the route effort."
+    return ""
+
+
 def assess(settings, project, specs, *, prepare=False):
     """Resolve each integration once per batch, using the same grants for preview and launch."""
     result = {}
@@ -302,7 +344,9 @@ def assess(settings, project, specs, *, prepare=False):
         if blocked := denial(settings, project, key, item):
             item.issue = blocked
             item.denied = True
-        elif not item.issue and (problem := effort_issue(target, [spec["level"]], item)):
+        elif not item.issue and (problem := (
+            effort_issue(target, [spec["level"]], item) or _variant_issue(key, target, spec["level"])
+        )):
             item.issue = problem
         elif not item.issue and not discovery.which(
             "opencode" if target.kind == "zai" else target.kind

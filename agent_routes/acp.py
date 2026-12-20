@@ -84,6 +84,7 @@ class Agent:
         self.response = []
         self.after_tool = 0
         self.selected = {}
+        self.effort_sent = False
         self.options = []
         self.usage = {}
         self.tools = {}
@@ -179,6 +180,8 @@ class Agent:
             result = await self.call(
                 "session/set_config_option", sessionId=self.sid, configId=key, value=value
             )
+            if category == "thought_level":
+                self.effort_sent = True
             self.options = result.get("configOptions", [])
             current = next((i.get("currentValue") for i in self.options if i["id"] == key), None)
             if current != value:

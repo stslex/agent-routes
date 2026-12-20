@@ -1,5 +1,7 @@
 # Agent Routes user guide
 
+[Codex coordination v1](COORDINATION.md) is optional. Its manual and persistent permissions, workflow editor, recovery and removal are separate from the ordinary explicit route examples below.
+
 See the [quick start](../README.md) for your first review or the [macOS guide](MACOS.md) for the native app. The examples below use the `agent-routes` command. On macOS, substitute the [CLI inside the installed bundle](MACOS.md#window-and-background-behavior). On Linux, use the installed command or `./result/bin/agent-routes` after a Nix build.
 
 - [Linux setup](#run-locally-on-linux) · [Host registration](#connect-a-host) · [Project access](#preview-and-restrict-a-project)
@@ -156,7 +158,22 @@ In **Integrations**, choose effort separately for implementation, investigation 
 
 ## Choose a model
 
-Open **Integrations** and choose the client and login method. Pick a model or paste the exact ID into **Model ID**. An example is a starting point. A saved default comes from local configuration. A listing tells you what the client advertises. Only a successful selector check confirms the requested model and effort for that session. None of these guarantees remaining quota. Check all three phase efforts and any route overrides before saving.
+Open **Integrations** and choose the client and login method. Available IDs appear directly in the editor. Choose a row to set the default or paste an exact ID into **Model ID**. The overview lists other known IDs under the integration. Long lists in the editor scroll. In Qt, focus the list and use the arrow keys, Home or End.
+
+One integration can use different models for different work. Pick a model directly below its integration to add the member and set its model in one step. The first row restores inheritance. Selecting the current default by its exact ID instead keeps that ID even after the default changes.
+
+| Where you choose | What changes |
+| --- | --- |
+| **Integrations** | The default model for this client and login. |
+| **Routes → Edit route** | This member in this route. Review the phase efforts below the model. **Use integration** follows the integration default. |
+| **Workflow → Policy** | This project's managed assignments for the integration across permitted routes. **Use route** follows the selected route. |
+| **Workflow → Graph** | This node's choice for the integration. **Use policy** or **Use route** restores the inherited setting. Save the graph, choose **Bind saved template**, review and approve locally before using it. |
+
+For a managed run the most specific setting wins, starting with the node, then policy, route and integration. Ordinary explicit routes use only the last two. For instance, a quick investigation and a full review can share one integration and login while using distinct models. One member has one model in a given assignment. Separate integration IDs remain useful for parallel reviewers with different accounts, models or roles.
+
+In **Projects** grant the exact destination for each restricted project. An alternate model appears as `integration@model`. Changing a selector grants no access. Check the recipient, account, budget and effort in the preview. Renew affected workflow approvals after editing. Model pins are local and stay out of portable presets and templates.
+
+An example is a starting point. A saved default comes from local configuration. A listing tells you what the client advertises. Only a successful selector check confirms the requested model and effort for that session. None of these guarantees remaining quota. Check all three phase efforts and any route overrides before saving.
 
 | Worker | Where to get the ID |
 | --- | --- |
@@ -166,7 +183,11 @@ Open **Integrations** and choose the client and login method. Pick a model or pa
 | OpenCode | Use a compatible global `provider/model` entry. Keep all segments in nested IDs. |
 | Z.ai | Paste `zai-coding-plan/<id>` for the Coding Plan or `zai/<id>` for separate API billing. |
 
-Opening the form reads local settings only. Refresh may contact the account provider and consume quota. Manual IDs remain editable offline. For CLI output use `agent-routes models codex` or `agent-routes models hermes --profile default`. Add `--refresh` only when you intend to query the client. Discovery never sends the project or an inference prompt.
+Opening a list reads local settings and cached choices only. Before the first explicit listing, Codex can also show visible IDs from a compatible local `models_cache.json` as unverified hints. These hints provide no verified effort levels. If there are no other local IDs, use **Refresh models** in Integrations to request a listing where supported. After one successful **Refresh models**, both desktop editors reuse the list for an hour. Closing the form or restarting the panel does not discard it. Expired entries and the last successful IDs after a failed refresh remain selectable as hints without verified effort levels. A successful response removes obsolete listings. A saved or manually entered ID stays in the field.
+
+The private cache lives beside the catalog in `model-cache-v1`. Its lookup includes the client, platform, applicable profile, login mode, executable and local login markers. A Codex refresh runs App Server with a disposable home and the CLI's file-backed login so a custom provider in the host configuration cannot supply the worker listing. Antigravity keyring markers cannot establish the active account. Those choices are hints only. Named Hermes and OpenCode choices reflect their current local configuration.
+
+Refresh may contact the account provider and consume quota. Manual IDs remain editable offline. For CLI output use `agent-routes models codex` or `agent-routes models hermes --profile default`. Add `--refresh` only when you intend to query the client. Discovery never sends the project or an inference prompt.
 
 ## Retry one worker
 

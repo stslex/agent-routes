@@ -12,6 +12,15 @@ Item {
     readonly property var keys: page === 4 ? ["name", "timeout_minutes", "tray"] : Object.keys(catalog)
     readonly property var kinds: ["","route","integration","project","preferences","host"]
     readonly property bool preferences: page === 4
+    property var listings: ({})
+    function readModels() {
+        listings = page === 2 ? app.bridge.modelOptions() : ({})
+    }
+    onCatalogChanged: readModels()
+    Connections {
+        target: library.app.bridge
+        function onModelChoicesReady() { if (library.page === 2) library.readModels() }
+    }
     function targetEffort(item, phase) {
         const pe = item?.phase_effort
         if (pe && typeof pe === "object" && pe[phase]) return pe[phase]
@@ -24,7 +33,8 @@ Item {
             return (item.members || []).map(m => {
                 const name = cfg.targets[m]?.name ?? m
                 const role = specialized ? Skin.roleLabel(roles[m]) : ""
-                return role ? name + " (" + role + ")" : name
+                const model = item.member_models?.[m] || cfg.targets[m]?.model
+                return (role ? name + " (" + role + ")" : name) + (model ? " · " + model : "")
             }).join("    →    ")
         }
         if (page === 2) {
@@ -101,6 +111,7 @@ Item {
         }
         Row {
             anchors.right: parent.right; y: 23; spacing: 8
+            Button { objectName: "routes-workflow"; visible: library.page === 1; text: "Workflow"; onClicked: library.app.openWorkflow() }
             Button {
                 objectName: "routes-export-preset"
                 visible: library.page === 1
@@ -156,7 +167,8 @@ Item {
                     required property string modelData
                     required property int index
                     readonly property var dataRow: library.catalog[modelData] ?? ({})
-                    width: contents.width; height: library.page === 1 ? 103 : 86
+                    width: contents.width
+                    height: library.page === 1 ? 103 : 86 + (alternatives.visible ? alternatives.implicitHeight + 10 : 0)
                     text: library.title(dataRow,modelData) || ""
                     onClicked: library.app.edit(library.preferences ? "" : modelData)
                     background: Rectangle {
@@ -190,11 +202,22 @@ Item {
                         color: Skin.quiet; font.pixelSize: 12; elide: Text.ElideMiddle; showFull: true
                         text: library.describe(entry.dataRow,entry.modelData)
                     }
+                    Type {
+                        id: alternatives
+                        objectName: "library-models-" + entry.modelData
+                        x: 46; y: 73; width: parent.width - x - 40
+                        visible: library.page === 2 && !!text
+                        wrapMode: Text.Wrap
+                        elide: Text.ElideNone
+                        mono: true; color: Skin.quiet
+                        text: (library.listings[entry.modelData]?.choices || [])
+                            .filter(c => c.id !== entry.dataRow.model).map(c => c.id).join("   ·   ")
+                    }
                     Column {
                         id: meta
                         width: Math.min(parent.width * .55,
                             Math.max(library.page === 2 ? 270 : 220, parent.width * .38))
-                        anchors.right: parent.right; anchors.rightMargin: 40; anchors.verticalCenter: parent.verticalCenter
+                        anchors.right: parent.right; anchors.rightMargin: 40; y: ((library.page === 1 ? 103 : 86) - height) / 2
                         spacing: 7
                         Type {
                             objectName: "library-value-" + library.group + "-" + entry.modelData

@@ -17,6 +17,11 @@ def main():
         return serve()
     parser = argparse.ArgumentParser(prog="agent-routes")
     sub = parser.add_subparsers(dest="action", required=True)
+    management = sub.add_parser("coordinate", help="Local Codex v1 management")
+    if sys.argv[1:2] == ["coordinate"]:
+        from . import coordinator
+
+        coordinator.cli(management)
     register = sub.add_parser("register")
     register.add_argument("--command", help="Stable absolute launcher path")
     serve = sub.add_parser("mcp")
@@ -68,6 +73,12 @@ def main():
             p.add_argument("worker", type=int, nargs="?")
     args = parser.parse_args()
     action = args.action
+    if action == "coordinate":
+        try:
+            print(json.dumps(coordinator.run(args), indent=2, ensure_ascii=False))
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            parser.error(str(exc)[:280])
+        return
     if action == "preview":
         from .panel import preview
 

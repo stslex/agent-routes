@@ -292,6 +292,9 @@ class Completions(BaseHTTPRequestHandler):
                 json.dumps(data).encode(),
                 headers,
             )
+            if meter and getattr(meter.emit, "managed", False) is True:
+                effort = self.server.level if self.server.level != "default" else "omitted"
+                meter.loop.call_soon_threadsafe(lambda: meter.emit("effort", sent=effort))
             # HTTPConnection detaches its socket on Connection: close. The
             # response still owns a readable file on the same descriptor.
             sock = conn.sock

@@ -33,6 +33,24 @@ Rectangle {
         presets.shown = false
         analytics.open()
     }
+    Workflow { id: workflow; app: root }
+    function openWorkflow() { workflow.open() }
+    property bool returnToWorkflow:false
+    function workflowSettings(group,key) {
+        workflow.close()
+        page=group==="targets" ? 2 : 3
+        edit(key)
+        returnToWorkflow=editor.shown
+    }
+    Connections {
+        target:editor
+        function onShownChanged() {
+            if(!editor.shown && root.returnToWorkflow) {
+                root.returnToWorkflow=false
+                Qt.callLater(()=>{ root.page=1; workflow.open() })
+            }
+        }
+    }
     function openBulk() { bulk.open() }
     onPageChanged: {
         if (bulk.shown && !bulk.busy) bulk.shown = false

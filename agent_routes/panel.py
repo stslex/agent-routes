@@ -163,7 +163,7 @@ def update_entry(values, group, key, operation, data):
             values["policies"].pop(key, None)
         elif group == "targets":
             for policy in values["policies"].values():
-                policy["workers"].pop(key, None)
+                config.remove_grants(policy, key)
     elif group == "projects":
         if not (Path(key) / ".git").exists() or str(Path(key).resolve()) != key:
             raise ValueError("Choose the root of a Git repository.")
@@ -193,6 +193,10 @@ def inspect(run_id, number):
     data["tokenSummary"] = token_summary(worker.get("tokens"))
     data["retrySummary"] = retry.describe(run, number)
     data["attemptSummary"] = analytics.attempt_summary(run, worker, data["tokenSummary"])
+    if decision := worker.get("decision"):
+        details = (f"Group {decision['group']} · requested {decision['requested']} · effective {decision['computed']}"
+                   f" · sent {decision['sent']} · provider confirmed {decision['confirmed']}")
+        data["attemptSummary"] = "\n".join(filter(None, (data["attemptSummary"], details)))
     if run.get("review_incomplete"):
         data["missingReviewers"] = ", ".join(
             f"{w['name']} ({w['state']})" for w in run["workers"] if w["state"] != "done"
@@ -289,6 +293,11 @@ class Session:
 
     def handle(self, request):
         action = request["action"]
+        if action == "coordinate":
+            from .studio import editor
+
+            return json.dumps(editor(request["project"], request["operation"], json.loads(request["payload"])),
+                              indent=2, ensure_ascii=False)
         if action == "load":
             self.catalog = config.load()
             self.grants = grants.Session()
@@ -325,13 +334,18 @@ class Session:
             if action == "install":
                 hosts.install(request["host"], hosts.launcher())
             return hosts.detect(hosts.launcher())
-        if action == "models":
-            from .models import discover
+        if action == "modelOptions":
+            from .models import catalog
 
-            return discover(request["kind"], profile=request.get("profile", "default"),
-                            codex_login=request.get("codex_login") is True,
-                            google_login=request.get("google_login") is True,
-                            refresh=request.get("refresh") is True)
+            return catalog(self.catalog or config.load())
+        if action == "models":
+            from .models import discover, editor_choices
+
+            kind, profile = request["kind"], request.get("profile", "default")
+            codex, google = request.get("codex_login") is True, request.get("google_login") is True
+            listing = discover(kind, profile=profile, codex_login=codex, google_login=google,
+                               refresh=request.get("refresh") is True)
+            return editor_choices(self.catalog, listing, kind, profile, codex, google, request.get("editing"))
         if action == "confirm_connection":
             from .agy_probe import probe
 

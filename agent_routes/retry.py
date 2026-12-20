@@ -26,6 +26,8 @@ def _saved(folder):
 
 
 def eligibility(run, worker, saved):
+    if "managed" in run:
+        return "Review this attempt locally and preview a fresh managed node."
     if not run["finished"]:
         return "Wait for all workers in the run to finish."
     if worker["state"] != "failed":
@@ -84,7 +86,7 @@ def _parent(run_id, worker, task, host):
 def _check(run, saved, task, batch, *, prepare=False):
     # Compare against the original scheduling limit in all three stages.
     # Admission still reads the current live limit.
-    settings = config.load()
+    settings = config.load().for_route(run["route"])
     project, key = run["project"], saved["integration"]
     route = settings.routes.get(run["route"])
     if not settings.host_allowed(project, run["host"]) or not route or not route.enabled or key not in route.members:

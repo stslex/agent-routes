@@ -21,6 +21,7 @@ from . import (
     discovery,
     history,
     identity,
+    ownership,
     permissions,
     queueing,
     relay,
@@ -132,7 +133,7 @@ def _assign(settings, project, route, phase, tasks, competing, *, members=None, 
 
 def plan(settings, project, route, phase, tasks, competing=False, *, members=None):
     """Check assignments and grants independently of the coordinating host."""
-    specs, recipients = _assign(settings, project, route, phase, tasks, competing, members=members)
+    specs, recipients = _assign(settings.for_route(route), project, route, phase, tasks, competing, members=members)
     permissions.require(recipients, grants_only=True)
     return specs
 
@@ -237,7 +238,7 @@ def _follow_up(settings, project, plan, *, local=False):
 def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host="codex", catalog=None,
             members=None):
     """Read local configuration only. A preview never authorizes a worker."""
-    settings = catalog or config.load()
+    settings = (catalog or config.load()).for_route(route)
     response = {
         "route": route, "project": project, "phase": phase, "host": host,
         "workers": [], "count": 0, "blockers": [], "allowed": False, "preview_id": None,
@@ -319,7 +320,7 @@ def launch_cli(*args):
 
 def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="codex", preview_id=None,
           members=None):
-    settings = config.load()
+    settings = config.load().for_route(route)
     project = _root(project)
     jobs, recipients, identity = _evaluate(
         settings, str(project), route, phase, tasks, base, competing, host, members=members
@@ -341,20 +342,34 @@ def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="c
 
 
 def enqueue(settings, project, route, phase, jobs, recipients, plan_id, host, base, competing,
-            *, run_id=None, parent=None, members=None):
+            *, run_id=None, parent=None, members=None, managed=None, declaration=None):
+    if managed:
+        return _publish(settings, project, route, phase, jobs, recipients, plan_id, host, base, competing,
+                        run_id, parent, members, managed, declaration)
+    with ownership.ordinary(str(project)):
+        return _publish(settings, project, route, phase, jobs, recipients, plan_id, host, base, competing,
+                        run_id, parent, members, managed, declaration)
+
+
+def _publish(settings, project, route, phase, jobs, recipients, plan_id, host, base, competing,
+             run_id, parent, members, managed, declaration):
     run_id = run_id or uuid.uuid4().hex[:16]
     batch = history.RUNS / run_id
     batch.mkdir(mode=0o700, parents=True)
+    if managed:
+        write_json(batch / "declaration.json", declaration)
     now = time.time()
     for i, spec in enumerate(jobs, 1):
         job = batch / str(i)
         job.mkdir()
         target = spec["target"]
-        write_json(job / "spec.json", {**spec, "preview_id": plan_id,
+        public_spec = {k: v for k, v in spec.items() if k not in ("recipe_text", "brief")}
+        write_json(job / "spec.json", {**public_spec, "preview_id": plan_id,
                                        "recipient_fingerprint": recipients[spec["integration"]].fingerprint})
         write_json(
             job / "status.json",
             {
+                **({"decision": spec["decision"]} if managed else {}),
                 "worker": i,
                 "integration": spec["integration"],
                 "kind": target["kind"],
@@ -373,6 +388,12 @@ def enqueue(settings, project, route, phase, jobs, recipients, plan_id, host, ba
                 "updated": now,
             },
         )
+    review = _review_plan(settings, route, phase)
+    if managed and managed["follow_up"]:
+        review["reviewers"] = [
+            {"integration": w["integration"], "review_role": w["role"], "effort": w["computed"]}
+            for w in managed["follow_up"]
+        ]
     write_json(
         batch / "run.json",
         {
@@ -388,8 +409,9 @@ def enqueue(settings, project, route, phase, jobs, recipients, plan_id, host, ba
             "competing": competing,
             **({"members": members} if members is not None else {}),
             "base": base if phase == "review" else None,
-            **_review_plan(settings, route, phase),
+            **review,
             **(parent or {}),
+            **({"managed": managed} if managed else {}),
         },
     )
     try:
@@ -398,6 +420,7 @@ def enqueue(settings, project, route, phase, jobs, recipients, plan_id, host, ba
         if parent:
             # The caller holds the retry lock and can roll back this reservation.
             raise permissions.PlanError("Could not start the supervisor. Retry the confirmation.") from None
+        (batch / "declaration.json").unlink(missing_ok=True)
         for i in range(1, len(jobs) + 1):
             folder = batch / str(i)
             (folder / "spec.json").unlink(missing_ok=True)
@@ -485,8 +508,9 @@ def result(run_id, worker, offset=0, *, compact=False):
         }
     response = read_json(path / "result.json")
     body = response["report"]
-    response["report"] = body[offset : offset + 16000]
-    response["next_offset"] = offset + 16000 if len(body) > offset + 16000 else None
+    size = 1600 if compact and "managed" in run else 16000
+    response["report"] = body[offset : offset + size]
+    response["next_offset"] = offset + size if len(body) > offset + size else None
     return {**response, **summary}
 
 
@@ -579,6 +603,8 @@ def event(job, kind, **data):
         data = _record_tokens(current, data)
         if data is None:
             return
+    elif kind == "effort" and "decision" in current:
+        current["decision"].update(data)
     elif kind == "ready":
         current.update(confirmed=True, state="working")
     elif kind == "tool":
@@ -627,6 +653,10 @@ def prompt(info, spec):
         + instructions[phase]
         + "\n\n"
         + spec["task"]["goal"]
+        + ("\nAssignment · " + json.dumps(spec["brief"], ensure_ascii=False)
+           + "\nReport concise evidence, files, checks and uncertainty." if spec.get("brief") else "")
+        + ("\n\nRead-only project procedure. Keep all tool restrictions.\n" + spec["recipe_text"]
+           if spec.get("recipe_text") else "")
         + ("\n\n" + reports.INSTRUCTIONS if phase == "review" else "")
     )
 
@@ -651,18 +681,36 @@ async def execute(job, info):
             return
         event(job, kind, **data)
 
+    if "managed" in info:
+        from . import coordination
+
+        coordination.verify(job.parent, info, tree=tree.resolve())
+        if _cancelled(job):
+            raise asyncio.CancelledError
+        emit.managed = True
     async with sandbox.launch(
         job, target, spec["level"], editable, emit, credentials=info["credentials"]
     ) as p:
+        if "managed" in info:
+            event(job, "state", launched_at=time.time())
+            if target.kind == "codex":
+                event(job, "effort", sent=spec["level"])
         if target.kind in ("hermes", "agy"):
             agent = Agent(p, emit)
             try:
                 async with asyncio.timeout(90):
                     await agent.connect(target, spec["level"], editable)
+                if "managed" in info:
+                    if target.kind == "agy":
+                        event(job, "effort", sent=spec["level"] if agent.effort_sent else "already selected",
+                              adapter_confirmed=spec["level"])
+                    coordination.verify(job.parent, info)
                 report = await agent.prompt(prompt(info, spec), review=info["phase"] == "review")
             finally:
                 await agent.close()
         else:
+            if "managed" in info:
+                coordination.verify(job.parent, info)
             report = await clients.run(p, target.kind, prompt(info, spec), emit)
     result = {"report": report, "files": [], "snapshot": info["snapshot"]}
     if editable:
@@ -684,6 +732,7 @@ def _launch_settings(info, settings=None):
     if settings is None:
         settings = config.load()
     key = info["route"]
+    settings = settings.for_route(key)
     route = settings.routes.get(key)
     if route and route.limit != info.get("parallelism", route.limit):
         routes = {**settings.routes, key: route.model_copy(update={"limit": info["parallelism"]})}
@@ -697,6 +746,14 @@ def _refresh(job, info):
         from . import retry
 
         return retry.dispatch(info, read_json(job / "spec.json"), job.parent)["credentials"]
+    if "managed" in info:
+        from . import coordination
+
+        _, specs, recipients = coordination.verify(job.parent, info, prepare=True)
+        spec = specs[int(job.name) - 1]
+        if spec != info["spec"]:
+            raise permissions.PlanError("Assignment changed.")
+        return recipients[spec["integration"]].credentials
     settings = _launch_settings(info)
     project, spec = info["project"], info["spec"]
     key = spec["integration"]
@@ -721,6 +778,14 @@ def _remove_workspace(job):
         shutil.rmtree(tree, ignore_errors=True)
 
 
+def stopped(job, info):
+    # Local teardown is observable. A submitted remote request may still be running.
+    if "managed" in info and read_json(job / "status.json").get("launched_at"):
+        event(job, "state", state="cancelled", uncertain=True)
+    else:
+        event(job, "state", state="cancelled")
+
+
 async def supervise(job, info):
     try:
         if _cancelled(job):
@@ -743,14 +808,19 @@ async def supervise(job, info):
                 await asyncio.gather(task, return_exceptions=True)
         event(job, "state", state="done")
     except asyncio.CancelledError:
-        event(job, "state", state="cancelled")
+        stopped(job, info)
     except Exception as exc:  # noqa: BLE001 - record failures at the process boundary
         if _cancelled(job):
-            event(job, "state", state="cancelled")
+            stopped(job, info)
         else:
+            uncertain = "managed" in info and isinstance(exc, TimeoutError)
             if isinstance(exc, TimeoutError) and (hint := info.get("relay_interrupted")):
                 exc = relay.ProviderError(f"Worker timed out · {hint}")
             details = {"provider_diagnostic": True} if isinstance(exc, relay.ProviderError) else {}
+            if "managed" in info and isinstance(exc, permissions.PlanError):
+                details["stale"] = True
+            if uncertain:
+                details["uncertain"] = True
             event(job, "state", state="failed", error=failure(exc), **details)
     finally:
         info.pop("credentials", None)
@@ -764,6 +834,13 @@ def _prepare_group(info, folders):
         from . import retry
 
         return [retry.dispatch(info, saved[0], folders[0].parent)]
+    if "managed" in info:
+        from . import coordination
+
+        batch = folders[0].parent
+        settings, specs, recipients = coordination.verify(batch, info, prepare=True)
+        return [{**info, "spec": spec, "identity": identity.record(
+            info, spec, recipients[spec["integration"]], settings, batch)} for spec in specs]
     shared = info["phase"] == "review" or info["competing"]
     tasks = [Task.model_validate(spec["task"]) for spec in (saved[:1] if shared else saved)]
     settings = _launch_settings(info)
@@ -809,7 +886,12 @@ async def _dispatch(batch, info, jobs, workers):
                 slots = claim(len(active), len(pending))
                 for _ in range(slots or 0):
                     job = next(iter(pending))
-                    active.add(asyncio.create_task(supervise(job, pending.pop(job))))
+                    run = supervise
+                    if "managed" in info:
+                        from .coordination import admitted
+
+                        run = admitted
+                    active.add(asyncio.create_task(run(job, pending.pop(job))))
                 if active:
                     done, active = await asyncio.wait(
                         active, timeout=0.25 if pending or slots is None else None,
@@ -837,6 +919,11 @@ async def work(run_id):
             return
     with (batch / "running").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if "managed" in info:
+            try:
+                (batch / "claimed").touch(exist_ok=False)
+            except FileExistsError:
+                return
         jobs = [batch / str(i) for i in range(1, info["count"] + 1)]
         try:
             if all(_cancelled(job) for job in jobs):
@@ -858,11 +945,13 @@ async def work(run_id):
                     if _cancelled(job):
                         event(job, "state", state="cancelled")
                     else:
-                        event(job, "state", state="failed", error=failure(exc))
+                        details = {"stale": True} if "managed" in info and isinstance(exc, permissions.PlanError) else {}
+                        event(job, "state", state="failed", error=failure(exc), **details)
         finally:
             for job in jobs:
                 _remove_workspace(job)
                 (job / "spec.json").unlink(missing_ok=True)
+            (batch / "declaration.json").unlink(missing_ok=True)
             for name in ("source", "index.git"):
                 shutil.rmtree(batch / name, ignore_errors=True)
             (batch / "changes.diff").unlink(missing_ok=True)

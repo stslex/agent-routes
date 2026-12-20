@@ -1,0 +1,175 @@
+import Foundation
+
+struct WorkflowStep: Codable, Equatable, Identifiable {
+    var id: String
+    var outcome = "Expected result"
+    var acceptance = "Check evidence"
+    var phase = "investigate"
+    var owners = ["self"]
+    var alternatives: [String] = []
+    var models: [String: String]?
+    var requires: [String] = []
+    var reads: [String] = []
+    var writes: [String] = []
+    var effort = "inherit"
+    var levels: [String] = []
+    var reviews: String?
+    var optional = false
+
+    mutating func chooseModel(_ id: String, for key: String) {
+        if !owners.contains("route") { owners.append("route") }
+        if !alternatives.contains(key) { alternatives.append(key) }
+        var values = models ?? [:]
+        values[key] = id.isEmpty ? nil : id
+        models = values.isEmpty ? nil : values
+    }
+
+    mutating func reconcileAlternatives() {
+        if !owners.contains("route") { alternatives = [] }
+        let retained = models?.filter { alternatives.contains($0.key) } ?? [:]
+        models = retained.isEmpty ? nil : retained
+    }
+}
+
+struct WorkflowGraph: Codable, Equatable {
+    var version = 1
+    var id = "workflow"
+    var nodes: [WorkflowStep] = []
+}
+
+struct WorkflowDocument: Codable, Equatable {
+    var graph = WorkflowGraph()
+    var layout: [String: [Int]] = [:]
+
+    func point(_ id: String) -> CGPoint {
+        if let pair = layout[id], pair.count == 2 {
+            return CGPoint(x: pair[0], y: pair[1])
+        }
+        let i = graph.nodes.firstIndex { $0.id == id } ?? 0
+        if graph.id == "android", i < 5 {
+            return [CGPoint(x: 20, y: 90), CGPoint(x: 260, y: 20), CGPoint(x: 260, y: 160),
+                    CGPoint(x: 500, y: 90), CGPoint(x: 500, y: 230)][i]
+        }
+        let row = graph.id == "android" ? (i + 1) / 2 : i / 2
+        return CGPoint(x: 28 + i % 2 * 240, y: 22 + row * 132)
+    }
+
+    mutating func replace(_ key: String, with step: WorkflowStep?) {
+        guard let i = graph.nodes.firstIndex(where: { $0.id == key }) else { return }
+        if let step { graph.nodes[i] = step } else { graph.nodes.remove(at: i) }
+        guard key != step?.id else { return }
+        let position = layout.removeValue(forKey: key)
+        if let step { layout[step.id] = position }
+        for j in graph.nodes.indices {
+            graph.nodes[j].requires = graph.nodes[j].requires.compactMap { $0 == key ? step?.id : $0 }
+            if graph.nodes[j].reviews == key { graph.nodes[j].reviews = step?.id }
+        }
+    }
+
+    mutating func link(_ from: String, to: String?, replacing old: String? = nil) {
+        guard from != to else { return }
+        if let index = graph.nodes.firstIndex(where: { $0.id == old }) {
+            graph.nodes[index].requires.removeAll { $0 == from }
+            if graph.nodes[index].reviews == from { graph.nodes[index].reviews = nil }
+        }
+        if let index = graph.nodes.firstIndex(where: { $0.id == to }),
+           !graph.nodes[index].requires.contains(from) {
+            graph.nodes[index].requires.append(from)
+            if graph.nodes[index].phase == "review" && graph.nodes[index].reviews == nil {
+                graph.nodes[index].reviews = from
+            }
+        }
+    }
+}
+
+struct WorkflowHistory {
+    private(set) var value = WorkflowDocument()
+    private(set) var past: [WorkflowDocument] = []
+    private(set) var future: [WorkflowDocument] = []
+
+    mutating func edit(_ change: (inout WorkflowDocument) -> Void) {
+        past = Array(past.suffix(79)) + [value]
+        future.removeAll()
+        change(&value)
+    }
+    mutating func undo() {
+        guard let last = past.popLast() else { return }
+        future.append(value)
+        value = last
+    }
+    mutating func redo() {
+        guard let next = future.popLast() else { return }
+        past.append(value)
+        value = next
+    }
+}
+
+struct WorkflowRecipient: Codable, Equatable {
+    var group = "shared"
+    var model: String?
+    var phases = ["investigate"]
+    var preference = 0
+    var mode = "inherit"
+    var levels: [String] = []
+}
+
+struct WorkflowPolicy: Codable, Equatable {
+    var version = 1
+    var host = "codex"
+    var mode = "manual"
+    var workflow: String? = "workflow"
+    var native = "managed"
+    var graph: String?
+    var routes: [String] = []
+    var targets: [String: WorkflowRecipient] = [:]
+    var groups: [String: Int] = [:]
+    var parallel = 2
+    var calls = 4
+    var recipes: [String] = []
+
+    mutating func set(_ id: String, recipient: WorkflowRecipient?) {
+        targets[id] = recipient
+        let used = Set(targets.values.map(\.group))
+        groups = groups.filter { used.contains($0.key) }
+        for name in used where groups[name] == nil { groups[name] = 1 }
+    }
+}
+
+struct WorkflowOverview: Decodable {
+    struct Destination: Decodable {
+        let integration, budget, freshness, availability, issue: String
+        let supported: [String]
+    }
+    struct Run: Decodable {
+        let title, detail: String
+        let handle, state: String?
+        let generation: Int?
+    }
+    struct Proposal: Decodable {
+        let scope, detail: String
+        let draft: String?
+        let version: Int?
+        let active: Bool?
+        let body: [String: String]
+    }
+    let status: String
+    let policy: WorkflowPolicy
+    let catalog: [Destination]
+    let runs: [Run]
+    let proposals: [Proposal]
+}
+
+struct WorkflowInspection: Decodable {
+    let stamp, text: String
+}
+
+struct WorkflowSimulation: Decodable {
+    struct Result: Decodable {
+        let task, state: String
+        let missing: [String]
+        let members: [String]?
+        let models: [String: String]?
+    }
+    let nodes: [Result]
+    let notice: String?
+}

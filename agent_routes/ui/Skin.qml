@@ -6,7 +6,7 @@ QtObject {
     readonly property SystemPalette platform: SystemPalette {}
     readonly property color base: palette.surface ?? platform.window
     readonly property color rail: palette.surfaceContainerLow ?? Qt.tint(base, alpha(ink, .025))
-    readonly property color paper: palette.surfaceContainerLowest ?? platform.base
+    readonly property color paper: palette.surfaceContainerLowest ?? (palette.surface ? Qt.tint(base, alpha(ink, .04)) : platform.base)
     readonly property color ink: palette.onSurface ?? platform.windowText
     readonly property color accent: palette.primary ?? platform.highlight
     readonly property color contrast: palette.onPrimary ?? platform.highlightedText

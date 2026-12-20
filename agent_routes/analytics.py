@@ -242,9 +242,9 @@ def _group_label(label):
 def snapshot():
     """Count each finished run once per represented group, including parallel workers."""
     if not history.RUNS.exists():
-        return _snapshot(())
+        return {**_snapshot(()), "accepted_results": list(coordinated_results())}
     with _decision_lock(fcntl.LOCK_SH):
-        return _snapshot(history.scan())
+        return {**_snapshot(history.scan()), "accepted_results": list(coordinated_results())}
 
 
 def _snapshot(runs):
@@ -400,7 +400,7 @@ def _detail(row):
 
 def display():
     data = snapshot()
-    if not data["totals"]["runs"] and not data["active"] and not data["warnings"]:
+    if not data.get("accepted_results") and not data["totals"]["runs"] and not data["active"] and not data["warnings"]:
         return {"overview": "", "sections": []}
     sections = [
         {
@@ -413,6 +413,14 @@ def display():
         for group in GROUPS
         if data[group]
     ]
+    if data.get("accepted_results"):
+        sections.append({"title": "Accepted results", "rows": [
+            {"label": r["handle"] + " · " + r["owner"],
+             "detail": f"Launches {r['launches_by_group']} · wait {_number(r['queue_seconds'])}s · elapsed {r['elapsed_seconds']}s"
+                       f" · retries {r['retries']} · rework {r['rework']} · reviews {r['accepted_reviews']}"
+                       f" · useful {_number(r['useful_reviews'])} · prevented duplicates {r['duplicates_prevented']}"
+                       f" · client turns {_number(r['observed_client_turns'])} · telemetry {r['coverage']}"}
+            for r in data["accepted_results"]]})
     external = []
     for row in data["measurements"]:
         detail = (
@@ -446,3 +454,58 @@ def display():
         ]
     )
     return {"overview": overview, "sections": sections}
+
+
+def coordinated_results():
+    """Aggregate only observed launches. Never equate a client turn with a task."""
+    root = history.RUNS.parent / "coordination-v1"
+    for path in sorted(root.glob("*/journal.json")):
+        try:
+            journal = history.read_json(path)
+        except (OSError, ValueError):
+            continue
+        duplicates = Counter()
+        for receipt in journal["receipts"].values():
+            duplicates[receipt["response"]["id"]] += receipt["duplicates"]
+        attempts = journal["attempts"]
+        for row in attempts:
+            if row["state"] != "accepted":
+                continue
+            related = [a for a in attempts if a["logical"] == row["logical"]
+                       and a["workflow"] == row["workflow"] and a["generation"] <= row["generation"]]
+            groups = Counter()
+            waits, turns, missing = [], [], 0
+            for attempt in related:
+                if attempt["owner"] != "route":
+                    continue
+                try:
+                    workers = history.status(attempt["handle"])["workers"]
+                except (OSError, ValueError):
+                    missing += 1
+                    continue
+                for worker in workers:
+                    if not worker.get("launched_at"):
+                        if worker.get("state") == "interrupted":
+                            missing += 1
+                        continue
+                    groups[worker["decision"]["group"]] += 1
+                    waits.append(max(0, worker["started_at"] - attempt["created"]))
+                    tokens = worker.get("tokens", {})
+                    if not tokens.get("turns") or tokens.get("partial"):
+                        missing += 1
+                    if tokens.get("turns"):
+                        turns.append(tokens["turns"])
+            checks = [a for a in attempts if a["workflow"] == row["workflow"] and
+                      a["reviews"] == row["task"] and a["state"] == "accepted"]
+            yield {
+                "handle": row["handle"], "owner": row["owner"], "launches_by_group": dict(groups),
+                "accepted_reviews": len(checks),
+                "useful_reviews": sum(a["useful"] for a in checks) if all("useful" in a for a in checks) else None,
+                "retries": len(related) - 1,
+                "rework": sum(a["state"] == "rejected" for a in related),
+                "duplicates_prevented": sum(duplicates[a["handle"]] + a.get("conflicts", 0) for a in related),
+                "elapsed_seconds": round(row["updated"] - related[0]["created"], 3),
+                "queue_seconds": round(sum(waits), 3) if waits else None,
+                "observed_client_turns": sum(turns) if turns else None,
+                "coverage": "partial" if missing else "observed" if turns else "unknown",
+            }

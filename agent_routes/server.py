@@ -1,24 +1,46 @@
 """MCP tools for explicit, asynchronous work."""
 
 import asyncio
-from typing import Annotated
+from typing import Annotated, Literal
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from . import config, diagnostics, history, jobs, permissions, retry
+from . import (
+    config,
+    coordination,
+    diagnostics,
+    history,
+    jobs,
+    permissions,
+    process,
+    recipes,
+    retry,
+)
 
 # Each stdio process serves one local client. Never take the host from tool input.
 host = "codex"
 
 
 def visible(run, settings):
+    if "managed" in run:
+        return coordination.visible(run, host)
     project = run["project"]
     return settings.host_allowed(project, host) and (
         run.get("host", "codex") == host or (host == "codex" and project not in settings.policies)
     )
+
+
+def public_status(run):
+    if "managed" in run:
+        for worker in run["workers"]:
+            worker.pop("profile", None)
+        run["managed"].pop("consent", None)
+        if not run["managed"].get("follow_up"):
+            run.pop("reviewers", None)
+    return run
 
 
 def require_access(run_id):
@@ -29,7 +51,7 @@ def require_access(run_id):
 server = MCPServer(
     "agent-routes",
     instructions=(
-        "Use only when the user explicitly selects a route. Never silently reroute. "
+        "Ordinary routes require explicit user selection. Only Codex v1 may choose automatically when routes_capabilities returns auto. Manual requires an explicit workflow. Never silently reroute. "
         "Within that route you can choose members per call for a focused check or independent work. "
         "Use routes_preview first. Keep the full reviewer plan for mandatory follow-up."
     ),
@@ -76,9 +98,12 @@ def routes_preview(
     base: str = "HEAD",
     competing: bool = False,
     members: Members | None = None,
+    node: coordination.Node | None = None,
 ) -> dict:
     """Check a proposed launch locally without creating a snapshot or contacting models.
-    Choose one or more distinct integration IDs from routes_list in assignment order via members.
+    For locally authorized v1 pass one node and one task. Choose one member, or omit members
+    for full review. Use route coordinator for self/native reservations. For ordinary routes
+    choose one or more distinct integration IDs from routes_list in assignment order via members.
     Omit members for the full route. For a second opinion select one reviewer. For independent
     reads select several members and send one review or investigation goal. For alternative
     implementations use competing=true and one task with paths.
@@ -89,6 +114,8 @@ def routes_preview(
     Pass identical arguments and the returned preview_id to routes_start. Never bypass
     blockers or infer remaining quota from a model name. Paths only limit patch acceptance.
     """
+    if node:
+        return coordination.submit(project, host, node, route, phase, tasks, base, competing, members)
     return jobs.preview(route, project, phase, tasks, base, competing, host=host, members=members)
 
 
@@ -132,8 +159,11 @@ def routes_start(
     competing: bool = False,
     preview_id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}(?:[.][a-f0-9]{32}){2}$")] | None = None,
     members: Members | None = None,
+    node: coordination.Node | None = None,
+    request_id: config.Slug | None = None,
 ) -> dict:
     """Launch a batch in isolated snapshots. Return run id. Use an absolute registered Git root.
+    For v1 supply node and stable request_id. Self/native register only. No automatic retries.
     Pass the same arguments as routes_preview, including members, plus its preview_id.
     The ID is required for explicit member selection and restricted projects. Omit members for
     the full route. A focused check cannot replace a required full review. With explicit members
@@ -146,6 +176,11 @@ def routes_start(
     A batch can exceed the route's parallelism. Queued workers are cancellable.
     """
     try:
+        if node:
+            return coordination.submit(project, host, node, route, phase, tasks, base, competing, members,
+                                       start=True, preview_id=preview_id, request_id=request_id)
+        if request_id:
+            raise permissions.PlanError("A request ID requires a managed node.")
         return jobs.start(route, project, phase, tasks, base, competing, host=host,
                           preview_id=preview_id, members=members)
     except permissions.PlanError as exc:
@@ -160,9 +195,9 @@ def routes_status(run_id: RunID | None = None, limit: Annotated[int, Field(ge=1,
     """
     if run_id:
         require_access(run_id)
-        return jobs.status(run_id)
+        return public_status(jobs.status(run_id))
     settings = config.load()
-    return {"runs": history.recent(limit, include=lambda r: visible(r, settings))}
+    return {"runs": [public_status(r) for r in history.recent(limit, include=lambda r: visible(r, settings))]}
 
 
 @server.tool(annotations=read)
@@ -197,7 +232,10 @@ def routes_result(run_id: RunID, worker: Worker, offset: Offset = 0, compact: bo
     """
     require_access(run_id)
     try:
-        return jobs.result(run_id, worker, offset, compact=compact)
+        result = jobs.result(run_id, worker, offset, compact=compact)
+        if "decision" in result:
+            result.pop("profile", None)
+        return result
     except jobs.ReviewLocked as exc:
         raise ToolError(str(exc)) from exc
 
@@ -220,3 +258,44 @@ def routes_cancel(run_id: RunID, worker: Worker | None = None) -> dict:
     """Request cancellation of one worker, or the entire batch if omitted. Check routes_status afterwards."""
     require_access(run_id)
     return jobs.cancel(run_id, worker)
+
+
+@server.tool(annotations=read)
+def routes_capabilities(project: str, phase: config.Phase, policy: Literal[1] = 1) -> dict:
+    """Codex coordination only. List locally approved choices. Never infer quota or grant access."""
+    return coordination.capabilities(project, host, phase)
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
+def routes_workflow(project: str) -> dict:
+    """Reconcile local history and inspect reservations and required reviews. Unknown outcomes require local reconciliation."""
+    return coordination.progress(project, host)
+
+
+@server.tool(annotations=start)
+def routes_decide(project: str, handle: RunID, generation: Worker, owner: coordination.Owner,
+                  action: Literal["ready", "failed", "cancelled", "unknown", "accepted", "rejected"],
+                  useful: bool | None = None) -> dict:
+    """Report self/native completion. Accept only after evidence checks, integration and tests."""
+    return coordination.transition(project, host, handle, generation, owner, action, useful)
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
+def routes_propose_recipe(run_id: RunID, worker: Worker, draft: recipes.Recipe) -> dict:
+    """Stage anonymous prose from a verified success. No code, URLs, paths, logs or credentials.
+    Only a local user may edit, approve and enable this project recipe.
+    """
+    require_access(run_id)
+    run = history.status(run_id)
+    if "managed" not in run:
+        raise ToolError("Select a coordinated result.")
+    return recipes.propose(run_id, worker, draft)
+
+
+@server.tool(annotations=read)
+def routes_check_plan(project: str, graph: process.Graph, choices: dict[config.Slug, config.Slug],
+                      accepted: list[config.Slug]) -> dict:
+    """Validate a proposed v1 template and hypothetical readiness locally. Choices map task IDs
+    to self, native or a single integration. No approval, reservation, workspace or inference.
+    Actual start always checks accepted dependencies in the project journal."""
+    return coordination.dry_run(project, host, graph, choices, accepted)

@@ -446,7 +446,8 @@ async def launch(job, target, level, editable, emit, *, credentials=None):
                 config.atomic(settings, yaml.safe_dump(generated))
                 skills = original / "skills"
                 if (
-                    clients.hermes_profile_skills()
+                    getattr(emit, "managed", False) is not True
+                    and clients.hermes_profile_skills()
                     and not target.codex_login
                     and skills.is_dir()
                     and not skills.is_symlink()

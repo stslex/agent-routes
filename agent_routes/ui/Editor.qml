@@ -12,6 +12,8 @@ FocusScope {
     property string issue: ""
     property bool removing: false
     property var members: []
+    property var memberModels: ({})
+    property var listings: ({})
     property var choices: []
     readonly property var visibleIntegrations: {
         const query = memberSearch.text.trim().toLowerCase()
@@ -19,7 +21,8 @@ FocusScope {
         const rows = []
         function add(id, position) {
             const name = cfg.targets[id]?.name || id
-            if (!query || id.includes(query) || name.toLowerCase().includes(query))
+            if (!query || id.includes(query) || name.toLowerCase().includes(query) ||
+                listings[id]?.choices.some(c => (c.id+" "+c.name).toLowerCase().includes(query)))
                 rows.push({key: id, name: name, position: position})
         }
         members.forEach(add)
@@ -131,33 +134,40 @@ FocusScope {
     function modelChoiceSource(choice) {
         const source = ({
             example: "Example",
+            hint: "Local hint · unverified",
             saved: "Saved default",
             listing: "Provider listing",
             confirmed: "Confirmed model"
         })[choice.source]
         const savedDefault = choice.source !== "saved" &&
-            localChoices.some(row => row.id === choice.id && row.source === "saved")
+            (choice.savedDefault || localChoices.some(row => row.id === choice.id && row.source === "saved"))
         return source + (savedDefault ? " · Saved default" : "")
     }
     function modelChoiceLabel(choice) {
-        const caption = (choice.name || choice.id) + " · " + modelChoiceSource(choice)
-        return !choice.name || choice.name === choice.id ? caption : caption + "\n" + choice.id
+        const name = choice.name && choice.name !== choice.id ? " · " + choice.name : ""
+        return choice.id + name + " · " + modelChoiceSource(choice)
+    }
+    function cacheNote(result) {
+        if (result.cache === "expired")
+            return [result.reason, "Cached IDs only · levels expired. Refresh to verify."].filter(Boolean).join(" ")
+        return result.reason || (result.cache === "fresh" ? "Cached listing · valid for one hour" :
+            result.cache === "refreshed" ? "Listing updated · cached for one hour" : "")
     }
     function readLocalModels(prefill, changedContext) {
         invalidateModelRequest()
         const result = validModelProfile
-            ? app.bridge.localModels(kind, modelProfile, usesCodexLogin, usesGoogleLogin)
+            ? app.bridge.localModels(kind, modelProfile, usesCodexLogin, usesGoogleLogin, key)
             : {choices: [], reason: "Enter a valid Hermes profile name to see its model choices."}
         localChoices = result.choices
         modelChoices = localChoices
-        modelReason = result.reason || ""
+        modelReason = cacheNote(result)
         if (changedContext && pickedModelId && modelField.text === pickedModelId &&
                 !modelChoices.some(choice => choice.id === pickedModelId)) {
             pickedModelId = ""
             modelField.text = ""
         }
         if (prefill && !modelField.text) {
-            const preferred = modelChoices.find(choice => choice.source === "saved")
+            const preferred = modelChoices.find(choice => choice.source === "saved" || choice.savedDefault)
             if (preferred) chooseModel(preferred.id)
         }
     }
@@ -172,14 +182,14 @@ FocusScope {
         ++modelRequest
         modelsLoading = true
         modelReason = ""
-        app.bridge.refreshModels(modelRequest, kind, modelProfile, usesCodexLogin, usesGoogleLogin)
+        app.bridge.refreshModels(modelRequest, kind, modelProfile, usesCodexLogin, usesGoogleLogin, key)
     }
     function applyModelRefresh(result) {
         const byId = new Map()
-        for (const choice of localChoices) byId.set(choice.id, choice)
+        if (!result.cache) for (const choice of localChoices) byId.set(choice.id, choice)
         for (const choice of result.choices) byId.set(choice.id, choice)
         modelChoices = Array.from(byId.values())
-        modelReason = result.reason || (!result.choices.length && localChoices.length
+        modelReason = cacheNote(result) || (!result.choices.length && localChoices.length
             ? "Refresh returned no models." : "")
         modelsLoading = false
     }
@@ -203,7 +213,7 @@ FocusScope {
             return "Choose a supported effort for " + invalid.map(p => p[1]).join(", ") + "."
         for (const id of routeIds) {
             const route = cfg.routes[id]
-            if (!key || !route.members.includes(key)) continue
+            if (!key || !route.members.includes(key) || route.member_models?.[key]) continue
             const overrides = route.member_effort?.[key] || {}
             for (const phase of Object.keys(overrides)) {
                 if (!levels.includes(overrides[phase]))
@@ -299,6 +309,8 @@ FocusScope {
         enabledRoute.checked = src.enabled ?? true
         limit.text = String(src.limit ?? 2)
         memberSearch.text = ""
+        listings = routes ? app.bridge.modelOptions() : ({})
+        memberModels = Object.assign({}, src.member_models || {})
         members = (src.members || []).slice()
         reviewPolicy = src.review_policy === "manual" ? "manual" : "always"
         reviewMode = src.review_mode === "specialized" ? "specialized" : "independent"
@@ -323,6 +335,19 @@ FocusScope {
             limit.focusInput()
             revealFocusedField()
             return
+        }
+        if (routes && !remove) {
+            for (const id of members) {
+                if (!memberModels[id]) continue
+                const t = cfg.targets[id], levels = routeLevels(id)
+                for (const [phase, label] of phaseChoices) {
+                    const value = memberEffort[id]?.[phase] || effectiveLevel(t, phase, t.kind, t.codex_login)
+                    if (!levels.includes(value)) {
+                        issue = id + " · " + memberModels[id] + " · choose a supported effort for " + label + "."
+                        return
+                    }
+                }
+            }
         }
         const previous = targets ? cfg.targets[key] : null
         const sameClient = previous && previous.kind === kind &&
@@ -377,6 +402,7 @@ FocusScope {
                 review_mode: reviewMode,
                 review_roles: reviewRoles,
                 member_effort: memberEffort,
+                member_models: memberModels,
                 public_instructions: publicInstructions
             } : targetData
         const operation = remove ? "remove" : adding ? "add" : "edit"
@@ -408,11 +434,36 @@ FocusScope {
         else if (fp) next[workerId] = fp
         policyWorkers = next
     }
+    function setMemberEffort(member, phase, level) {
+        const next = Object.assign({}, memberEffort)
+        const row = Object.assign({}, next[member] || {})
+        if (level) row[phase] = level
+        else delete row[phase]
+        if (Object.keys(row).length) next[member] = row
+        else delete next[member]
+        memberEffort = next
+    }
+    function routeLevels(key) {
+        const t = cfg.targets[key]
+        if (!t) return []
+        const id = memberModels[key] || t.model
+        const levels = listings[key]?.choices.find(row => row.id === id)?.levels || []
+        const allowed = t.kind === "zai" ? ["default"] : t.kind === "opencode" ? ["default","low","medium","high","xhigh","max"] :
+            (t.kind === "codex" || t.codex_login) ? ["low","medium","high","xhigh"] : ["low","medium","high","xhigh","max"]
+        return allowed.filter(v => !levels.length || v === "default" || levels.includes(v))
+    }
+    function setMemberModel(member, id) {
+        const next = Object.assign({}, memberModels)
+        if (id) next[member] = id
+        else delete next[member]
+        memberModels = next
+    }
     function toggle(member) {
         if (members.includes(member)) {
             members = members.filter(v => v !== member)
             setRole(member, "")
             clearMemberEffort(member)
+            setMemberModel(member, "")
         } else {
             members = members.concat([member])
         }
@@ -625,35 +676,16 @@ FocusScope {
                 }
                 Column {
                     visible: editor.targets; width: parent.width; spacing: 7
-                    C.ComboBox {
+                    Type { text: "Default model"; color: Skin.quiet; font.pixelSize: 12 }
+                    ModelOptions {
                         id: modelPicker
                         KeyNavigation.tab: refreshModels
                         objectName: "model-picker"
                         width: parent.width
-                        Accessible.name: "Choose a model"
-                        displayText: "Choose a model"
-                        model: editor.modelChoices
-                        currentIndex: editor.modelChoices.findIndex(choice => choice.id === modelField.text)
-                        enabled: count > 0
-                        focusPolicy: Qt.StrongFocus
-                        onActivated: index => {
-                            const choice = editor.modelChoices[index]
-                            if (choice) editor.chooseModel(choice.id)
-                        }
-                        delegate: C.ItemDelegate {
-                            id: modelOption
-                            required property int index
-                            required property var modelData
-                            width: modelPicker.width
-                            text: editor.modelChoiceLabel(modelData)
-                            implicitHeight: contentItem.implicitHeight + topPadding + bottomPadding
-                            highlighted: modelPicker.highlightedIndex === index
-                            contentItem: Type {
-                                text: modelOption.text
-                                wrapMode: Text.Wrap
-                                elide: Text.ElideNone
-                            }
-                        }
+                        choices: editor.modelChoices
+                        selectedId: modelField.text
+                        label: value => editor.modelChoiceLabel(value)
+                        onPicked: id => editor.chooseModel(id)
                     }
                     Button {
                         id: refreshModels
@@ -707,6 +739,14 @@ FocusScope {
                             ? "Use the exact model ID supported by Antigravity and sign in through the system keyring."
                             : "Use the exact model ID supported by Antigravity."
                     })[editor.kind]
+                }
+                Type {
+                    readonly property var previous: editor.cfg.targets[editor.key]
+                    visible: editor.targets && modelField.text.length && (!previous || previous.model !== modelField.text || previous.kind !== editor.kind)
+                    width: parent.width; wrapMode: Text.Wrap
+                    color: Skin.quiet; font.pixelSize: 12
+                    text: (previous ? previous.kind+" / "+previous.model+" → " : "New integration · ")+editor.kind+" / "+modelField.text+
+                        ". Review grants in Projects and renew any workflow policy after saving."
                 }
                 Type {
                     visible: editor.targets && Qt.platform.os === "linux" && (editor.usesGoogleLogin || editor.usesCodexLogin)
@@ -980,7 +1020,7 @@ FocusScope {
                         id: memberSearch
                         objectName: "route-member-search"
                         title: "Filter integrations"
-                        hint: "Search by name or ID"
+                        hint: "Search by name, ID or model"
                         visible: editor.choices.length > 0
                     }
                     Type {
@@ -990,38 +1030,85 @@ FocusScope {
                     }
                     Repeater {
                         model: editor.routes ? editor.visibleIntegrations : []
-                        delegate: Row {
+                        delegate: Column {
                             id: member
                             required property var modelData
                             readonly property int position: modelData.position
                             readonly property bool chosen: position >= 0
                             width: fields.width; spacing: 5
-                            Button {
-                                objectName: "member-toggle-" + member.modelData.key
-                                width: parent.width-70
-                                text: (member.chosen ? (member.position + 1) + "   " : "+   ") + member.modelData.name +
-                                    (member.modelData.name === member.modelData.key ? "" : " (" + member.modelData.key + ")")
-                                hint: member.modelData.key
-                                primary: member.chosen
-                                focusPolicy: Qt.StrongFocus
-                                Accessible.description: member.chosen ? "Remove from route" : "Add to route"
-                                onClicked: editor.toggle(member.modelData.key)
+                            Row {
+                                width: parent.width; spacing: 5
+                                Button {
+                                    objectName: "member-toggle-" + member.modelData.key
+                                    width: parent.width-70
+                                    text: (member.chosen ? (member.position + 1) + "   " : "+   ") + member.modelData.name +
+                                        (member.modelData.name === member.modelData.key ? "" : " (" + member.modelData.key + ")")
+                                    hint: member.modelData.key
+                                    primary: member.chosen
+                                    focusPolicy: Qt.StrongFocus
+                                    Accessible.description: member.chosen ? "Remove from route" : "Add to route"
+                                    onClicked: editor.toggle(member.modelData.key)
+                                }
+                                Button {
+                                    objectName: "member-up-" + member.modelData.key
+                                    text: "↑"; hint: "Move up"; padding: 4; width: 30
+                                    focusPolicy: Qt.StrongFocus
+                                    Accessible.name: "Move " + member.modelData.key + " up"
+                                    visible: member.chosen; enabled: member.position > 0
+                                    onClicked: editor.move(member.position,-1)
+                                }
+                                Button {
+                                    objectName: "member-down-" + member.modelData.key
+                                    text: "↓"; hint: "Move down"; padding: 4; width: 30
+                                    focusPolicy: Qt.StrongFocus
+                                    Accessible.name: "Move " + member.modelData.key + " down"
+                                    visible: member.chosen; enabled: member.position + 1 < editor.members.length
+                                    onClicked: editor.move(member.position,1)
+                                }
                             }
-                            Button {
-                                objectName: "member-up-" + member.modelData.key
-                                text: "↑"; hint: "Move up"; padding: 4; width: 30
-                                focusPolicy: Qt.StrongFocus
-                                Accessible.name: "Move " + member.modelData.key + " up"
-                                visible: member.chosen; enabled: member.position > 0
-                                onClicked: editor.move(member.position,-1)
+                            ModelOptions {
+                                readonly property string key: member.modelData.key
+                                objectName: "route-model-" + key
+                                width: parent.width
+                                choices: editor.listings[key]?.choices || []
+                                inheritLabel: "Use integration · " + (editor.cfg.targets[key]?.model || key)
+                                selectedId: editor.memberModels[key] || ""
+                                included: member.chosen
+                                onPicked: id => {
+                                    editor.setMemberModel(key, id)
+                                    if (!member.chosen) editor.toggle(key)
+                                }
                             }
-                            Button {
-                                objectName: "member-down-" + member.modelData.key
-                                text: "↓"; hint: "Move down"; padding: 4; width: 30
-                                focusPolicy: Qt.StrongFocus
-                                Accessible.name: "Move " + member.modelData.key + " down"
-                                visible: member.chosen; enabled: member.position + 1 < editor.members.length
-                                onClicked: editor.move(member.position,1)
+                            Row {
+                                id: phaseRow
+                                readonly property string key: member.modelData.key
+                                readonly property var target: editor.cfg.targets[key]
+                                visible: member.chosen && !!editor.memberModels[key] && target?.kind !== "zai"
+                                width: parent.width; spacing: 5
+                                Repeater {
+                                    model: phaseRow.visible ? editor.phaseChoices : []
+                                    delegate: Column {
+                                        id: phaseEntry
+                                        required property var modelData
+                                        readonly property string phase: modelData[0]
+                                        readonly property string level: editor.memberEffort[phaseRow.key]?.[phase] || ""
+                                        readonly property var available: editor.routeLevels(phaseRow.key)
+                                        readonly property string fallback: editor.effectiveLevel(phaseRow.target, phase,
+                                            phaseRow.target?.kind, !!phaseRow.target?.codex_login)
+                                        readonly property bool valid: available.includes(level || fallback)
+                                        width: (phaseRow.width - 10) / 3; spacing: 3
+                                        Type { text: phaseEntry.modelData[1]; color: Skin.quiet; font.pixelSize: 11 }
+                                        Select {
+                                            objectName: "route-level-" + phaseRow.key + "-" + phaseEntry.phase
+                                            width: parent.width
+                                            model: [""].concat(phaseEntry.available)
+                                            currentIndex: model.indexOf(phaseEntry.level)
+                                            label: value => value || "Use " + phaseEntry.fallback
+                                            displayText: phaseEntry.valid ? (phaseEntry.level || "Use " + phaseEntry.fallback) : "Choose effort"
+                                            onActivated: i => editor.setMemberEffort(phaseRow.key, phaseEntry.phase, model[i])
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1097,7 +1184,7 @@ FocusScope {
                     Type {
                         width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
                         color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
-                        text: "Imported phase efforts override integration defaults for these members."
+                        text: "These efforts override integration defaults in this route."
                     }
                     Repeater {
                         model: editor.overrideMembers

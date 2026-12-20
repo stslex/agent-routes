@@ -87,7 +87,7 @@ def _problem(target, item):
     return ""
 
 
-def _policy(settings, root, recipients):
+def _policy(settings, root, recipients, legacy):
     if root not in settings.projects:
         return config.ProjectPolicy()
     if root in settings.policies:
@@ -97,9 +97,9 @@ def _policy(settings, root, recipients):
         workers={
             k: item.fingerprint
             for k, item in recipients.items()
-            if item.fingerprint
+            if k in legacy and item.fingerprint
             and not item.issue
-            and not permissions.denial(settings, root, k, item)
+            and not permissions.denial(settings, root, k.partition("@")[0], item)
         },
     )
 
@@ -144,8 +144,24 @@ def _plan(settings, pick):
         raise ValueError("Choose at least one host or worker.")
     if not workers <= settings.targets.keys():
         raise ValueError("An integration was removed. Select the destinations again.")
-    items = {k: permissions.resolve(k, t) for k, t in settings.targets.items()}
-    problems = {k: _problem(settings.targets[k], item) for k, item in items.items()}
+    # Preserve only previously allowed, saved destinations during legacy migration.
+    # A model found in some other project's grants must never become a new grant.
+    targets = settings.targets.copy()
+    for route in settings.routes.values():
+        for key, model in route.member_models.items():
+            variant = settings.targets[key].with_model(model)
+            targets[variant.grant_id(key)] = variant
+    legacy = set(targets)
+    for root in roots.keys() & settings.policies.keys():
+        for pin in settings.policies[root].workers:
+            key, _, model = pin.partition("@")
+            if model and key in settings.targets:
+                try:
+                    targets[pin] = settings.targets[key].with_model(model)
+                except ValueError:
+                    continue
+    items = {k: permissions.resolve(k.partition("@")[0], t) for k, t in targets.items()}
+    problems = {k: _problem(targets[k], item) for k, item in items.items()}
     if pick.group:
         saved = settings.grant_groups.get(pick.group)
         if (
@@ -182,7 +198,7 @@ def _plan(settings, pick):
     allowed = {}
     lines.append("")
     for key, item in sorted(items.items()):
-        target = settings.targets[key]
+        target = targets[key]
         verified = item.auth == "ChatGPT login" and bool(item.fingerprint)
         issue = problems[key]
         if grant and not verified and not pick.allow_unverified and not issue:
@@ -228,7 +244,7 @@ def _plan(settings, pick):
     for root in roots:
         existing = root in settings.projects
         strict = root in settings.policies
-        before = _policy(settings, root, items)
+        before = _policy(settings, root, items, legacy)
         label = "restricted" if strict else "legacy" if existing else "new"
         lines.extend(
             ["", f"{root} · {label}", "Before · " + _access(before, items, problems)]
@@ -236,10 +252,10 @@ def _plan(settings, pick):
         unresolved = {
             key
             for key, item in items.items()
-            if existing
+            if key in legacy and existing
             and not strict
             and key not in before.workers
-            and not permissions.denial(settings, root, key, item)
+            and not permissions.denial(settings, root, key.partition("@")[0], item)
         }
         if unresolved:
             lines.append("Legacy access without a usable pin · " + _names(unresolved))
@@ -262,14 +278,15 @@ def _plan(settings, pick):
                     )
         else:
             policy.hosts = [h for h in policy.hosts if h not in hosts]
-            for key in workers:
-                policy.workers.pop(key, None)
+            for pin in list(policy.workers):
+                if pin.partition("@")[0] in workers:
+                    del policy.workers[pin]
         # A legacy grant can still be active without a pinnable recipient.
         # Don't migrate a root on a no-op, including when a worker was skipped.
         if (
             existing
             and policy == before
-            and (grant or not workers.intersection(unresolved))
+            and (grant or not workers.intersection(k.partition("@")[0] for k in unresolved))
         ):
             lines.append("Unchanged · current rules still apply.")
             continue

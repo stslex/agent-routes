@@ -29,6 +29,7 @@ from . import (
     presets,
 )
 from . import panel as operations
+from .models import editor_choices
 
 
 def system_colors():
@@ -70,14 +71,15 @@ def badge(count, failure, ink, queued=0):
 worker_row = operations.worker_row
 
 
-def _discover_models(kind, profile, codex_login, google_login, *, refresh):
+def _discover_models(kind, profile, codex_login, google_login, *, refresh, settings, editing):
     try:
         from . import models
 
-        return models.discover(
+        listing = models.discover(
             kind, profile=profile, codex_login=codex_login,
             google_login=google_login, refresh=refresh,
         )
+        return editor_choices(settings, listing, kind, profile, codex_login, google_login, editing)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError):
         # Discovery failures must not expose provider details or block manual entry.
         reason = "Could not refresh model choices." if refresh else "Could not read local model choices."
@@ -137,6 +139,20 @@ class Panel(QMainWindow):
     def catalog(self):
         return self.settings.model_dump()
 
+    @Slot(str, str, str, result="QVariantMap")
+    def coordinate(self, project, operation, payload):
+        try:
+            return {"value": operations.Session().handle(
+                {"action": "coordinate", "project": project, "operation": operation, "payload": payload})}
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return {"error": str(exc)[:360]}
+
+    @Slot(result="QVariantMap")
+    def modelOptions(self):
+        from .models import catalog
+
+        return catalog(self.settings)
+
     @Slot(str, result="QVariantMap")
     def recipients(self, project):
         return permissions.recipients(self.settings, project)
@@ -186,6 +202,10 @@ class Panel(QMainWindow):
     def exportPreset(self, key):
         return presets.export(self.settings, key) if key in self.settings.routes else ""
 
+    @Slot(str)
+    def copyTemplate(self, text):
+        QApplication.clipboard().setText(text)
+
     @Slot(result=str)
     def pastePreset(self):
         return presets.clipboard_text(QApplication.clipboard().text())
@@ -225,15 +245,20 @@ class Panel(QMainWindow):
         return ""
 
     @Slot(str, str, bool, bool, result="QVariantMap")
-    def localModels(self, kind, profile, codex_login, google_login):
-        return _discover_models(kind, profile, codex_login, google_login, refresh=False)
+    @Slot(str, str, bool, bool, str, result="QVariantMap")
+    def localModels(self, kind, profile, codex_login, google_login, editing=""):
+        return _discover_models(kind, profile, codex_login, google_login, refresh=False,
+                                settings=self.settings, editing=editing)
 
     @Slot(int, str, str, bool, bool)
-    def refreshModels(self, request, kind, profile, codex_login, google_login):
+    @Slot(int, str, str, bool, bool, str)
+    def refreshModels(self, request, kind, profile, codex_login, google_login, editing=""):
         finished = self._modelChoicesFound
+        settings = self.settings
 
         def lookup():
-            choices = _discover_models(kind, profile, codex_login, google_login, refresh=True)
+            choices = _discover_models(kind, profile, codex_login, google_login, refresh=True,
+                                       settings=settings, editing=editing)
             try:
                 finished.emit(request, choices)
             except RuntimeError:
