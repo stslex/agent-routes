@@ -46,6 +46,7 @@ extension WorkflowView {
                 Button((member == nil ? "+  " : "✓  ") + label(key)) { recipient = key }
                     .fontWeight(recipient == key ? .bold : .regular)
                 if store.catalog.targets[key] != nil {
+                    quotaLabel(key)
                     InlineModels(choices: listings[key]?.choices ?? [], selected: member?.model ?? "",
                                  inheritLabel: "Use route · " + routeModel(key), included: member != nil) { id in
                         recipient = key
@@ -154,6 +155,7 @@ extension WorkflowView {
                     }
                     if let row = simulation?.nodes.first(where: { $0.task == node.id }) {
                         Text(row.state + "  " + row.missing.joined(separator: ", "))
+                        if let quota = row.quota { Text(quota.label).foregroundStyle(.secondary) }
                         if let members = row.members {
                             Text(members.map { $0 + " · " + (row.models?[$0] ?? "unknown") }.joined(separator: ", "))
                         }
@@ -166,6 +168,9 @@ extension WorkflowView {
     }
 
     @ViewBuilder private var runs: some View {
+        DeliverySection(summary: $delivery, workflows: overview?.workflows ?? [], initial: policy.workflow) {
+            request("delivery-panel", $0)
+        }.id(project)
         Text("Check local history before releasing a reservation. Allow retry only authorizes a fresh preview.")
         Button("Compare accepted results") { request("compare", ["first": first, "second": second]) }
             .disabled(first.isEmpty || second.isEmpty)

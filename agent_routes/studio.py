@@ -1,6 +1,8 @@
 """Presentation data and local-only actions shared by the two workflow editors."""
 
-from . import config, coordination, coordinator, ownership, process, recipes
+import time
+
+from . import config, coordination, coordinator, delivery, ownership, process, recipes
 
 
 def _describe(policy):
@@ -25,9 +27,7 @@ def _inspect(project, data):
     if policy.graph and process.Graph.model_validate(data["graph"]) != process.load(project):
         raise ValueError("Save the edited template before approving this policy.")
     previous = _describe(coordination.Policy.model_validate(info["current"])) if info["current"] else "Off"
-    recipients = "\n".join(
-        f"{key} · {label}" for key, label in info["recipients"].items()
-    )
+    recipients = "\n".join(f"{key} · {label}" for key, label in info["recipients"].items())
     return {
         "stamp": info["stamp"],
         "text": f"{project}\nCurrently saved\n{previous}\n\nProposed\n{_describe(policy)}\n{recipients}\n{info['scope']}",
@@ -90,7 +90,7 @@ def _attempts(project, work):
 
 
 def _overview(project):
-    state = coordinator.local(project, "show", {})
+    state = coordinator.local(project, "show", {"light": True})
     catalog = coordinator.local(project, "catalog", {})["integrations"]
     db = recipes.inspect(project)
     proposals = []
@@ -128,6 +128,9 @@ def _overview(project):
         "policy": policy,
         "catalog": catalog,
         "runs": _attempts(project, state["work"]),
+        "workflows": sorted({r["workflow"] for r in state["work"]["attempts"]})
+        if isinstance(state["work"], dict)
+        else [],
         "proposals": proposals,
     }
 
@@ -162,7 +165,168 @@ def _transfer(project, data):
     return {"graph": draft, "layout": {}}
 
 
+def _time(stamp):
+    return (
+        time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(stamp)) if stamp else "never"
+    )
+
+
+def _criterion(row):
+    lines = [
+        row["text"],
+        f"{row['source']} · {row['version'][:12]} · {row['condition']}",
+    ]
+    for task in row["planned"]:
+        lines.append(
+            f"{task['task']} · {task['outcome'] or 'Local result'} · {task['state']} · {(task['integrated'] or 'no revision')[:12]}"
+        )
+    for attempt in row["attempts"]:
+        lines.append(f"{attempt['handle']} · generation {attempt['generation']}")
+    for check in row["evidence"]:
+        lines.append(
+            f"{check['name']} · {check['variant']} · {check['test'] or 'whole check'} · "
+            f"{check.get('environment') or 'any environment'} · "
+            f"{check.get('outcome', 'missing')} · {check['source']} · {check['reason']}"
+        )
+        if counts := check.get("counts"):
+            lines.append("Suite · " + ", ".join(f"{n} {state}" for state, n in sorted(counts.items())))
+        if check.get("time"):
+            lines.append(
+                f"{_time(check['time'])} · tree {(check['revision'] or 'unknown')[:12]}"
+            )
+            lines.append(
+                f"Exit {check['exit_code']} · command SHA256 {check['command_digest']}"
+            )
+            lines.extend(
+                a["format"] + " · SHA256 " + a["sha256"] for a in check["artifacts"][:4]
+            )
+    for review in row["review_evidence"]:
+        lines.append(
+            f"Review {review['task']} · {review.get('handle', 'missing')} · "
+            + (", ".join(review["reasons"]) or "current")
+        )
+    if row["decision"]:
+        d = row["decision"]
+        lines.append(f"Host · {d['action']} · {_time(d['time'])} · {d['reason']}")
+    checks = [
+        v["name"] + "@" + v["variant"] + ("#" + v["test"] if v["test"] else "")
+        for v in row["checks"]
+    ]
+    return {
+        "id": row["id"],
+        "title": row["id"] + " · " + row["status"] + " · " + row["reason"],
+        "detail": "\n".join(lines),
+        "next": row["next"],
+        "canAccept": row["reason"] == "host_decision" and row["status"] == "pending",
+        "text": row["text"],
+        "tasks": ", ".join(row["tasks"]),
+        "checks": ", ".join(checks),
+        "selectors": [
+            {
+                "id": key,
+                "check": v["name"],
+                "variant": v["variant"],
+                "test": v["test"],
+                "environment": v["environment"],
+            }
+            for key, v in zip(row["selector_ids"], row["checks"], strict=True)
+        ],
+        "reviews": ", ".join(row["reviews"]),
+        "required": row["required"],
+        "manual": row["condition"] == "host",
+        "removed": bool(row.get("removed")),
+    }
+
+
+def _delivery(project, data):
+    name = data["workflow"]
+    op = data.get("mode", "open")
+    replacement = None
+    if op == "remove":
+        info = delivery.local(project, "edit-criterion", {**data, "remove": True})
+    elif op == "save":
+
+        def fields(key):
+            value = data.get(key, "")
+            if not isinstance(value, str):
+                raise TypeError("Invalid criterion fields. Reload Delivery.")
+            return [x.strip() for x in value.split(",") if x.strip()]
+
+        checks = []
+        for value in fields("checks"):
+            check, _, test = value.partition("#")
+            key, _, variant = check.partition("@")
+            checks.append(
+                {"name": key, "variant": variant or "default", "test": test or None}
+            )
+        item = {
+            "id": data["id"],
+            "text": data["text"],
+            "tasks": fields("tasks"),
+            "checks": checks,
+            "reviews": fields("reviews"),
+            "required": data["required"],
+            "condition": "host" if data["manual"] else "all",
+        }
+        info = delivery.local(
+            project, "edit-criterion", {**data, "item": item, "remove": False}
+        )
+    elif op in ("accept", "except"):
+        info = delivery.local(
+            project, "decision", {**data, "action": op, "criterion": data["id"]}
+        )
+    else:
+        if op == "renew":
+            coordinator.local(project, "renew-review", data)
+        if op == "preview-replacement":
+            replacement = coordinator.local(project, op, data)
+        if op == "accept-replacement":
+            coordinator.local(project, op, {**data, "proof": data["replacementProof"]})
+        info = delivery.local(project, "delivery", {"workflow": name})
+    lines = [
+        f"HEAD {info['tree']['head'][:12]} · tree {info['tree']['source_sha256'][:16]} · {_time(info['checked_at'])}",
+        f"Graph {(info['graph'] or 'unbound')[:12]} · requirements {(info['requirements'] or 'none')[:12]}",
+        f"{info['passed']} passed checks · {info['exceptions']} exceptions · "
+        + ", ".join(info["reasons"]),
+    ]
+    for change in info["changes"]:
+        if change["change"] != "added":
+            lines.append(
+                f"{change['id']} · {change['change']} · previously {change['before']['text'][:140]}"
+            )
+    for g in info["groups"]:
+        lines.append(
+            f"{g['task']} · {g['state']} · {g['completed']}/{g['total']} completed · "
+            f"{g['valid']}/{g['total']} valid reports · {len(g['blockers'])} blocking findings · "
+            + ", ".join(g["reasons"])
+        )
+    for o in info["obligations"]:
+        lines.append(f"Review {o['task']} against {o['base'][:12]} · {o['next']}")
+    if op == "accept-replacement":
+        lines.append("Manual generation accepted. Run fresh checks and repeat the required reviews.")
+    if op == "renew":
+        lines.append("Authorized. Preview the full review with a new request ID.")
+    return {
+        "workflow": name,
+        "intent": info["intent"] or "",
+        "revision": info["requirements"],
+        "proof": info["proof"],
+        "title": "Delivery · " + info["status"],
+        "detail": "\n".join(lines),
+        "rows": [_criterion(r) for r in info["criteria"]],
+        "replacements": info["replacements"],
+        "replacement": replacement,
+        "renew": [
+            {**o["review"], "task": o["review_task"] or o["task"]}
+            for o in info["obligations"]
+            if o["next"] == "renew-review"
+        ],
+    }
+
+
 def editor(project, action, data):
+    if action == "delivery-panel":
+        return _delivery(project, data)
     if action == "check":
         return coordination.dry_run(
             project,

@@ -29,7 +29,7 @@ def _choice(value, source, name=None, levels=()):
     return {"id": value, "name": name, "source": source, "levels": list(levels)}
 
 
-async def _catalogue(process):
+async def _catalogue(process, *, limits=False):
     async def send(**frame):
         process.stdin.write(json.dumps(frame).encode() + b"\n")
         await process.stdin.drain()
@@ -46,6 +46,8 @@ async def _catalogue(process):
 
     await request(1, "initialize", clientInfo={"name": "agent-routes", "version": __version__})
     await send(method="initialized", params={})
+    if limits:
+        return await request(2, "account/rateLimits/read", excludeResetCreditDetails=True)
     cursor = None
     seen, choices = set(), {}
     for page in range(20):
@@ -74,7 +76,7 @@ async def _catalogue(process):
     raise ValueError("Model list too long")
 
 
-async def _codex():
+async def _codex(*, limits=False, login=None):
     # Worker Codex ignores user config. Use the same provider for model/list, never a
     # custom endpoint, plugin or MCP entry from the coordinator's config.toml.
     with tempfile.TemporaryDirectory() as cwd:
@@ -82,7 +84,11 @@ async def _codex():
         isolated = Path(cwd) / ".codex"
         isolated.mkdir(mode=0o700)
         auth = clients.codex_home() / "auth.json"
-        if auth.is_file():
+        if limits:
+            if not login:
+                raise ValueError("Verified ChatGPT login required.")
+            config.atomic(isolated / "auth.json", login)
+        elif auth.is_file():
             with os.fdopen(os.open(auth, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
                 config.atomic(isolated / "auth.json", stream.read())
         env.update(HOME=cwd, CODEX_HOME=str(isolated))
@@ -93,7 +99,7 @@ async def _codex():
                 stderr=asyncio.subprocess.DEVNULL, limit=1024 * 1024,
             )
             try:
-                return await _catalogue(process)
+                return await _catalogue(process, limits=limits)
             finally:
                 with suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)

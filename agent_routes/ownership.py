@@ -55,8 +55,8 @@ def logical(outcome):
     return permissions.digest(words), sorted({permissions.digest(w) for w in words if len(w) > 2})
 
 
-def update(row, state):
-    row.update(state=state, updated=time.time())
+def update(row, state, *, at=None):
+    row.update(state=state, updated=time.time() if at is None else at)
     row["events"].append([state, row["updated"]])
 
 
@@ -68,10 +68,10 @@ def reconcile(journal):
             run = history.status(row["handle"])
         except (ValueError, FileNotFoundError):
             if time.time() - row["created"] > 10:
-                update(row, "unknown")
+                update(row, "unknown", at=row["created"] + 10)
             continue
         if run.get("managed", {}).get("generation") != row["generation"]:
-            update(row, "unknown")
+            update(row, "unknown", at=row["updated"])
         elif run["finished"]:
             workers = run["workers"]
             if any(w["state"] == "interrupted" or w.get("uncertain") for w in workers):
@@ -84,9 +84,15 @@ def reconcile(journal):
                 state = "cancelled"
             else:
                 state = "failed"
-            update(row, state)
+            # Read-only projections may reconcile before the journal is saved.
+            # Use the group event, never the reader's clock, in acceptance proofs.
+            finished = max(w.get("finished_at") or w["updated"] for w in workers)
+            update(row, state, at=finished)
         elif row["state"] == "queued" and any(w["state"] != "queued" for w in run["workers"]):
-            update(row, "running")
+            started = min(
+                w.get("started_at") or w["updated"] for w in run["workers"] if w["state"] != "queued"
+            )
+            update(row, "running", at=started)
 
 
 def lookup(journal, handle, generation):
@@ -114,15 +120,18 @@ class Duplicate(Error):
         super().__init__("Duplicate result or overlapping writes. Join " + row["handle"])
 
 
-def check(project, journal, node, key, words, version):
+def check(project, journal, node, key, words, version, *, renew=False):
     for run in history.scan():
         if run and run["project"] == project and "managed" not in run and not run["finished"]:
             raise Error("Wait for the existing ordinary run to finish.")
     previous = None
+    same_task = None
     for row in journal["attempts"]:
         same = (node.workflow_id, node.task_id) == (row["workflow"], row["task"])
         if same and row["logical"] != key:
             raise Error("Task ID already describes a different result.")
+        if same:
+            same_task = row
         if same or row["logical"] == key:
             previous = row
         if row["state"] in ACTIVE:
@@ -131,31 +140,16 @@ def check(project, journal, node, key, words, version):
             other = set(row["words"])
             if words and len(other & set(words)) >= 0.7 * len(other | set(words)) and not node.separation:
                 raise Error("Possible duplicate. Join " + row["handle"] + " or explain separation.")
-        elif row["state"] == "accepted" and (same or (row["logical"] == key and row["inputs"] == version)):
+        elif not same and row["state"] == "accepted" and row["logical"] == key and row["inputs"] == version:
             raise Error("Already accepted. Reuse " + row["handle"])
+    # An earlier acceptance must not hide a newer reservation or point a
+    # concurrent start at a superseded generation.
+    if same_task and same_task["state"] == "accepted" and not renew:
+        raise Error("Already accepted. Reuse " + same_task["handle"])
+    previous = same_task or previous
     if previous and previous["state"] != "accepted" and not previous.get("retry_approved"):
         raise Error("Review the last attempt locally and approve a retry before previewing again.")
     return (previous["generation"] + 1) if previous else 1
-
-
-def dependencies(journal, node, consent):
-    accepted = {
-        r["task"]: r
-        for r in journal["attempts"]
-        if r["workflow"] == node.workflow_id and r["state"] == "accepted" and r["consent"] == consent
-    }
-    missing = set(node.requires) - accepted.keys()
-    if missing:
-        raise Error("Awaiting acceptance of " + ", ".join(sorted(missing)))
-    reviewed = {row["reviews"] for row in accepted.values()}
-    due = [
-        key
-        for key in node.requires
-        if accepted[key]["follow_up"] and key != node.reviews and key not in reviewed
-    ]
-    if due:
-        raise Error("Awaiting mandatory review of " + ", ".join(sorted(due)))
-    return {key: accepted[key] for key in node.requires}
 
 
 @contextmanager

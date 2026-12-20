@@ -30,6 +30,8 @@ class Recipient:
     fingerprint: str = ""
     # Only the supervisor uses the credentials, never serialize this object.
     credentials: object = field(default=None, repr=False)
+    quota_login: bytes | None = field(default=None, repr=False)
+    quota_scope: str = field(default="", repr=False)
     network: str = ""
     proxy_detail: str = field(default="", repr=False)
 
@@ -65,8 +67,10 @@ def _codex(target, recipient, prepare):
         return "api"
     login = relay.chatgpt_login(auth)
     recipient.auth, recipient.budget = "ChatGPT login", "ChatGPT account"
+    recipient.quota_scope = digest(["openai", "chatgpt", login.account])
     if prepare:
         recipient.credentials = login if target.codex_login else raw
+        recipient.quota_login = raw
     return ["chatgpt", login.account]
 
 

@@ -27,6 +27,33 @@ final class WorkflowTests: XCTestCase {
         XCTAssertNil(step.models)
     }
 
+    func testDeliveryFixture() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../tests/fixtures/delivery.json")
+        let result = try JSONDecoder().decode(DeliverySummary.self, from: Data(contentsOf: file))
+        XCTAssertEqual(result.rows.first?.canAccept, false)
+        XCTAssertEqual(result.rows.first?.next, "Run unit (debug)")
+        XCTAssertEqual(result.renew.first?.task, "review")
+        let proposal = #"{"task":"api","handle":"old","generation":1,"proof":"exact","detail":"Review"}"#
+        let plan = try JSONDecoder().decode(DeliverySummary.Replacement.self, from: Data(proposal.utf8))
+        XCTAssertEqual(plan.acceptance["replacementProof"] as? String, "exact")
+        XCTAssertEqual(plan.acceptance["handle"] as? String, "old")
+        XCTAssertEqual(plan.acceptance["generation"] as? Int, 1)
+        var selector = try XCTUnwrap(result.rows.first?.selectors.first)
+        selector.test = "Suite.renamed"
+        let data = try JSONSerialization.data(withJSONObject: selector.payload)
+        let saved = try JSONDecoder().decode(DeliverySummary.Selector.self, from: data)
+        XCTAssertEqual(saved.test, "Suite.renamed")
+        XCTAssertEqual(saved.id, "example")
+        XCTAssertEqual(saved.environment, "jdk17")
+        selector.environment = ""
+        XCTAssertTrue(selector.payload["environment"] is NSNull)
+        var incomplete = selector.payload
+        incomplete.removeValue(forKey: "environment")
+        XCTAssertThrowsError(try JSONDecoder().decode(DeliverySummary.Selector.self,
+            from: JSONSerialization.data(withJSONObject: incomplete)))
+    }
+
     func testFixtureAndRewiring() throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../tests/fixtures/workflow.json")

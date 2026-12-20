@@ -139,6 +139,8 @@ struct WorkflowOverview: Decodable {
     struct Destination: Decodable {
         let integration, budget, freshness, availability, issue: String
         let supported: [String]
+        let quota: WorkflowQuota?
+        let canRefreshQuota: Bool?
     }
     struct Run: Decodable {
         let title, detail: String
@@ -156,6 +158,7 @@ struct WorkflowOverview: Decodable {
     let policy: WorkflowPolicy
     let catalog: [Destination]
     let runs: [Run]
+    let workflows: [String]?
     let proposals: [Proposal]
 }
 
@@ -169,7 +172,69 @@ struct WorkflowSimulation: Decodable {
         let missing: [String]
         let members: [String]?
         let models: [String: String]?
+        let quota: WorkflowQuota?
     }
     let nodes: [Result]
     let notice: String?
+}
+
+struct WorkflowQuota: Decodable {
+    let label: String
+}
+
+struct DeliverySummary: Decodable {
+    struct Selector: Decodable, Identifiable {
+        let id: String
+        var check, variant, test, environment: String
+
+        init() {
+            id = "new-" + UUID().uuidString
+            check = ""
+            variant = "default"
+            test = ""
+            environment = ""
+        }
+
+        private enum CodingKeys: String, CodingKey { case id, check, variant, test, environment }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            id = try values.decode(String.self, forKey: .id)
+            check = try values.decode(String.self, forKey: .check)
+            variant = try values.decode(String.self, forKey: .variant)
+            test = try values.decode(String?.self, forKey: .test) ?? ""
+            environment = try values.decode(String?.self, forKey: .environment) ?? ""
+        }
+
+        var payload: [String: Any] {
+            ["id": id, "check": check, "variant": variant,
+             "test": test.isEmpty ? NSNull() : test as Any,
+             "environment": environment.isEmpty ? NSNull() : environment as Any]
+        }
+    }
+
+    struct Criterion: Decodable, Identifiable {
+        let id, title, detail, next: String
+        let text, tasks, checks, reviews: String
+        let selectors: [Selector]
+        let required, manual, canAccept, removed: Bool
+    }
+    struct Renewal: Decodable {
+        let task, handle: String
+        let generation: Int
+    }
+    let workflow, title, detail, intent, proof: String
+    let revision: String?
+    let rows: [Criterion]
+    struct Replacement: Decodable {
+        let handle, task, detail, proof: String
+        let generation: Int
+
+        var acceptance: [String: Any] {
+            ["handle": handle, "task": task, "generation": generation, "replacementProof": proof]
+        }
+    }
+    let replacements: [Renewal]
+    let replacement: Replacement?
+    let renew: [Renewal]
 }

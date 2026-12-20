@@ -71,7 +71,7 @@ def preview(project, route, host, phase, *, catalog=None, members=None):
     else:
         for reviewer in result.get("reviewers", []):
             lines.append(f"{reviewer['integration']} · {reviewer['review_role'] or 'general'} · {reviewer['effort']}")
-    lines.append("Remaining quota unknown")
+    lines.append(result.get("quota_observations", {}).get("label", "Remaining quota unknown"))
     lines.extend("Blocked · " + problem for problem in result["blockers"])
     return {"allowed": result["allowed"], "summary": "\n".join(lines)}
 

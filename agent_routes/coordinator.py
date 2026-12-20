@@ -9,13 +9,17 @@ from pathlib import Path
 from . import (
     config,
     coordination,
+    delivery,
     discovery,
+    evidence,
     history,
     models,
     ownership,
     permissions,
     process,
+    quota,
     recipes,
+    replacement,
 )
 
 NAME = "route-coordinator-v1"
@@ -31,7 +35,12 @@ For small coupled changes work yourself. Split only for a useful independently v
 Choose one owner per outcome. Use allowed roles, group load, local history and cost, never assume
 a model wins or has quota. Choose the lowest adequate verified effort, raise it only for a useful
 invariant check. With no evidence inherit a pinned setting or keep the work. Never pass Ultra.
-Inspect routes_workflow for template and obligations. Use routes_check_plan for a dry run.
+Inspect routes_workflow for template and obligations. Read routes_delivery for the selected workflow
+and each uncovered or stale criterion. Ask for local criteria if verification is not configured.
+Use cached quota only as a dated observation. Unknown is not headroom. Never switch recipients.
+Process completion is distinct from valid full reports and resolved findings. After edits ask for
+local verification and renewal of the stale mandatory review. Preview again with a fresh request ID.
+Never claim acceptance based on a report import, agent text or historical review alone. Use routes_check_plan for a dry run.
 Use routes_preview with one typed node and one task. Set task paths equal to node writes.
 Use one member per routed implementation or investigation. No competing or repeated investigation.
 For self/native use route coordinator with no members. Start with preview_id and stable request_id.
@@ -70,7 +79,9 @@ def instructions(action):
             if (
                 folder.is_symlink()
                 or (folder / "agents").is_symlink()
-                or any(p.is_symlink() or p.exists() and p.read_bytes() != data for p, data in files.items())
+                or any(
+                    p.is_symlink() or p.exists() and p.read_bytes() != data for p, data in files.items()
+                )
             ):
                 raise ValueError("Move the edited or unrelated skill aside first.")
             if (
@@ -148,6 +159,21 @@ def observer(project, session, event=None):
 def local(project, action, data):
     if action in ("instructions", "install", "uninstall", "attach", "detach"):
         return instructions(action)
+    if action in ("define", "spec", "delivery", "decision", "history"):
+        return delivery.local(project, action, data)
+    if action in ("preview-replacement", "accept-replacement"):
+        return replacement.local(project, data, accept=action == "accept-replacement")
+    if action == "renew-review":
+        return coordination.review_action(project, data["workflow"], data["handle"], data["generation"])
+    if action == "resolve-finding":
+        return coordination.review_action(
+            project,
+            data["workflow"],
+            data["handle"],
+            data["generation"],
+            finding=data["finding"],
+            reason=data["reason"],
+        )
     if action == "demo":
         return {"graph": process.demo().model_dump(), "layout": {}}
     if action == "check":
@@ -220,7 +246,7 @@ def local(project, action, data):
             "policy": state.get("policy"),
             "scope": coordination.SCOPE,
             "enforcement": "Native by host instruction only. Codex login shares ChatGPT quota.",
-            "work": coordination.progress(project, "codex")
+            "work": coordination.progress(project, "codex", light=data.get("light", False))
             if status in ("auto", "manual")
             else [
                 {"id": a["handle"], "generation": a["generation"], "state": a["state"]}
@@ -271,14 +297,16 @@ def local(project, action, data):
                 }
             )
         return {"comparison": results, "quota": "Codex login shares ChatGPT quota across clients."}
+    if action == "quota-refresh":
+        return quota.refresh(project, data["integration"])
     if action == "refresh":
         return models.refresh_target(data["integration"])
     if action == "catalog":
-        approved = set()
+        approved = {}
         try:
-            approved = set(coordination.access(project, "codex")[1].targets)
+            coordination._access(project, "codex", approved=approved)
         except ValueError:
-            pass
+            approved.clear()
         rows = []
         listings = models.catalog(settings)
         for key, target in settings.targets.items():
@@ -286,6 +314,8 @@ def local(project, action, data):
             issue = permissions.denial(settings, project, key, dest) or dest.issue
             if not issue and (not dest.fingerprint or dest.auth == "Antigravity sign-in (system keyring)"):
                 issue = "Unverified account. Coordination requires a verifiable recipient."
+            if key in approved and (issue or approved[key].quota_scope != dest.quota_scope):
+                approved.pop(key)
             choices = listings[key]["choices"]
             info = models.evidence(key, target)
             rows.append(
@@ -297,6 +327,8 @@ def local(project, action, data):
                     "model": target.model,
                     "client": target.kind,
                     "budget": dest.budget,
+                    "quota": quota.summary({key: approved[key]} if key in approved else {}),
+                    "canRefreshQuota": bool(key in approved and approved[key].quota_scope),
                     "choices": choices,
                     "issue": issue or ("" if key in approved else "Not approved in coordination policy"),
                 }
@@ -329,6 +361,17 @@ def cli(parser):
     parser.add_argument(
         "operation",
         choices=[
+            "define",
+            "delivery",
+            "spec",
+            "history",
+            "decision",
+            "renew-review",
+            "preview-replacement",
+            "accept-replacement",
+            "resolve-finding",
+            "verify",
+            "import-report",
             "inspect",
             "import",
             "compare",
@@ -348,6 +391,7 @@ def cli(parser):
             "load",
             "export",
             "catalog",
+            "quota-refresh",
             "refresh",
             "recipes",
             "recipe",
@@ -359,6 +403,10 @@ def cli(parser):
     )
     parser.add_argument("--project", default=str(Path.cwd()))
     parser.add_argument("--session")
+    for option in ("workflow", "check", "variant", "environment", "request-id"):
+        parser.add_argument("--" + option)
+    for option in ("junit", "ctrf", "env", "input"):
+        parser.add_argument("--" + option, action="append")
     parser.add_argument("--json", default="{}", help="Local action payload, or - for stdin")
 
 
@@ -369,4 +417,16 @@ def run(args):
             project, args.session, json.load(sys.stdin) if args.operation == "observe" else None
         )
     data = json.load(sys.stdin) if args.json == "-" else json.loads(args.json)
+    if args.workflow:
+        data["workflow"] = args.workflow
+    if args.operation in ("verify", "import-report"):
+        for key in ("check", "variant", "environment", "request_id", "junit", "ctrf", "env", "input"):
+            if getattr(args, key) is not None:
+                data["inputs" if key == "input" else key] = getattr(args, key)
+        return evidence.execute(
+            project,
+            evidence.Verification.model_validate(data),
+            args.argv,
+            imported=args.operation == "import-report",
+        )
     return local(project, args.operation, data)

@@ -127,6 +127,83 @@ class PanelTest(unittest.TestCase):
             self.editor.commit(False)
             self.assertEqual(config.load().routes["work-mixed"].member_models, {})
 
+    def test_workflow_delivery(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+
+        from agent_routes import coordination, workspace
+
+        repo = self.home / "repo"
+        repo.mkdir()
+        workspace.git(repo, "init", "--template=")
+        workspace.git(
+            repo,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "base",
+        )
+        project = str(repo)
+        self.panel.settings.projects[project] = False
+        self.panel.settings.access[project] = ["codex"]
+        config.save(self.panel.settings)
+        coordination.approve(
+            project,
+            coordination.Policy(
+                version=1,
+                host="codex",
+                mode="manual",
+                workflow="try",
+                routes=[],
+                targets={},
+                groups={},
+            ),
+        )
+        self.panel.catalogChanged.emit()
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        editor.setProperty("tab", 3)
+        QTest.qWait(120)
+
+        def item(key):
+            return self.find_item("delivery-" + key, editor.property("contentItem"))
+
+        def submit(key):
+            item(key).clicked.emit()
+            end = time.monotonic() + 8
+            while time.monotonic() < end:
+                # The Python worker needs the GIL between Git subprocesses.
+                time.sleep(0.01)
+                self.app.processEvents()
+                if not editor.property("working"):
+                    return
+            self.fail("Delivery panel timeout")
+
+        self.assertEqual(item("workflow").property("text"), "try")
+        submit("open")
+        self.assertIn(
+            "not_configured",
+            item("status").property("text"),
+            editor.property("feedback"),
+        )
+        submit("add")
+        for k, v in (
+            ("id", "original"),
+            ("text", "Keep old data"),
+            ("intent", "Upgrade"),
+        ):
+            item(k).setProperty("text", v)
+        submit("save")
+        self.assertIn(
+            "blocked", item("status").property("text"), editor.property("feedback")
+        )
+        self.assertFalse(history.RUNS.exists())
+        editor.close()
+
     def test_workflow_editor_connections(self):
         from PySide6.QtCore import QObject
 

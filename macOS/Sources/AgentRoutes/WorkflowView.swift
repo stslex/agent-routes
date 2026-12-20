@@ -16,6 +16,7 @@ struct WorkflowView: View {
     @State var output = ""
     @State var busy = false
     @State var overview: WorkflowOverview?
+    @State var delivery: DeliverySummary?
     @State var policy = WorkflowPolicy()
     @State var listings = [String: ModelDiscovery]()
     @State var inspection: WorkflowInspection?
@@ -69,6 +70,7 @@ struct WorkflowView: View {
         if project.isEmpty { return }
         let text = try await send("overview", [:])
         let updated = try JSONDecoder().decode(WorkflowOverview.self, from: Data(text.utf8))
+        delivery = nil
         overview = updated
         if reset { policy = updated.policy }
         inspection = nil
@@ -126,6 +128,13 @@ struct WorkflowView: View {
                 case "check", "structure":
                     simulation = try decoder.decode(WorkflowSimulation.self, from: data)
                     output = simulation?.notice ?? "Valid against the approved policy · no workers started"
+                case "delivery-panel":
+                    delivery = try decoder.decode(DeliverySummary.self, from: data)
+                    output = "Checked locally"
+                case "quota-refresh":
+                    let result = try decoder.decode(WorkflowQuota.self, from: data)
+                    try await loadOverview(reset: false)
+                    output = result.label
                 case "review-policy":
                     inspection = try decoder.decode(WorkflowInspection.self, from: data)
                 case "compare":
@@ -140,7 +149,10 @@ struct WorkflowView: View {
                     try await loadOverview(reset: ["confirm-policy", "pause", "resume", "revoke"].contains(action))
                     output = action == "save" ? "Saved locally" : "Updated locally"
                 }
-            } catch { output = error.localizedDescription }
+            } catch {
+                if action == "delivery-panel" { delivery = nil }
+                output = error.localizedDescription
+            }
         }
     }
 
@@ -284,6 +296,7 @@ struct WorkflowView: View {
                         }
                     }))
                     if store.catalog.targets[key] != nil {
+                        quotaLabel(key)
                         InlineModels(choices: listings[key]?.choices ?? [], selected: node.models?[key] ?? "",
                                      inheritLabel: fallback, included: included) { id in
                             change { $0.chooseModel(id, for: key) }
@@ -367,6 +380,7 @@ struct WorkflowView: View {
                     Text("Choose a root").tag("")
                     ForEach(store.catalog.projects.keys.sorted(), id: \.self) { Text($0) }
                 }.onChange(of: project) { _, _ in
+                    delivery = nil
                     document = WorkflowHistory()
                     select("")
                     tab = "Graph"; source = ""; replacing = nil; overview = nil; inspection = nil
@@ -396,6 +410,7 @@ struct WorkflowView: View {
             do { listings = try await store.engine.call("modelOptions", session: store.session) }
             catch { output = error.localizedDescription }
         }
+        .onChange(of: tab) { _, _ in delivery = nil }
         .onChange(of: policy) { _, _ in inspection = nil }
         .onChange(of: document.value.graph) { _, graph in
             simulation = nil; inspection = nil

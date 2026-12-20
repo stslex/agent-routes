@@ -21,11 +21,14 @@ from . import (
     discovery,
     history,
     identity,
+    integration,
     ownership,
     permissions,
     queueing,
+    quota,
     relay,
     reports,
+    reviews,
     sandbox,
     workspace,
 )
@@ -203,13 +206,15 @@ def _review_plan(settings, route, phase):
     return plan
 
 
-def _follow_up(settings, project, plan, *, local=False):
+def _follow_up(settings, project, plan, *, local=False, observed=None):
     """Local advisory check only. Never reuse this check to authorize a later review."""
     if plan["review_policy"] == "manual":
         return {"required": False, "checked": False, "count": 0}
     reviewers = plan["reviewers"]
     specs = [{"integration": row["integration"], "level": row["effort"]} for row in reviewers]
     recipients = permissions.assess(settings, project, specs)
+    if observed is not None:
+        observed.update({k: v for k, v in recipients.items() if not v.issue})
     rows, blockers = [], []
     for row in reviewers:
         key = row["integration"]
@@ -269,6 +274,7 @@ def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host=
     except ValueError as exc:
         response["blockers"].append(str(exc))
         return response
+    observed = dict(recipients)
     response["count"] = len(specs)
     response["project"] = project
     if members is not None:
@@ -278,7 +284,9 @@ def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host=
     if not (Path(project) / ".git").exists():
         response["blockers"].append("Choose an existing Git repository root.")
     elif phase == "implement":
-        response["follow_up"] = _follow_up(settings, project, response, local=catalog is not None)
+        response["follow_up"] = _follow_up(
+            settings, project, response, local=catalog is not None, observed=observed
+        )
         if response["follow_up"].get("blockers"):
             response["review"] += " · mandatory follow-up blocked"
     for i, spec in enumerate(specs, 1):
@@ -303,6 +311,10 @@ def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host=
     response["allowed"] = not response["blockers"]
     if response["allowed"]:
         response["preview_id"] = identity
+        if limits := quota.for_preview(project, host, observed):
+            response["quota_observations"] = limits
+            if limits["accounts"]:
+                response["quota"] = limits["label"]
     return response
 
 
@@ -716,7 +728,11 @@ async def execute(job, info):
     if editable:
         files, sha = workspace.finish(job.parent, job, info["snapshot"], spec["task"]["paths"])
         result.update(files=files, patch=str(job / "changes.patch"), sha256=sha)
+        if "managed" in info:
+            integration.capture(info, job, result)
     write_json(job / "result.json", result)
+    if "managed" in info and info["phase"] == "review":
+        reviews.delivered(info, int(job.name), report)
 
 
 def failure(exc):
@@ -935,6 +951,7 @@ async def work(run_id):
                 info["diff_bytes"] = diff.stat().st_size
             write_json(batch / "run.json", info)
             workers = await asyncio.to_thread(_prepare_group, info, jobs)
+            reviews.prepared(info, workers)
             for job, worker in zip(jobs, workers, strict=True):
                 worker.pop("credentials", None)
                 write_json(job / "identity.json", worker.pop("identity"))
