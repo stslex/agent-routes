@@ -17,6 +17,7 @@ from . import (
     ownership,
     permissions,
     process,
+    quota,
     recipes,
     reviews,
     sandbox,
@@ -142,7 +143,7 @@ def destinations(settings, policy, graph, phase=None):
                 yield name, key, scoped, step
 
 
-def seal(settings, project, policy, *, resolved=None, labels=None, graph=None):
+def seal(settings, project, policy, *, resolved=None, labels=None, graph=None, approved=None):
     if not settings.host_allowed(project, "codex") or str(Path(project).resolve()) != project:
         raise Error("Choose a registered canonical root and grant Codex access.")
     routes = {}
@@ -175,6 +176,8 @@ def seal(settings, project, policy, *, resolved=None, labels=None, graph=None):
             raise Error(f"{pin} needs a verifiable recipient and a current project grant.")
         if item.budget == "ChatGPT account" and policy.targets[key].group != "chatgpt":
             raise Error("Codex and Hermes with Codex login must share group chatgpt.")
+        if approved is not None:
+            approved[key] = item
         if resolved is not None:
             resolved[pin] = item.fingerprint
         if labels is not None:
@@ -201,7 +204,7 @@ def approve(project, policy, *, expected=None):
     return {"approved": policy.mode, "scope": SCOPE}
 
 
-def _access(project, host, workflow=None, *, resolved=None):
+def _access(project, host, workflow=None, *, resolved=None, approved=None):
     if host != "codex" or not path(project).exists():
         raise Error("Codex coordination is off for this host and project.")
     data = history.read_json(path(project))
@@ -210,7 +213,7 @@ def _access(project, host, workflow=None, *, resolved=None):
         raise Error("Coordination paused or outside the approved workflow.")
     settings = config.load()
     graph = process.load(project) if policy.graph else None
-    if data["stamp"] != seal(settings, project, policy, resolved=resolved, graph=graph):
+    if data["stamp"] != seal(settings, project, policy, resolved=resolved, graph=graph, approved=approved):
         raise Error("Policy, route, recipient or grants changed. Renew local consent.")
     return settings, policy, digest(data), graph
 
@@ -246,11 +249,14 @@ def options(key, target, binding, default):
 
 
 def capabilities(project, host, phase):
-    settings, policy, _, graph = _access(project, host)
+    approved = {}
+    settings, policy, _, graph = _access(project, host, approved=approved)
     rows = []
+    permitted = {}
     for name, key, scoped, step in destinations(settings, policy, graph, phase):
         route = settings.routes[name]
         target = scoped.targets[key]
+        permitted[key] = approved[key]
         row = options(key, target, policy.targets[key], route.level(key, target, phase))
         if step:
             row["task"] = step.id
@@ -291,7 +297,7 @@ def capabilities(project, host, phase):
         "enforcement": "host instruction",
         "parallel": policy.parallel,
         "calls": policy.calls,
-        "quota": "unknown",
+        "quota": quota.summary(permitted),
         "scope": SCOPE,
         "destinations": rows,
     }
@@ -350,6 +356,7 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
     if node.recipe and node.recipe not in policy.recipes:
         raise Error("Recipe outside the local policy.")
     specs, recipients, workers, follow = [], {}, [], []
+    selected_quota = {}
     review = None
     if node.owner == "route":
         if route not in policy.routes:
@@ -396,14 +403,13 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
                 assignment(review_settings, policy, selected, k, "review", node.review_efforts.get(k))
                 for k in selected.members
             ]
-            verify_pins(
+            follow_recipients = permissions.assess(
                 review_settings,
-                permissions.assess(
-                    review_settings,
-                    project,
-                    [{"integration": w["integration"], "level": w["computed"]} for w in follow],
-                ),
+                project,
+                [{"integration": w["integration"], "level": w["computed"]} for w in follow],
             )
+            verify_pins(review_settings, follow_recipients)
+            selected_quota.update(follow_recipients)
         specs, _ = jobs._assign(
             settings, project, route, phase, tasks, False, members=members, prepare=False
         )
@@ -419,6 +425,7 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
             )
         recipients = permissions.assess(settings, project, specs, prepare=prepare)
         verify_pins(settings, recipients)
+        selected_quota.update(recipients)
         backend = sandbox.backend()
         if prepare and hasattr(backend, "preflight"):
             backend.preflight(specs)
@@ -427,7 +434,11 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
     revision = None
     if graph:
         graph.match(node, phase, workers)
-        if review and review.effort == "choose" and any(w["computed"] not in review.levels for w in follow):
+        if (
+            review
+            and review.effort == "choose"
+            and any(w["computed"] not in review.levels for w in follow)
+        ):
             raise Error("The mandatory review effort differs from the template.")
         revision = graph.revision
     inputs = workspace.inputs(Path(project), base, phase == "review")
@@ -442,7 +453,7 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
         "follow_up": follow,
         "inputs": inputs,
         "enforcement": "host instruction",
-        "quota": "unknown",
+        "quota": quota.summary(selected_quota),
     }
     if review:
         summary["review_task"] = review.id
@@ -863,7 +874,8 @@ def transition(project, host, handle, generation, owner, action, useful=None):
 
 
 def dry_run(project, host, graph, choices, accepted):
-    settings, policy, _, approved = _access(project, host)
+    verified = {}
+    settings, policy, _, approved = _access(project, host, approved=verified)
     if not approved and any(s.models for s in graph.nodes):
         raise Error("Save and approve the template before checking model overrides.")
     if approved and graph.revision != approved.revision:
@@ -898,6 +910,10 @@ def dry_run(project, host, graph, choices, accepted):
                             )
                     else:
                         assignment(scoped, policy, route, member, step.phase, None)
+                recipients = {m: verified[m] for m in members}
+                if step.phase == "implement" and route.review_policy == "always":
+                    recipients.update({m: verified[m] for m in route.members})
+                row["quota"] = quota.summary(recipients)
                 row["members"] = members
                 row["models"] = {m: scoped.targets[m].model for m in members}
                 break

@@ -168,7 +168,7 @@ C.Popup {
     function startOperation(op, body) {
         if(working) return
         working=true
-        report("Checking current inputs…")
+        report(op==="quota-refresh" ? "Reading Codex quota…" : "Checking current inputs…")
         app.bridge.coordinateAsync(root,op,JSON.stringify(body))
     }
     Connections {
@@ -185,6 +185,9 @@ C.Popup {
             if(operation==="delivery-panel") {
                 view.deliveryReady(result)
                 view.report("Checked locally")
+            } else {
+                view.refresh()
+                view.report(result.label)
             }
         }
     }

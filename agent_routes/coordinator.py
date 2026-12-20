@@ -17,6 +17,7 @@ from . import (
     ownership,
     permissions,
     process,
+    quota,
     recipes,
 )
 
@@ -35,6 +36,7 @@ a model wins or has quota. Choose the lowest adequate verified effort, raise it 
 invariant check. With no evidence inherit a pinned setting or keep the work. Never pass Ultra.
 Inspect routes_workflow for template and obligations. Read routes_delivery for the selected workflow
 and each uncovered or stale criterion. Ask for local criteria if verification is not configured.
+Use cached quota only as a dated observation. Unknown is not headroom. Never switch recipients.
 Process completion is distinct from valid full reports and resolved findings. After edits ask for
 local verification and renewal of the stale mandatory review. Preview again with a fresh request ID.
 Never claim acceptance based on a report import, agent text or historical review alone. Use routes_check_plan for a dry run.
@@ -292,14 +294,16 @@ def local(project, action, data):
                 }
             )
         return {"comparison": results, "quota": "Codex login shares ChatGPT quota across clients."}
+    if action == "quota-refresh":
+        return quota.refresh(project, data["integration"])
     if action == "refresh":
         return models.refresh_target(data["integration"])
     if action == "catalog":
-        approved = set()
+        approved = {}
         try:
-            approved = set(coordination.access(project, "codex")[1].targets)
+            coordination._access(project, "codex", approved=approved)
         except ValueError:
-            pass
+            approved.clear()
         rows = []
         listings = models.catalog(settings)
         for key, target in settings.targets.items():
@@ -307,6 +311,8 @@ def local(project, action, data):
             issue = permissions.denial(settings, project, key, dest) or dest.issue
             if not issue and (not dest.fingerprint or dest.auth == "Antigravity sign-in (system keyring)"):
                 issue = "Unverified account. Coordination requires a verifiable recipient."
+            if key in approved and (issue or approved[key].quota_scope != dest.quota_scope):
+                approved.pop(key)
             choices = listings[key]["choices"]
             info = models.evidence(key, target)
             rows.append(
@@ -318,6 +324,8 @@ def local(project, action, data):
                     "model": target.model,
                     "client": target.kind,
                     "budget": dest.budget,
+                    "quota": quota.summary({key: approved[key]} if key in approved else {}),
+                    "canRefreshQuota": bool(key in approved and approved[key].quota_scope),
                     "choices": choices,
                     "issue": issue or ("" if key in approved else "Not approved in coordination policy"),
                 }
@@ -378,6 +386,7 @@ def cli(parser):
             "load",
             "export",
             "catalog",
+            "quota-refresh",
             "refresh",
             "recipes",
             "recipe",

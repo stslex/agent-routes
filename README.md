@@ -1,6 +1,6 @@
 # Agent Routes
 
-For optional per-project Codex delegation, see [Coordination v1](docs/COORDINATION.md). Try the offline Android graph under **Routes → Workflow**. The feature starts off. [Verify a delivery](docs/DELIVERY.md) against the integrated tree.
+For optional per-project Codex delegation, see [Coordination v1](docs/COORDINATION.md). Try the offline Android graph under **Routes → Workflow**. The feature starts off. [Verify a delivery](docs/DELIVERY.md) against the integrated tree and inspect cached account limits before starting workers.
 
 Ask Hermes, Codex and Antigravity to review the same Git diff. Run two at a time, watch the third wait in the queue, then compare their findings in your chat.
 

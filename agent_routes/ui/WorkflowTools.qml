@@ -65,6 +65,7 @@ C.ScrollView {
                         text:step.result?.members ? (step.modelData.phase==="review" ? "Review team · " : "Selected · ")+step.result.members.map(k=>k+" · "+step.result.models[k]).join(", ") :
                             "Review candidates select a route with its full team."
                     }
+                    WorkNote {visible:!!step.result?.quota; text:step.result?.quota?.label || ""}
                     WorkChecks {
                         options:step.modelData.owners.filter(k=>k!=="route").concat(step.modelData.alternatives)
                         values:[page.view.choices[step.modelData.id]]

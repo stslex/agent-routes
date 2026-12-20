@@ -227,9 +227,11 @@ Use **Save selection** to remember a **Work** or **Personal** set on this machin
 
 Refresh generated skills with `agent-routes sync` and restart the MCP client after upgrading. Pass the returned `preview_id` with the same arguments to `routes_start`. Restricted projects require it. If the plan changes, preview again and inspect the differences. The supervisor rechecks the entire group after building the snapshot and before launching workers.
 
-## Check a workflow result
+## Check a workflow result and account limits
 
 Use [Delivery](DELIVERY.md) to record the original requirements and verify the actual integrated code. In **Routes → Workflow → Runs**, enter the workflow ID and click **Open delivery**. Expand a criterion for the result, check time, source, variant, stale reason and next action. Run the explicit CLI verification in your checkout, then reopen Delivery. Confirm only after inspecting the current evidence. Keep the corresponding run directories while you need to verify report and worker identities.
+
+For approved ChatGPT logins, Graph and Policy display cached limits and an explicit **Refresh quota** action. Check the observation time and reset before approving work. **Check project plan** includes the selected team and required review. A shared login has one set of windows. The local group limit still controls concurrent workers independently.
 
 ## Monitor and control
 

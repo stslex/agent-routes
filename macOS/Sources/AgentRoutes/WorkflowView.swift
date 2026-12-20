@@ -131,6 +131,10 @@ struct WorkflowView: View {
                 case "delivery-panel":
                     delivery = try decoder.decode(DeliverySummary.self, from: data)
                     output = "Checked locally"
+                case "quota-refresh":
+                    let result = try decoder.decode(WorkflowQuota.self, from: data)
+                    try await loadOverview(reset: false)
+                    output = result.label
                 case "review-policy":
                     inspection = try decoder.decode(WorkflowInspection.self, from: data)
                 case "compare":
@@ -292,6 +296,7 @@ struct WorkflowView: View {
                         }
                     }))
                     if store.catalog.targets[key] != nil {
+                        quotaLabel(key)
                         InlineModels(choices: listings[key]?.choices ?? [], selected: node.models?[key] ?? "",
                                      inheritLabel: fallback, included: included) { id in
                             change { $0.chooseModel(id, for: key) }

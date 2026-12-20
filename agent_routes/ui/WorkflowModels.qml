@@ -24,6 +24,17 @@ ColumnLayout {
         hint: group.forPolicy ? "Edit recipient limits" : group.included ? "Remove alternative" : "Add alternative"
         onClicked: group.toggle()
     }
+    readonly property var recipient: view.overview.catalog?.find(t=>t.integration===key)
+    WorkNote {
+        visible: !!group.recipient
+        text: group.recipient?.quota?.label || "Remaining quota unknown"
+    }
+    Button {
+        visible: !!group.recipient?.canRefreshQuota
+        enabled: !group.view.working
+        text: "Refresh quota"
+        onClicked: group.view.startOperation("quota-refresh",{integration:group.key})
+    }
     ModelOptions {
         objectName: (group.forPolicy ? "workflow-policy-model-" : "workflow-node-model-") + group.key
         Layout.fillWidth: true

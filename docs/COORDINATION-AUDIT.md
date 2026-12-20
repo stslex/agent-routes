@@ -58,10 +58,10 @@ This checklist follows the original implementation brief. [First use and recover
 | 2. Read-only delivery | Approved bounded text is included in the worker brief. Preview and dispatch compare the selected hash and version. There is no installation of recipe files in worker profiles. The recipe tests include tampering and client isolation. |
 | 3. Review before enablement | Successful workers can supply a host-proposed draft. The local Recipes page shows evidence and a diff, supports edits, explicit approval, rejection, disabling and rollback. Filters reject paths, links, common code and command syntax. Deduplication uses scope and content hashes. Text filters cannot recognize every secret or equivalent paraphrase. |
 | 4. Hermes login isolation | The macOS relay and temporary profile support approved plain text without importing user skills, memory or arbitrary MCP. Linux keeps named profiles. The synthetic login-channel test runs on Linux. Native isolation still requires macOS. |
-| 5. Shared quota and comparison | ChatGPT login requires the shared chatgpt group. Comparison reads two accepted runs and checks task, inputs, phase, listed model, delivered effort and recipe. It starts no worker. The API cannot establish remaining quota. |
+| 5. Shared quota and comparison | ChatGPT login requires the shared chatgpt group. Comparison reads two accepted runs and checks task, inputs, phase, listed model, delivered effort and recipe. It starts no worker. Usage measurements cannot establish the remaining quota. The separate quota adapter requires provider confirmation. |
 | Accepted-result analytics | Existing export and local analytics add observed launches per group, duplicate prevention, accepted and useful reviews, wait, duration, retries, rework, observed client turns and telemetry coverage. Unknown usage stays unknown. Existing finding classifications remain intact. |
 
-## Delivery checks
+## Delivery and account checks
 
 | Priority | Enforcement and reproducible evidence |
 | --- | --- |
@@ -69,6 +69,7 @@ This checklist follows the original implementation brief. [First use and recover
 | P0, local evidence | The ledger records a pending command before execution and compares the filtered tree and extra inputs on both sides. A newer failure, unchanged report, interrupted run, malformed result, duplicate or empty suite cannot inherit a previous pass. Imported results have no authority. The wrapper cannot attest the truthfulness of a local build tool. |
 | P0, review | Tests reproduce three processes with two valid reports, recheck after rejection, classify a confirmed finding, resolve it and run again. Prepared identities, exact report checksums, full parser output and the original base constrain acceptance. Legacy attempts retain history and need new verification. |
 | P0, renewal | Tests edit bytes, executable bits, untracked data, the review reference and layout. The same selection gates preview, dispatch, acceptance, calls and progress. Existing process and stdio tests cover contention and receipt replay. A second required review can renew after the primary one. |
+| P1, account scope | `test_quota.py` exercises a fake isolated app-server, shared Codex/Hermes login, multiple windows and buckets, stale resets, a failed refresh, account rotation and late responses. No live entitlement, macOS relay or provider bill is established. |
 
 See the [walkthrough and verification commands](DELIVERY.md#offline-verification). The Qt test opens Delivery and saves an original criterion through the native bridge. Swift tests decode the same panel contract. Native interaction still requires the Mac checklist.
 

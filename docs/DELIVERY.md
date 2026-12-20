@@ -105,12 +105,20 @@ agent-routes coordinate delivery --workflow prefs
 - The wrapper ignores unchanged bytes at the same path. It rejects links and refuses concurrent local report writers. Use `--request-id` for a retry of the same recording request. A new execution needs a new ID. An interrupted or unfinished run cannot be hidden behind a previous success. Standard streams and full reports are not copied to the ledger.
 - This is local evidence from a trusted host. It cannot detect a malicious command fabricating reports, a file changing and reverting between observations, undeclared toolchains, remote services or external writers. Inspect the selected command, outputs and scope. No chat transcript is needed. Keep credentials and logs out of names, tests, criteria and reasons.
 
+## Cached account limits and preview advice
+
+Choose **Refresh quota** under a permitted ChatGPT integration in Graph or Policy, or run `agent-routes coordinate quota-refresh --json '{"integration":"implementation"}'`. This explicit action uses the [Codex App Server rate limits method](https://developers.openai.com/codex/app-server/) with a temporary home. It sends no project, inference prompt or credit spending request. The adapter requires an account ID matching the file login. A missing or ambiguous identity yields unknown. On macOS Codex and Hermes using the same login share one account reading. Separate buckets and primary and secondary windows stay separate. A five-minute TTL, a passed reset or a failed refresh marks observations stale. Only a fresh full window triggers an exhaustion warning.
+
+Opening the catalog, checking a plan or previewing work reads cached values only. Include the required review in your budget. Keep concurrency slots, reserved launches, tokens, estimated cost and the measured `quota_used_pp` delta separate. Corporate and API budgets without a verified source show unknown.
+
 ## Offline verification
 
-From a checkout with the project dependencies, run the disposable Git and CLI scenarios below. Each test owns its fixtures. The stdio test launches a real MCP server twice and the Qt test uses the real editor bridge. No live login or project grant is required.
+From a checkout with the project dependencies, run the disposable Git, CLI and fake app-server scenarios below. The first command runs the complete example with isolated HOME and XDG directories. It reads a simulated shared quota, applies a generated patch with Git, runs a local test, accepts a team review, edits the file and verifies the second generation. Each test owns its fixtures. The stdio test launches a real MCP server twice and the Qt test uses the real editor bridge. No live login or project grant is required.
 
 ```sh
+PYTHONPATH="$PWD" python tests/offline_delivery.py
 python -m unittest discover -s tests -p test_delivery.py -v
+python -m unittest discover -s tests -p test_quota.py -v
 python -m unittest discover -s tests -p test_coordination.py -v
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover -s tests -p test_desktop.py -k workflow
 ```

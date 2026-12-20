@@ -139,6 +139,8 @@ struct WorkflowOverview: Decodable {
     struct Destination: Decodable {
         let integration, budget, freshness, availability, issue: String
         let supported: [String]
+        let quota: WorkflowQuota?
+        let canRefreshQuota: Bool?
     }
     struct Run: Decodable {
         let title, detail: String
@@ -170,9 +172,14 @@ struct WorkflowSimulation: Decodable {
         let missing: [String]
         let members: [String]?
         let models: [String: String]?
+        let quota: WorkflowQuota?
     }
     let nodes: [Result]
     let notice: String?
+}
+
+struct WorkflowQuota: Decodable {
+    let label: String
 }
 
 struct DeliverySummary: Decodable {

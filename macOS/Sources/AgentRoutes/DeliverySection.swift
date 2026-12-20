@@ -1,5 +1,16 @@
 import SwiftUI
 
+extension WorkflowView {
+    @ViewBuilder func quotaLabel(_ key: String) -> some View {
+        if let item = overview?.catalog.first(where: { $0.integration == key }) {
+            Text(item.quota?.label ?? "Remaining quota unknown").font(.caption).foregroundStyle(.secondary)
+            if item.canRefreshQuota == true {
+                Button("Refresh quota") { request("quota-refresh", ["integration": key]) }
+            }
+        }
+    }
+}
+
 struct DeliverySection: View {
     @Binding var summary: DeliverySummary?
     let workflows: [String]
