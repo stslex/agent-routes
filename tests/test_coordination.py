@@ -22,7 +22,7 @@ from agent_routes import (
 from agent_routes import coordination as co
 
 
-class CoordinationTest(unittest.TestCase):
+class CoordinationFixture(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         project = self.home / "repo"
@@ -94,8 +94,9 @@ class CoordinationTest(unittest.TestCase):
         self.started.append(target.model)
         script = """
 import json,sys
-assert 'private task' in sys.stdin.read()
-print(json.dumps(dict(type='item.completed', item=dict(type='agent_message',text='Evidence'))))
+prompt = sys.stdin.read()
+assert 'private task' in prompt
+print(json.dumps(dict(type='item.completed', item=dict(type='agent_message',text='[]' if 'JSON array only' in prompt else 'Evidence'))))
 print(json.dumps(dict(type='turn.completed')))
 """
         if editable:
@@ -118,6 +119,8 @@ print(json.dumps(dict(type='turn.completed')))
         asyncio.run(jobs.work(handle["id"]))
         return history.status(handle["id"])["workers"][0]
 
+
+class CoordinationTest(CoordinationFixture):
     def test_scoped_route_preview_and_real_dispatch(self):
         route = self.settings.routes["team"]
         route.member_models = {"one": "route-model"}
@@ -243,7 +246,7 @@ print(json.dumps(dict(type='turn.completed')))
         self.settings.routes["team"].review_policy = "always"
         config.save(self.settings)
         self.policy.graph = "plan"
-        self.policy.calls = 6
+        self.policy.calls = 9
         implementation = process.Step(
             id="research",
             phase="implement",
@@ -306,6 +309,18 @@ print(json.dumps(dict(type='turn.completed')))
         self.assertEqual(
             self.started, ["build-model", "check-model", "fixture-two", "extra-model", "fixture-two"]
         )
+        self.file.write_text("changed again\n")
+        rows = server.routes_workflow(self.project)["attempts"]
+        for review, row in zip((check, extra), rows[1:], strict=True):
+            co.review_action(self.project, "first", row["handle"], row["generation"])
+            self.args["node"] = self.args["node"].model_copy(
+                update={"task_id": review.id, "requires": review.requires, "outcome": review.outcome}
+            )
+            next_run = self.start(key="second-" + review.id)
+            self.assertEqual(next_run["generation"], 2)
+            self.assertEqual(self.work(next_run)["state"], "done")
+            server.routes_decide(self.project, next_run["id"], 2, "route", "accepted")
+        self.assertNotIn("required_steps", server.routes_delivery(self.project, "first")["reasons"])
 
     def test_fake_cli_and_replay(self):
         co.approve(self.project, self.policy)
@@ -963,11 +978,19 @@ server.server.run()
                     ClientSession(*streams, read_timeout_seconds=8) as client,
                 ):
                     await client.initialize()
+                    status = await client.call_tool(
+                        "routes_delivery", {"project": self.project, "workflow": "first"}
+                    )
+                    self.assertFalse(status.is_error, status)
+                    self.assertEqual(json.loads(status.content[0].text)["status"], "not_configured")
+                    names = {t.name for t in (await client.list_tools()).tools}
+                    self.assertFalse({"coordinate", "routes_verify", "routes_refresh_quota"} & names)
                     if not receipts:
                         result = await client.call_tool("routes_preview", args)
                         self.assertFalse(result.is_error, result)
                         args.update(
-                            preview_id=json.loads(result.content[0].text)["preview_id"], request_id="stable"
+                            preview_id=json.loads(result.content[0].text)["preview_id"],
+                            request_id="stable",
                         )
                     result = await client.call_tool("routes_start", args)
                     self.assertFalse(result.is_error, result)

@@ -11,6 +11,7 @@ from pydantic import Field
 from . import (
     config,
     coordination,
+    delivery,
     diagnostics,
     history,
     jobs,
@@ -299,3 +300,9 @@ def routes_check_plan(project: str, graph: process.Graph, choices: dict[config.S
     to self, native or a single integration. No approval, reservation, workspace or inference.
     Actual start always checks accepted dependencies in the project journal."""
     return coordination.dry_run(project, host, graph, choices, accepted)
+
+
+@server.tool(annotations=read)
+def routes_delivery(project: str, workflow: config.Slug, criterion: config.Slug | None = None) -> dict:
+    """Read current requirements coverage and next actions. Select one criterion for check details."""
+    return delivery.compact(project, host, workflow, criterion)

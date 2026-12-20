@@ -114,15 +114,18 @@ class Duplicate(Error):
         super().__init__("Duplicate result or overlapping writes. Join " + row["handle"])
 
 
-def check(project, journal, node, key, words, version):
+def check(project, journal, node, key, words, version, *, renew=False):
     for run in history.scan():
         if run and run["project"] == project and "managed" not in run and not run["finished"]:
             raise Error("Wait for the existing ordinary run to finish.")
     previous = None
+    same_task = None
     for row in journal["attempts"]:
         same = (node.workflow_id, node.task_id) == (row["workflow"], row["task"])
         if same and row["logical"] != key:
             raise Error("Task ID already describes a different result.")
+        if same:
+            same_task = row
         if same or row["logical"] == key:
             previous = row
         if row["state"] in ACTIVE:
@@ -132,30 +135,13 @@ def check(project, journal, node, key, words, version):
             if words and len(other & set(words)) >= 0.7 * len(other | set(words)) and not node.separation:
                 raise Error("Possible duplicate. Join " + row["handle"] + " or explain separation.")
         elif row["state"] == "accepted" and (same or (row["logical"] == key and row["inputs"] == version)):
+            if same and renew:
+                continue
             raise Error("Already accepted. Reuse " + row["handle"])
+    previous = same_task or previous
     if previous and previous["state"] != "accepted" and not previous.get("retry_approved"):
         raise Error("Review the last attempt locally and approve a retry before previewing again.")
     return (previous["generation"] + 1) if previous else 1
-
-
-def dependencies(journal, node, consent):
-    accepted = {
-        r["task"]: r
-        for r in journal["attempts"]
-        if r["workflow"] == node.workflow_id and r["state"] == "accepted" and r["consent"] == consent
-    }
-    missing = set(node.requires) - accepted.keys()
-    if missing:
-        raise Error("Awaiting acceptance of " + ", ".join(sorted(missing)))
-    reviewed = {row["reviews"] for row in accepted.values()}
-    due = [
-        key
-        for key in node.requires
-        if accepted[key]["follow_up"] and key != node.reviews and key not in reviewed
-    ]
-    if due:
-        raise Error("Awaiting mandatory review of " + ", ".join(sorted(due)))
-    return {key: accepted[key] for key in node.requires}
 
 
 @contextmanager

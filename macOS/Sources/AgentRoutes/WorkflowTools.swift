@@ -166,6 +166,9 @@ extension WorkflowView {
     }
 
     @ViewBuilder private var runs: some View {
+        DeliverySection(summary: $delivery, workflows: overview?.workflows ?? [], initial: policy.workflow) {
+            request("delivery-panel", $0)
+        }.id(project)
         Text("Check local history before releasing a reservation. Allow retry only authorizes a fresh preview.")
         Button("Compare accepted results") { request("compare", ["first": first, "second": second]) }
             .disabled(first.isEmpty || second.isEmpty)

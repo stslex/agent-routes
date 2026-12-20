@@ -30,6 +30,14 @@ Open **Routes → Workflow → Android demo**. The editor works with native form
 
 See the [requirements and verification matrix](COORDINATION-AUDIT.md) for enforcement boundaries and platform coverage.
 
+## Verify delivery
+
+Open **Routes → Workflow → Runs → Open delivery** for one workflow ID. Capture the original intent and criteria before assigning tasks. Inspect the result, source tree, checks and decisions together. A missing mapping remains visible even after every planned task is accepted. Follow the [local walkthrough](DELIVERY.md) for a manual workflow, an Android/KMP change with OpenSpec, both Gradle variants and a second full review after a local edit.
+
+- `coordinate define`, `spec`, `delivery`, `history`, `verify`, `import-report`, `decision`, `resolve-finding` and `renew-review` are local. Only `verify` executes a host command. It needs explicit arguments after `--`. `routes_delivery` is read-only and uses the server host and current project consent.
+- `done` records a finished process. `ready` means the attempt can be inspected. `accepted` records the host decision on a specific node. Delivery separately checks the original criteria, actual integrated tree and current obligations. `review_incomplete` still describes worker completion. Inspect `review.completed`, `review.valid`, `review.blockers` and `review.current` for the managed review.
+- Keep the original base commit for the next preview. An accepted historical review stays accepted after an edit, while `review_due` reflects the current tree. **Allow new review** authorizes a new generation locally. It neither launches workers nor refunds any calls. Reject a bad report and explicitly approve a retry instead.
+
 ## First use
 
 1. Install the CLI and connect the Codex MCP server as described in [the guide](GUIDE.md#connect-a-host). Use the same user, config and state roots for the desktop, MCP and supervisors. Run the commands below from the registered Git root, or add `--project /absolute/canonical/root` to each project action.

@@ -61,6 +61,17 @@ This checklist follows the original implementation brief. [First use and recover
 | 5. Shared quota and comparison | ChatGPT login requires the shared chatgpt group. Comparison reads two accepted runs and checks task, inputs, phase, listed model, delivered effort and recipe. It starts no worker. The API cannot establish remaining quota. |
 | Accepted-result analytics | Existing export and local analytics add observed launches per group, duplicate prevention, accepted and useful reviews, wait, duration, retries, rework, observed client turns and telemetry coverage. Unknown usage stays unknown. Existing finding classifications remain intact. |
 
+## Delivery checks
+
+| Priority | Enforcement and reproducible evidence |
+| --- | --- |
+| P0, original coverage | `test_delivery.py` exercises real CLI definitions and checks, an unplanned requirement, distinct build variants, explicit exceptions, edited criteria, removals and read-only spec proposals. `test_external_inputs_and_panel_contract` compares the Python response with the Swift fixture. |
+| P0, local evidence | The ledger records a pending command before execution and compares the filtered tree and extra inputs on both sides. A newer failure, unchanged report, interrupted run, malformed result, duplicate or empty suite cannot inherit a previous pass. Imported results have no authority. The wrapper cannot attest the truthfulness of a local build tool. |
+| P0, review | Tests reproduce three processes with two valid reports, recheck after rejection, classify a confirmed finding, resolve it and run again. Prepared identities, exact report checksums, full parser output and the original base constrain acceptance. Legacy attempts retain history and need new verification. |
+| P0, renewal | Tests edit bytes, executable bits, untracked data, the review reference and layout. The same selection gates preview, dispatch, acceptance, calls and progress. Existing process and stdio tests cover contention and receipt replay. A second required review can renew after the primary one. |
+
+See the [walkthrough and verification commands](DELIVERY.md#offline-verification). The Qt test opens Delivery and saves an original criterion through the native bridge. Swift tests decode the same panel contract. Native interaction still requires the Mac checklist.
+
 ## Verification boundaries
 
 - The Python suite and Nix flake checks include Qt offscreen tests. The Qt interaction test uses actual mouse and keyboard events for connection, rename, edits, policy review and approval on a temporary project. The Android fixture round-trips through both document formats.

@@ -1,0 +1,114 @@
+import SwiftUI
+
+struct DeliverySection: View {
+    @Binding var summary: DeliverySummary?
+    let workflows: [String]
+    let initial: String?
+    let submit: ([String: Any]) -> Void
+    @State private var workflow = ""
+    @State private var editing = false
+    @State private var intent = ""
+    @State private var key = ""
+    @State private var text = ""
+    @State private var tasks = ""
+    @State private var checks = ""
+    @State private var reviews = ""
+    @State private var required = true
+    @State private var manual = false
+    @State private var reasons = [String: String]()
+
+    private func send(_ mode: String, _ fields: [String: Any] = [:]) {
+        var request = fields
+        request["workflow"] = workflow
+        request["mode"] = mode
+        request["proof"] = summary?.proof
+        request["revision"] = summary?.revision
+        submit(request)
+        editing = false
+    }
+
+    private func edit(_ row: DeliverySummary.Criterion?) {
+        intent = summary?.intent ?? ""
+        key = row?.id ?? ""
+        text = row?.text ?? ""
+        tasks = row?.tasks ?? ""
+        checks = row?.checks ?? ""
+        reviews = row?.reviews ?? ""
+        required = row?.required ?? true
+        manual = row?.manual ?? false
+        editing = true
+    }
+
+    @ViewBuilder private var editor: some View {
+        TextField("Original intent", text: $intent, axis: .vertical)
+        TextField("Stable ID", text: $key)
+        TextField("Requirement", text: $text, axis: .vertical)
+        TextField("Result task IDs, comma separated", text: $tasks)
+        TextField("Checks, e.g. unit@debug#Suite.test, unit@release", text: $checks)
+        TextField("Review task IDs, comma separated", text: $reviews)
+        Toggle("Required", isOn: $required)
+        Toggle("Host inspection", isOn: $manual)
+        HStack {
+            Button("Save criterion") {
+                send("save", ["intent": intent, "id": key, "text": text, "tasks": tasks,
+                              "checks": checks, "reviews": reviews, "manual": manual, "required": required])
+            }.buttonStyle(.borderedProminent)
+            Button("Cancel") { editing = false }
+        }
+    }
+
+    private func criterion(_ row: DeliverySummary.Criterion) -> some View {
+        DisclosureGroup(row.title) {
+            Text(row.detail).textSelection(.enabled)
+            HStack {
+                Button(row.removed ? "Restore" : "Edit") { edit(row) }
+                if !row.removed {
+                    Button("Mark removed") {
+                        send("remove", ["id": row.id, "intent": summary?.intent ?? ""])
+                    }
+                }
+                if row.canAccept {
+                    Button("Confirm") { send("accept", ["id": row.id]) }
+                }
+                TextField("Exception reason", text: Binding(get: { reasons[row.id] ?? "" },
+                                                           set: { reasons[row.id] = $0 }))
+                Button("Record exception") {
+                    send("except", ["id": row.id, "reason": reasons[row.id] ?? ""])
+                }.disabled((reasons[row.id] ?? "").isEmpty)
+            }
+        }
+    }
+
+    var body: some View {
+        Section("Delivery") {
+            HStack {
+                TextField("Workflow ID", text: $workflow)
+                if !workflows.isEmpty {
+                    Menu("Runs") {
+                        ForEach(workflows, id: \.self) { name in Button(name) { workflow = name } }
+                    }
+                }
+                Button("Open delivery") { send("open") }.disabled(workflow.isEmpty)
+            }
+            if let summary, summary.workflow == workflow {
+                Text(summary.title).font(.headline)
+                Text(summary.detail).textSelection(.enabled)
+                Text(summary.intent)
+                ForEach(summary.renew, id: \.handle) { item in
+                    Button("Allow new review · \(item.task) · after #\(item.generation)") {
+                        send("renew", ["handle": item.handle, "generation": item.generation])
+                    }
+                }
+                ForEach(summary.rows) { row in
+                    criterion(row)
+                    Text(row.next).foregroundStyle(.secondary)
+                }
+                if editing { editor } else { Button("Add criterion") { edit(nil) } }
+                Text("Run checks locally with agent-routes coordinate verify --workflow \(workflow) --check unit --variant debug --environment local -- <command>. Reopen Delivery to refresh.")
+                    .textSelection(.enabled).font(.caption)
+            }
+        }
+        .onAppear { if workflow.isEmpty { workflow = initial ?? workflows.first ?? "" } }
+        .onChange(of: workflow) { _, _ in summary = nil; editing = false; reasons = [:] }
+    }
+}

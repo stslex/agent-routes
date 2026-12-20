@@ -1,0 +1,16 @@
+{
+  "workflow": "sample",
+  "title": "Delivery · blocked",
+  "detail": "Review api against base · renew-review",
+  "intent": "Preserve settings",
+  "proof": "example",
+  "revision": "requirements-v1",
+  "rows": [{
+    "id": "settings", "title": "settings · stale · tree_changed",
+    "detail": "unit · debug · Suite.test · passed · host_command · tree_changed",
+    "next": "Run unit (debug)", "text": "Preserve settings",
+    "tasks": "api", "checks": "unit@debug#Suite.test", "reviews": "review",
+    "required": true, "manual": false, "canAccept": false, "removed": false
+  }],
+  "renew": [{"task": "review", "handle": "1234567890abcdef", "generation": 1}]
+}

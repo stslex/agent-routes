@@ -96,6 +96,7 @@ class Panel(QMainWindow):
     _modelChoicesFound = Signal(int, "QVariantMap")
     _grantsFinished = Signal(str, object)
     grantResult = Signal(str, "QVariantMap")
+    coordinateReady = Signal(str, str, "QVariantMap")
 
     def __init__(self):
         super().__init__()
@@ -146,6 +147,17 @@ class Panel(QMainWindow):
                 {"action": "coordinate", "project": project, "operation": operation, "payload": payload})}
         except (OSError, ValueError, KeyError, TypeError) as exc:
             return {"error": str(exc)[:360]}
+
+    @Slot(str, str, str)
+    def coordinateAsync(self, project, operation, payload):
+        if operation not in ("delivery-panel",):
+            return
+
+        def run():
+            result = self.coordinate(project, operation, payload)
+            self.coordinateReady.emit(project, operation, result)
+
+        Thread(target=run, daemon=True).start()
 
     @Slot(result="QVariantMap")
     def modelOptions(self):

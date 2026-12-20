@@ -81,6 +81,7 @@ C.ScrollView {
         }
         ColumnLayout {
             visible:page.view.tab===3; Layout.fillWidth:true
+            WorkflowDelivery { view:page.view }
             RowLayout {
                 Button {text:"Reload runs"; onClicked:page.view.refresh()}
                 Button {text:"Compare accepted results"; enabled:!!page.first && !!page.second; onClicked:page.compare()}

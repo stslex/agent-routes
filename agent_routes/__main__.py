@@ -71,11 +71,20 @@ def main():
             p.add_argument("run_id")
         if name == "cancel":
             p.add_argument("worker", type=int, nargs="?")
-    args = parser.parse_args()
+    argv = sys.argv[1:]
+    command = []
+    if argv[:2] == ["coordinate", "verify"] and "--" in argv:
+        start = argv.index("--")
+        command, argv = argv[start + 1:], argv[:start]
+    args = parser.parse_args(argv)
+    args.argv = command
     action = args.action
     if action == "coordinate":
         try:
-            print(json.dumps(coordinator.run(args), indent=2, ensure_ascii=False))
+            result = coordinator.run(args)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            if args.operation == "verify" and result["state"] != "passed":
+                raise SystemExit(1)
         except (ValueError, KeyError, TypeError, OSError) as exc:
             parser.error(str(exc)[:280])
         return

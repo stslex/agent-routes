@@ -224,12 +224,12 @@ def _raw(tree, names, digest=None):
     return digest.hexdigest()
 
 
-def inputs(project, base="HEAD", review=False):
+def inputs(project, base="HEAD", review=False, *, tree=None):
     """Fingerprint exactly what snapshot can copy, without staging or running filters."""
     if Path(os.fsdecode(git(project, "rev-parse", "--show-toplevel")).strip()).resolve() != project:
         raise ValueError("Select the Git repository root")
     commit = git(project, "rev-parse", "--verify", "--end-of-options", base + "^{commit}").decode().strip()
-    head = git(project, "rev-parse", "--verify", "HEAD").decode().strip()
+    head = tree["head"] if tree else git(project, "rev-parse", "--verify", "HEAD").decode().strip()
     names = set(split(git(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z")))
     if review:
         # A symlink replacing a deleted base file also changes diff inclusion.
@@ -246,7 +246,7 @@ def inputs(project, base="HEAD", review=False):
             kind = ("link" if path.is_symlink() or path.resolve() != path else
                     "directory" if path.is_dir() else "other" if path.exists() else "missing")
             skipped.update(name.encode() + b"\0" + kind.encode() + b"\0")
-    return {"head": head, "base": commit, "source_sha256": _raw(project, files), "exclusions": skipped.hexdigest()}
+    return {"head": head, "base": commit, "source_sha256": tree["source_sha256"] if tree else _raw(project, files), "exclusions": skipped.hexdigest()}
 
 
 def _included(path):

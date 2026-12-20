@@ -227,6 +227,10 @@ Use **Save selection** to remember a **Work** or **Personal** set on this machin
 
 Refresh generated skills with `agent-routes sync` and restart the MCP client after upgrading. Pass the returned `preview_id` with the same arguments to `routes_start`. Restricted projects require it. If the plan changes, preview again and inspect the differences. The supervisor rechecks the entire group after building the snapshot and before launching workers.
 
+## Check a workflow result
+
+Use [Delivery](DELIVERY.md) to record the original requirements and verify the actual integrated code. In **Routes → Workflow → Runs**, enter the workflow ID and click **Open delivery**. Expand a criterion for the result, check time, source, variant, stale reason and next action. Run the explicit CLI verification in your checkout, then reopen Delivery. Confirm only after inspecting the current evidence. Keep the corresponding run directories while you need to verify report and worker identities.
+
 ## Monitor and control
 
 - `agent-routes panel` opens the activity list and settings. Activity keeps every running worker visible alongside the 25 most recent runs. Select a worker to inspect its project, task, up to 100 recent tool events, context use when reported by the client, final report and patch path. You can stop an individual worker. A proposed Hermes skill is a local draft until approved in the panel. Existing skills cannot be overwritten.
@@ -246,6 +250,7 @@ Refresh generated skills with `agent-routes sync` and restart the MCP client aft
 | Plan | `routes_list`, `routes_diagnose`, `routes_preview` | Integration IDs, scope, recipients and the exact plan’s preview ID |
 | Run | `routes_start`, `routes_status`, `routes_events`, `routes_cancel` | Run ID, worker numbers and event cursor |
 | Inspect | `routes_result`, `routes_propose_skill` | Full reports, reviewed patches and optional local Hermes skill drafts |
+| Verify a managed workflow | `routes_workflow`, `routes_delivery` | Historical decisions, current obligations, status and per-criterion evidence |
 | Recover | `routes_retry_preview`, `routes_retry` | Original task and fresh confirmation for one eligible failed worker |
 
 See the [MCP contract](PORTING.md#mcp-contract) for arguments, examples and result pagination.

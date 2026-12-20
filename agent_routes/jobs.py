@@ -26,6 +26,7 @@ from . import (
     queueing,
     relay,
     reports,
+    reviews,
     sandbox,
     workspace,
 )
@@ -717,6 +718,8 @@ async def execute(job, info):
         files, sha = workspace.finish(job.parent, job, info["snapshot"], spec["task"]["paths"])
         result.update(files=files, patch=str(job / "changes.patch"), sha256=sha)
     write_json(job / "result.json", result)
+    if "managed" in info and info["phase"] == "review":
+        reviews.delivered(info, int(job.name), report)
 
 
 def failure(exc):
@@ -935,6 +938,7 @@ async def work(run_id):
                 info["diff_bytes"] = diff.stat().st_size
             write_json(batch / "run.json", info)
             workers = await asyncio.to_thread(_prepare_group, info, jobs)
+            reviews.prepared(info, workers)
             for job, worker in zip(jobs, workers, strict=True):
                 worker.pop("credentials", None)
                 write_json(job / "identity.json", worker.pop("identity"))

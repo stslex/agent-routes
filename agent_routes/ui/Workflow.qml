@@ -163,12 +163,38 @@ C.Popup {
         disconnect(d,from,to)
         edit(d)
     }
+    property bool working:false
+    signal deliveryReady(var value)
+    function startOperation(op, body) {
+        if(working) return
+        working=true
+        report("Checking current inputs…")
+        app.bridge.coordinateAsync(root,op,JSON.stringify(body))
+    }
+    Connections {
+        target:view.app.bridge
+        function onCoordinateReady(project,operation,response) {
+            view.working=false
+            if(project!==view.root || !view.opened) return
+            if(response.error) {
+                if(operation==="delivery-panel") view.deliveryReady(null)
+                view.report(response.error,true)
+                return
+            }
+            const result=JSON.parse(response.value)
+            if(operation==="delivery-panel") {
+                view.deliveryReady(result)
+                view.report("Checked locally")
+            }
+        }
+    }
     function call(op,body) {
         const result=app.bridge.coordinate(root,op,typeof body==="string" ? body : JSON.stringify(body || {}))
         if (result.error) { report(result.error,true); return null }
         return JSON.parse(result.value)
     }
     function refresh(resetPolicy=false) {
+        deliveryReady(null)
         inspection=null
         listings=app.bridge.modelOptions()
         overview=root ? (call("overview") || ({})) : ({})
@@ -193,6 +219,7 @@ C.Popup {
     function editSettings(group,key) {
         app.workflowSettings(group,key)
     }
+    onClosed: deliveryReady(null)
     onAboutToShow: {
         const keys=Object.keys(app.cfg.projects)
         if(!keys.includes(root)) root=keys[0] || ""

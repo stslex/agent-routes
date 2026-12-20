@@ -18,6 +18,7 @@ from . import (
     permissions,
     process,
     recipes,
+    reviews,
     sandbox,
     workspace,
 )
@@ -458,38 +459,53 @@ def integrated(project, row):
 
 
 def check(project, journal, node, policy, summary, route, consent):
-    deps = ownership.dependencies(journal, node, consent)
-    if node.reviews and deps[node.reviews]["follow_up"]:
+    view = reviews.View(project, journal, node.workflow_id, consent)
+    deps = view.dependencies(node.requires, node.reviews)
+    last = view.latest.get(node.task_id)
+    renew = False
+    if node.reviews:
         implementation = deps[node.reviews]
-        team = [{k: v for k, v in w.items() if k != "recipe"} for w in summary["workers"]]
-        required = implementation.get("review_task")
-        extra = required and required != node.task_id
-        if extra and not any(
-            row["task"] == required
-            and row["workflow"] == node.workflow_id
-            and row["consent"] == consent
-            and row["state"] == "accepted"
-            and row["reviews"] == node.reviews
-            for row in journal["attempts"]
-        ):
-            raise Error(f"Accept mandatory review {required} before an additional review.")
-        if route != implementation["route"] or not extra and implementation["follow_up"] != team:
-            raise Error("Restore the mandatory review route, members, models, roles and effort.")
-        if summary["inputs"]["base"] != implementation["inputs"]["base"]:
-            raise Error("Use the original implementation base for mandatory review.")
-        integrated(project, implementation)
+        summary["implementation"] = reviews.reference(implementation)
+        if implementation["follow_up"]:
+            team = [{k: v for k, v in w.items() if k != "recipe"} for w in summary["workers"]]
+            required = implementation.get("review_task")
+            extra = required and required != node.task_id
+            if extra and view.due(implementation):
+                raise Error(f"Accept mandatory review {required} before an additional review.")
+            if route != implementation["route"] or not extra and implementation["follow_up"] != team:
+                raise Error("Restore the mandatory review route, members, models, roles and effort.")
+            if summary["inputs"]["base"] != implementation["inputs"]["base"]:
+                raise Error("Use the original implementation base for mandatory review.")
+            if not view.review(implementation):
+                integrated(project, implementation)
+        if last and last["reviews"] == node.reviews:
+            if (
+                last["state"] == "accepted"
+                and last.get("renew")
+                and (
+                    route != last["route"]
+                    or summary["workers"] != last["workers"]
+                    or summary["inputs"]["base"] != last["inputs"]["base"]
+                )
+            ):
+                raise Error(
+                    "Restore the authorized review route, members, models, roles, effort and base."
+                )
+            summary["previous"] = reviews.reference(last)
+            renew = (
+                last.get("renew") == summary["inputs"]
+                if last["state"] == "accepted"
+                else last.get("retry_approved", False)
+            )
     key, words = ownership.logical(node.outcome)
-    generation = ownership.check(project, journal, node, key, words, summary["inputs"])
-    previous = [r for r in journal["attempts"] if r["workflow"] == node.workflow_id]
-    reviewed = {r["reviews"] for r in previous if r["state"] == "accepted"}
-    reserve = sum(
-        len(r["follow_up"])
-        for r in previous
-        if r["state"] in ownership.ACTIVE | {"accepted"} and r["task"] not in reviewed | {node.reviews}
-    )
-    spent = sum(len(r["workers"]) for r in previous)
+    generation = ownership.check(project, journal, node, key, words, summary["inputs"], renew=renew)
+    spent = sum(len(r["workers"]) for r in journal["attempts"] if r["workflow"] == node.workflow_id)
+    reserve = view.reserve(node.reviews)
     if spent + reserve + len(summary["workers"]) + len(summary["follow_up"]) > policy.calls:
-        raise Error("Workflow call limit cannot cover this assignment and required review.")
+        raise Error(
+            "Workflow call limit cannot cover this assignment and required review. "
+            "Review the budget locally and revalidate under a new workflow."
+        )
     summary.update(generation=generation, calls_used=spent, calls_limit=policy.calls)
     summary["preview_id"] = bind(summary["preview_id"], generation, deps)
     return key, words
@@ -571,6 +587,15 @@ def submit(
             "words": words,
             "writes": node.writes,
             "inputs": summary["inputs"],
+            **(
+                {
+                    "base_ref": base,
+                    "implementation": summary["implementation"],
+                    "previous": summary.get("previous"),
+                }
+                if node.reviews
+                else {}
+            ),
             "owner": node.owner,
             "reason": node.reason,
             "reviews": node.reviews,
@@ -639,7 +664,10 @@ def verify(batch, info, *, prepare=False, tree=None):
     )
     if consent != row["consent"]:
         raise Error("Consent changed after reservation.")
-    proof = bind(summary["preview_id"], row["generation"], ownership.dependencies(journal, node, consent))
+    view = reviews.View(project, journal, node.workflow_id, consent)
+    if view.latest.get(node.task_id) is not row:
+        raise Error("Superseded reservation.")
+    proof = bind(summary["preview_id"], row["generation"], view.dependencies(node.requires, node.reviews))
     jobs._check_preview(row["preview_id"], proof)
     saved = history.read_json(batch / workspace.PREPARED_INPUTS)
     if saved["source_sha256"] != summary["inputs"]["source_sha256"]:
@@ -687,7 +715,7 @@ def visible(run, host):
         return False
 
 
-def progress(project, host):
+def progress(project, host, *, light=False):
     with ownership.locked(project):
         _, policy, consent = access(project, host)
         journal = ownership.load(project)
@@ -696,13 +724,18 @@ def progress(project, host):
         if digest(journal) != before:
             ownership.save(project, journal)
     journal["attempts"] = [r for r in journal["attempts"] if r["consent"] == consent]
-    reviewed = {(r["workflow"], r["reviews"]) for r in journal["attempts"] if r["state"] == "accepted"}
+    views = {
+        name: reviews.View(project, journal, name, consent)
+        for name in {r["workflow"] for r in journal["attempts"]}
+    }
     for row in journal["attempts"]:
-        row["review_due"] = bool(
-            row["follow_up"]
-            and row["state"] == "accepted"
-            and (row["workflow"], row["task"]) not in reviewed
-        )
+        if light:
+            continue
+        view = views[row["workflow"]]
+        row["review_due"] = row["state"] == "accepted" and view.due(row)
+        if row["reviews"]:
+            row["review"] = view.status(row)
+    for row in journal["attempts"]:
         if row["owner"] == "route":
             try:
                 workers = history.status(row["handle"])["workers"]
@@ -713,7 +746,10 @@ def progress(project, host):
                     w.get("decision", {}),
                     state=w["state"],
                     wait=round(
-                        w.get("started_at", w["updated"] if w["state"] in history.DONE else time.time())
+                        w.get(
+                            "started_at",
+                            w["updated"] if w["state"] in history.DONE else time.time(),
+                        )
                         - row["created"],
                         2,
                     ),
@@ -724,18 +760,58 @@ def progress(project, host):
     stages = {}
     if graph:
         for workflow in {a["workflow"] for a in journal["attempts"]}:
-            rows = [a for a in journal["attempts"] if a["workflow"] == workflow]
-            stages[workflow] = graph.dry([a["task"] for a in rows if a["state"] == "accepted"])["nodes"]
-            for step in stages[workflow]:
-                if attempt := next((a for a in reversed(rows) if a["task"] == step["task"]), None):
+            current = views[workflow].latest
+            accepted = [
+                task
+                for task, row in current.items()
+                if row["state"] == "accepted"
+                and row.get("review", {}).get("current", True)
+            ]
+            stages[workflow] = graph.dry(accepted)["nodes"]
+            for step, node in zip(stages[workflow], graph.nodes, strict=True):
+                if attempt := current.get(step["task"]):
                     step["state"] = attempt["state"]
+                    if (
+                        attempt.get("review", {}).get("current") is False
+                        and attempt["state"] == "accepted"
+                    ):
+                        step.update(
+                            state="stale", reason="Repeat review on the current inputs"
+                        )
+                elif any(
+                    views[workflow].latest.get(k, {}).get("review_due")
+                    or views[workflow]
+                    .latest.get(k, {})
+                    .get("review", {})
+                    .get("current")
+                    is False
+                    for k in node.requires
+                    if k != node.reviews
+                ):
+                    step.update(
+                        state="waiting", reason="Current mandatory review required"
+                    )
                 elif step["state"] == "optional":
                     step["reason"] = "Optional and not selected"
     return {
         "template": graph.model_dump() if graph else None,
         "stages": stages,
         "attempts": [
-            {k: v for k, v in row.items() if k not in ("words", "logical", "consent", "task_digest")}
+            {
+                k: v
+                for k, v in row.items()
+                if k
+                not in (
+                    "words",
+                    "logical",
+                    "consent",
+                    "task_digest",
+                    "resolutions",
+                    "renew",
+                    "report_digests",
+                    "prepared",
+                )
+            }
             for row in journal["attempts"]
         ],
     }
@@ -749,6 +825,9 @@ def transition(project, host, handle, generation, owner, action, useful=None):
         row = ownership.lookup(journal, handle, generation)
         if row["owner"] != owner or row["consent"] != consent:
             raise Error("Wrong owner or expired consent.")
+        view = reviews.View(project, journal, row["workflow"], consent)
+        if view.latest.get(row["task"]) is not row:
+            raise Error("Superseded generation.")
         state = row["state"]
         if useful is not None:
             if row["phase"] != "review" or action != "accepted":
@@ -763,12 +842,19 @@ def transition(project, host, handle, generation, owner, action, useful=None):
         elif state == "ready" and action in ("accepted", "rejected"):
             if owner == "route" and row["phase"] == "implement" and action == "accepted":
                 integrated(project, row)
-            if (
-                row["phase"] == "review"
-                and action == "accepted"
-                and workspace.inputs(Path(project), row["inputs"]["base"], True) != row["inputs"]
-            ):
-                raise Error("Review is stale. Reject and review the current integrated tree.")
+            if action == "accepted":
+                view.dependencies(row["requires"], row["reviews"])
+            if row["phase"] == "review":
+                status = view.status(row)
+                if action == "accepted" and status["reasons"]:
+                    raise Error(
+                        "Review is stale or incomplete. Check reports and findings. "
+                        + ", ".join(status["reasons"])
+                    )
+                if "artifacts" in status:
+                    row["artifacts"] = status["artifacts"]
+            if action == "accepted":
+                row["integrated_inputs"] = view.tree
             ownership.update(row, action)
         else:
             raise Error("Invalid transition. Wait for a ready result before acceptance.")
@@ -823,3 +909,52 @@ def dry_run(project, host, graph, choices, accepted):
     result["bound_to_policy"] = True
     result["enforcement"] = "host instruction"
     return result
+
+
+def review_action(project, workflow, handle, generation, *, finding=None, reason=None):
+    """Local only. Authorize one replacement, never dispatch or refund a review."""
+    with ownership.locked(project):
+        _, policy, consent = access(project, "codex", workflow)
+        journal = ownership.load(project)
+        ownership.reconcile(journal)
+        row = ownership.lookup(journal, handle, generation)
+        view = reviews.View(project, journal, workflow, consent)
+        if row not in view.rows or not row["reviews"] or row["owner"] != "route":
+            raise Error("Choose a managed review under current consent.")
+        status = view.status(row)
+        if finding:
+            if finding not in status.get("blockers", []) or not reason or not reason.strip():
+                raise Error("Select a blocking finding and explain its fix.")
+            if view.tree["source_sha256"] == row["inputs"]["source_sha256"]:
+                raise Error("Apply the fix before resolving this finding.")
+            row.setdefault("resolutions", {}).setdefault(
+                finding, {"time": time.time(), "reason": reason[:300], "tree": view.tree}
+            )
+        else:
+            impl = view.latest[row["reviews"]]
+            required = bool(impl["follow_up"]) and view.review(impl) is row
+            additional = policy.graph and any(
+                n.id == row["task"] and n.reviews == impl["task"] and not n.optional
+                for n in process.load(project).nodes
+            )
+            if (
+                view.latest.get(row["task"]) is not row
+                or not (required or additional)
+                or row["state"] != "accepted"
+                or status["current"]
+                or impl["state"] != "accepted"
+                or impl["created"] >= row["created"]
+                or row.get("implementation", reviews.reference(impl)) != reviews.reference(impl)
+            ):
+                raise Error("Choose the latest stale mandatory review.")
+            spent = sum(len(r["workers"]) for r in journal["attempts"] if r["workflow"] == workflow)
+            if spent + view.reserve() + (0 if required else len(row["workers"])) > policy.calls:
+                raise Error(
+                    "Workflow call limit exhausted. Review the budget locally and start a new workflow."
+                )
+            row["renew"] = workspace.inputs(Path(project), row["inputs"]["base"], True)
+        ownership.save(project, journal)
+        return {
+            "previous": reviews.reference(row),
+            "next": "Preview the full review with its original base and a new request ID.",
+        }

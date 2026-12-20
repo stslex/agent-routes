@@ -27,6 +27,15 @@ final class WorkflowTests: XCTestCase {
         XCTAssertNil(step.models)
     }
 
+    func testDeliveryFixture() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../tests/fixtures/delivery.json")
+        let result = try JSONDecoder().decode(DeliverySummary.self, from: Data(contentsOf: file))
+        XCTAssertEqual(result.rows.first?.canAccept, false)
+        XCTAssertEqual(result.rows.first?.next, "Run unit (debug)")
+        XCTAssertEqual(result.renew.first?.task, "review")
+    }
+
     func testFixtureAndRewiring() throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../tests/fixtures/workflow.json")

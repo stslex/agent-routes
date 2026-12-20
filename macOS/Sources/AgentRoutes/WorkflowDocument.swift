@@ -156,6 +156,7 @@ struct WorkflowOverview: Decodable {
     let policy: WorkflowPolicy
     let catalog: [Destination]
     let runs: [Run]
+    let workflows: [String]?
     let proposals: [Proposal]
 }
 
@@ -172,4 +173,20 @@ struct WorkflowSimulation: Decodable {
     }
     let nodes: [Result]
     let notice: String?
+}
+
+struct DeliverySummary: Decodable {
+    struct Criterion: Decodable, Identifiable {
+        let id, title, detail, next: String
+        let text, tasks, checks, reviews: String
+        let required, manual, canAccept, removed: Bool
+    }
+    struct Renewal: Decodable {
+        let task, handle: String
+        let generation: Int
+    }
+    let workflow, title, detail, intent, proof: String
+    let revision: String?
+    let rows: [Criterion]
+    let renew: [Renewal]
 }
