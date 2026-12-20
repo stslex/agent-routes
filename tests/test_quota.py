@@ -151,7 +151,8 @@ for line in sys.stdin:
     def test_isolated_refresh_and_offline_preview(self):
         before = self.preview()
         with self.fake(f"""
-assert os.getcwd()==os.environ['HOME']
+# macOS can expose the same temporary directory under /var and /private/var.
+assert os.path.isabs(os.environ['HOME']) and os.path.samefile('.', os.environ['HOME'])
 assert os.path.exists(os.path.join(os.environ['CODEX_HOME'],'auth.json'))
 assert not os.path.exists('config.json')
 for i, line in enumerate(sys.stdin):
@@ -165,6 +166,7 @@ for i, line in enumerate(sys.stdin):
                 self.project, "quota-refresh", {"integration": "one"}
             )
         self.assertNotIn("fake-account", str(result))
+        self.assertEqual(len(result["accounts"]), 1)
         self.assertEqual(len(result["accounts"][0]["windows"]), 2)
         self.assertIn("EXHAUSTED", result["label"])
         with patch.object(models, "_codex", side_effect=AssertionError("online")):
