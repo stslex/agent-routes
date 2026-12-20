@@ -93,9 +93,9 @@ def refresh(project, key, provider: QuotaProvider | None = None):
     from . import coordination
 
     def approved():
-        verified = {}
+        verified, pins = {}, {}
         settings, policy, consent, graph = coordination._access(
-            project, "codex", approved=verified
+            project, "codex", approved=verified, resolved=pins
         )
         for _, k, scoped, _ in coordination.destinations(settings, policy, graph):
             if k != key:
@@ -106,6 +106,8 @@ def refresh(project, key, provider: QuotaProvider | None = None):
             dest = permissions.resolve(key, target, prepare=True)
             if (
                 not dest.quota_scope
+                or dest.quota_scope != verified[key].quota_scope
+                or dest.fingerprint != pins[target.grant_id(key)]
                 or dest.issue
                 or permissions.denial(scoped, project, key, dest)
             ):
@@ -116,14 +118,9 @@ def refresh(project, key, provider: QuotaProvider | None = None):
         )
 
     dest, consent = approved()
-    raw = dest.credentials
-    if isinstance(raw, relay.CodexLogin):
-        # Hermes uses the same file login. Do not copy its relay or proxy into app-server.
-        raw = permissions.resolve(
-            key,
-            config.Target(kind="codex", name="Codex", model="default"),
-            prepare=True,
-        ).credentials
+    # Hermes normally receives a relay credential. Use the same verified file
+    # snapshot for app-server, without reopening the active login.
+    raw = dest.quota_login
     if (
         not isinstance(raw, bytes)
         or permissions.digest(

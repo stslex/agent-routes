@@ -1,7 +1,9 @@
 """No login or live model is needed for Codex quota tests."""
 
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from test_coordination import CoordinationFixture
@@ -64,6 +66,87 @@ class QuotaTest(CoordinationFixture):
             "command",
             side_effect=lambda n: str(path) if n == "codex" else original(n),
         )
+
+    def test_login_handoff_before_send(self):
+        log = self.home / "fake-requests"
+        resolve = permissions.resolve
+
+        def swap(key, target, *, prepare=False):
+            if prepare:
+                self.login("switched-B")
+            return resolve(key, target, prepare=prepare)
+
+        def refresh():
+            return coordinator.local(self.project, "quota-refresh", {"integration": "one"})
+
+        with self.fake(f"""
+for line in sys.stdin:
+    msg=json.loads(line)
+    if 'id' not in msg: continue
+    data={{}}
+    if msg['method']=='account/rateLimits/read':
+        with open(os.path.join(os.environ['CODEX_HOME'],'auth.json')) as stream:
+            account=json.load(stream)['tokens']['account_id']
+        with open({str(log)!r},'a') as stream:
+            print({{'fake-account':'A','switched-B':'B'}}[account],file=stream)
+        data={self.result!r}
+        data['accountId']=account
+    print(json.dumps({{'id':msg['id'],'result':data}}),flush=True)
+"""):
+            self.assertTrue(refresh()["accounts"])
+            with patch.object(permissions, "resolve", side_effect=swap), self.assertRaises(ValueError):
+                refresh()
+            self.assertEqual(log.read_text().splitlines(), ["A"])
+            other = resolve("one", self.settings.targets["one"])
+            self.assertFalse(quota._path(other.quota_scope).exists())
+            with self.assertRaises(ValueError):
+                refresh()
+            co.approve(self.project, self.policy)
+            self.assertEqual(server.routes_preview(**self.args)["quota"]["accounts"], [])
+            self.assertTrue(refresh()["accounts"])
+            self.assertEqual(log.read_text().splitlines(), ["A", "B"])
+
+    def test_login_switch_in_flight(self):
+        sent, release = threading.Event(), threading.Event()
+
+        class Late:
+            def read(inner, login):
+                sent.set()
+                if not release.wait(10):
+                    raise AssertionError("Response barrier timed out")
+                return quota.parse(self.result)
+
+        with ThreadPoolExecutor(1) as pool:
+            result = pool.submit(quota.refresh, self.project, "one", Late())
+            try:
+                self.assertTrue(sent.wait(10))
+                self.login("other")
+                co.approve(self.project, self.policy)
+            finally:
+                release.set()
+            with self.assertRaises(ValueError):
+                result.result()
+        for name in ("other", "fake-account"):
+            self.login(name)
+            co.approve(self.project, self.policy)
+            self.assertEqual(server.routes_preview(**self.args)["quota"]["accounts"], [])
+
+    def test_prepared_fingerprint_must_match(self):
+        resolve = permissions.resolve
+
+        def swap(key, target, *, prepare=False):
+            item = resolve(key, target, prepare=prepare)
+            if prepare:
+                item.fingerprint = "different"
+            return item
+
+        with (
+            patch.object(permissions, "resolve", side_effect=swap),
+            patch.object(models, "_codex", return_value=self.result) as client,
+        ):
+            with self.assertRaises(ValueError):
+                quota.refresh(self.project, "one")
+            client.assert_not_called()
 
     def test_isolated_refresh_and_offline_preview(self):
         before = self.preview()
