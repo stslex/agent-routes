@@ -1,6 +1,7 @@
 """One projection from the original intent to evidence on the integrated tree."""
 
 import time
+import uuid
 
 from . import coordination, evidence, ownership, process, requirements, reviews
 from .permissions import PlanError, digest
@@ -181,7 +182,12 @@ def summary(project, db, graph, view):
         detail = view.status(r)
         if r["owner"] == "route":
             group_status.append(
-                {"task": r["task"], "state": r["state"], **reviews.reference(r), **detail}
+                {
+                    "task": r["task"],
+                    "state": r["state"],
+                    **reviews.reference(r),
+                    **detail,
+                }
             )
         if (
             not detail["current"]
@@ -366,6 +372,7 @@ def summary(project, db, graph, view):
         rows.append(
             dict(
                 **c,
+                selector_ids=_selector_ids(db, c),
                 planned=planned,
                 attempts=attempts,
                 evidence=tests,
@@ -416,25 +423,78 @@ def summary(project, db, graph, view):
     }
 
 
-def _restore_environments(checks, saved):
-    # Both desktop editors expose name@variant#test. Preserve hidden environment
-    # bindings by occurrence, refusing edits that cannot identify the intended one.
-    def key(check):
-        return check["name"], check["variant"], check["test"]
+def _selector_ids(db, criterion):
+    # UI identity is independent of evidence versions. Bootstrap old records
+    # once, then carry each ID across edits, including moves and renames.
+    saved = db.get("selector_ids", {}).get(criterion["id"])
+    if saved and saved["version"] == criterion["version"]:
+        return saved["ids"]
+    return [
+        digest([criterion["version"], i])[:32] for i in range(len(criterion["checks"]))
+    ]
 
-    bindings = {}
-    for selector in saved:
-        bindings.setdefault(key(selector), []).append(selector["environment"])
-    for identity, environments in bindings.items():
-        matches = [check for check in checks if key(check) == identity]
-        if len(set(environments)) > 1 and len(matches) != len(environments):
-            raise PlanError(
-                "Use coordinate define to change these environment bindings."
-            )
-        for i, check in enumerate(matches):
-            check["environment"] = (
-                environments[i] if i < len(environments) else environments[0]
-            )
+
+def _edited_checks(db, old, data):
+    error = (
+        "Incomplete check or environment bindings. Reload Delivery in an updated panel."
+    )
+    previous = old.get("checks", [])
+    checks = data["item"]["checks"]
+    if "selectors" not in data:
+        if any(c["environment"] for c in previous):
+            # A legacy editor can round-trip the exact visible list only.
+            if checks != [
+                {k: c[k] for k in ("name", "variant", "test")} for c in previous
+            ]:
+                raise PlanError(error)
+            return previous, None
+        if previous and "checks" not in data:
+            raise PlanError(error)
+        return checks, None
+
+    selectors = data["selectors"]
+    removed = data.get("removedSelectors", [])
+    if (
+        not isinstance(selectors, list)
+        or not isinstance(removed, list)
+        or not all(isinstance(key, str) for key in removed)
+    ):
+        raise PlanError(error)
+    known = set(_selector_ids(db, old)) if old else set()
+    seen, keys, result = set(), [], []
+    for row in selectors:
+        if not isinstance(row, dict) or set(row) != {
+            "id",
+            "check",
+            "variant",
+            "test",
+            "environment",
+        }:
+            raise PlanError(error)
+        key = row["id"]
+        if (
+            not isinstance(key, str)
+            or key in seen
+            or (key not in known and not key.startswith("new-"))
+        ):
+            raise PlanError(error)
+        seen.add(key)
+        keys.append(key if key in known else uuid.uuid4().hex)
+        result.append(
+            requirements.Check(
+                name=row["check"],
+                variant=row["variant"],
+                test=row["test"],
+                environment=row["environment"],
+            ).model_dump()
+        )
+    if known - seen != set(removed) or len(removed) != len(set(removed)):
+        raise PlanError(error)
+    if "checks" in data and checks != [
+        {k: c[k] for k in ("name", "variant", "test")} for c in result
+    ]:
+        raise PlanError(error)
+    return result, keys
 
 
 def local(project, action, data, *, host="codex"):
@@ -458,10 +518,11 @@ def local(project, action, data, *, host="codex"):
                 for c in previous.values()
                 if not c.get("removed") and c["id"] != data["id"]
             ]
+            keys = None
             if not data.get("remove"):
                 old = previous.get(data["id"], {})
                 item = data["item"]
-                _restore_environments(item["checks"], old.get("checks", []))
+                item["checks"], keys = _edited_checks(db, old, data)
                 items.append(
                     {
                         **item,
@@ -470,6 +531,11 @@ def local(project, action, data, *, host="codex"):
                     }
                 )
             define(project, db, graph, {"intent": data["intent"], "criteria": items})
+            if keys is not None:
+                db.setdefault("selector_ids", {})[data["id"]] = {
+                    "version": evidence.criteria(db)[data["id"]]["version"],
+                    "ids": keys,
+                }
             evidence.save(project, consent, db)
         if action == "define":
             define(project, db, graph, data["requirements"])

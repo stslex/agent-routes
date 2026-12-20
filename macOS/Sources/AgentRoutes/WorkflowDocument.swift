@@ -183,9 +183,40 @@ struct WorkflowQuota: Decodable {
 }
 
 struct DeliverySummary: Decodable {
+    struct Selector: Decodable, Identifiable {
+        let id: String
+        var check, variant, test, environment: String
+
+        init() {
+            id = "new-" + UUID().uuidString
+            check = ""
+            variant = "default"
+            test = ""
+            environment = ""
+        }
+
+        private enum CodingKeys: String, CodingKey { case id, check, variant, test, environment }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            id = try values.decode(String.self, forKey: .id)
+            check = try values.decode(String.self, forKey: .check)
+            variant = try values.decode(String.self, forKey: .variant)
+            test = try values.decode(String?.self, forKey: .test) ?? ""
+            environment = try values.decode(String?.self, forKey: .environment) ?? ""
+        }
+
+        var payload: [String: Any] {
+            ["id": id, "check": check, "variant": variant,
+             "test": test.isEmpty ? NSNull() : test as Any,
+             "environment": environment.isEmpty ? NSNull() : environment as Any]
+        }
+    }
+
     struct Criterion: Decodable, Identifiable {
         let id, title, detail, next: String
         let text, tasks, checks, reviews: String
+        let selectors: [Selector]
         let required, manual, canAccept, removed: Bool
     }
     struct Renewal: Decodable {

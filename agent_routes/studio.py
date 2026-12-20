@@ -221,6 +221,16 @@ def _criterion(row):
         "text": row["text"],
         "tasks": ", ".join(row["tasks"]),
         "checks": ", ".join(checks),
+        "selectors": [
+            {
+                "id": key,
+                "check": v["name"],
+                "variant": v["variant"],
+                "test": v["test"],
+                "environment": v["environment"],
+            }
+            for key, v in zip(row["selector_ids"], row["checks"], strict=True)
+        ],
         "reviews": ", ".join(row["reviews"]),
         "required": row["required"],
         "manual": row["condition"] == "host",

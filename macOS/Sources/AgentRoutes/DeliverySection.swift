@@ -22,7 +22,9 @@ struct DeliverySection: View {
     @State private var key = ""
     @State private var text = ""
     @State private var tasks = ""
-    @State private var checks = ""
+    @State private var selectors = [DeliverySummary.Selector]()
+    @State private var removedSelectors = [String]()
+    @State private var existing = false
     @State private var reviews = ""
     @State private var required = true
     @State private var manual = false
@@ -43,7 +45,9 @@ struct DeliverySection: View {
         key = row?.id ?? ""
         text = row?.text ?? ""
         tasks = row?.tasks ?? ""
-        checks = row?.checks ?? ""
+        selectors = row?.selectors ?? []
+        removedSelectors = []
+        existing = row != nil
         reviews = row?.reviews ?? ""
         required = row?.required ?? true
         manual = row?.manual ?? false
@@ -52,17 +56,42 @@ struct DeliverySection: View {
 
     @ViewBuilder private var editor: some View {
         TextField("Original intent", text: $intent, axis: .vertical)
-        TextField("Stable ID", text: $key)
+        TextField("Stable ID", text: $key).disabled(existing)
         TextField("Requirement", text: $text, axis: .vertical)
         TextField("Result task IDs, comma separated", text: $tasks)
-        TextField("Checks, e.g. unit@debug#Suite.test, unit@release", text: $checks)
+        ForEach($selectors) { $selector in
+            HStack {
+                TextField("Check", text: $selector.check)
+                TextField("Variant", text: $selector.variant)
+                TextField("Whole check", text: $selector.test)
+                TextField("Any environment", text: $selector.environment)
+                Button("Up") {
+                    if let i = selectors.firstIndex(where: { $0.id == selector.id }), i > 0 {
+                        selectors.swapAt(i, i - 1)
+                    }
+                }.disabled(selectors.first?.id == selector.id)
+                Button("Remove") {
+                    let id = selector.id
+                    if !id.hasPrefix("new-") { removedSelectors.append(id) }
+                    selectors.removeAll { $0.id == id }
+                }
+            }
+            if selector.environment.isEmpty {
+                Text("Any environment can satisfy this check.").font(.caption)
+            }
+        }
+        Button("Add check") { selectors.append(.init()) }
+        if !removedSelectors.isEmpty {
+            Text("Saving removes \(removedSelectors.count) check(s) and invalidates previous confirmation.")
+        }
         TextField("Review task IDs, comma separated", text: $reviews)
         Toggle("Required", isOn: $required)
         Toggle("Host inspection", isOn: $manual)
         HStack {
             Button("Save criterion") {
                 send("save", ["intent": intent, "id": key, "text": text, "tasks": tasks,
-                              "checks": checks, "reviews": reviews, "manual": manual, "required": required])
+                              "selectors": selectors.map(\.payload), "removedSelectors": removedSelectors,
+                              "reviews": reviews, "manual": manual, "required": required])
             }.buttonStyle(.borderedProminent)
             Button("Cancel") { editing = false }
         }
