@@ -27,7 +27,7 @@ from agent_routes import coordination as co
 
 
 class DeliveryTest(CoordinationFixture):
-    def implementation(self, calls=7, criteria=None, *, name="tracked"):
+    def implementation(self, calls=7, criteria=None, *, name="tracked", configure=None):
         self.settings.targets["three"] = config.Target(
             kind="codex", name="Third", model="fixture-three"
         )
@@ -79,6 +79,8 @@ class DeliveryTest(CoordinationFixture):
                 ),
             ],
         )
+        if configure:
+            configure(graph)
         process.save(self.project, graph, {})
         co.approve(self.project, self.policy)
         if criteria:

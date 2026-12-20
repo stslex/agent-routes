@@ -4,7 +4,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-from test_integration import CASES, ORIGINAL, SettingsFixture, src
+from test_integration import CASES, CRITERION, ORIGINAL, SettingsFixture, src
 
 from agent_routes import coordinator, jobs, ownership, panel, server
 
@@ -156,6 +156,44 @@ class ReplacementTest(SettingsFixture):
         with self.assertRaisesRegex(ValueError, "overlapping writes"):
             self.commit(proof)
         self.assertEqual(len(r.started), 4)
+
+    def test_unstarted_required_review_consumes_budget(self):
+        def extra(graph):
+            graph.nodes.append(
+                graph.nodes[1].model_copy(
+                    update={
+                        "id": "additional",
+                        "requires": ["research", "check"],
+                        "outcome": "Extra review",
+                    }
+                )
+            )
+
+        h = self.r.implementation(
+            calls=7, criteria=[CRITERION], name=self.path.name, configure=extra
+        )
+        self.old = {"task": "research", "handle": h["id"], "generation": 1}
+        self.decide(self.r.review_attempt())
+        self.assertEqual(len(self.r.started), 4)
+        self.path.write_text(CASES["E"])
+        with self.assertRaisesRegex(ValueError, "call limit"):
+            self.preview()
+
+    def test_active_transitive_owner(self):
+        def indirect(graph):
+            graph.nodes[2].requires = ["check"]
+            self.r.later.requires = ["check"]
+
+        self.initial(configure=indirect)
+        self.old = {"task": "research", "handle": self.impl["id"], "generation": 1}
+        plan = server.routes_preview(**self.later)
+        h = server.routes_start(
+            **self.later, request_id="later", preview_id=plan["preview_id"]
+        )
+        self.assertEqual(self.r.work(h)["state"], "done")
+        self.path.write_text(CASES["E"])
+        with self.assertRaisesRegex(ValueError, "active dependent"):
+            self.preview()
 
     def test_limit_before_confirmation(self):
         self.begin(6)

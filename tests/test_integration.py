@@ -1,6 +1,7 @@
 """Public managed operations on a real patch with two identical Git contexts."""
 
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -12,6 +13,7 @@ from unittest.mock import patch
 import test_delivery
 
 from agent_routes import config, history, jobs, ownership, server, workspace
+from agent_routes import coordination as co
 
 
 def fn(name, value):
@@ -144,10 +146,10 @@ print(json.dumps(dict(type='turn.completed')))""",
     def delivery(self):
         return server.routes_delivery(self.r.project, "first", "setting")
 
-    def initial(self, retry=False, calls=12):
+    def initial(self, retry=False, calls=12, configure=None):
         r = self.r
         self.impl = r.implementation(
-            calls=calls, criteria=[CRITERION], name=self.path.name
+            calls=calls, criteria=[CRITERION], name=self.path.name, configure=configure
         )
         self.artifact = history.directory(self.impl["id"], 1) / "changes.patch"
         self.raw = self.artifact.read_bytes()
@@ -267,6 +269,88 @@ class IntegrationTest(SettingsFixture):
         else:
             self.blocked(7 if when == "decision" else 4)
 
+    def test_initial_acceptance_authenticates_the_artifact(self):
+        r = self.r
+        config.save(r.settings)
+        co.approve(r.project, r.policy)
+        node = r.node.model_copy(update={"writes": [self.path.name]})
+        r.args.update(
+            node=node,
+            phase="implement",
+            tasks=[jobs.Task(goal="private task", paths=node.writes)],
+        )
+        h = r.start()
+        self.assertEqual(r.work(h)["state"], "done")
+        folder = history.directory(h["id"], 1)
+        artifact = folder / "changes.patch"
+        patch_bytes = artifact.read_bytes()
+        result = folder / "result.json"
+        original = result.read_bytes()
+        self.path.write_text(CASES["B"])
+        with self.assertRaisesRegex(ValueError, "integration_required"):
+            self.decide(h)
+        self.path.write_text(DELIVERED)
+        artifact.write_bytes(b"")
+        config.write_json(
+            result, dict(json.loads(original), sha256=hashlib.sha256(b"").hexdigest())
+        )
+        with self.assertRaisesRegex(ValueError, "integration_required"):
+            self.decide(h)
+        artifact.write_bytes(patch_bytes)
+        result.write_bytes(original)
+        self.assertEqual(self.decide(h)["state"], "accepted")
+
+    def test_stdio_preserves_refusal_and_receipt(self):
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        self.initial()
+        r = self.r
+        self.path.write_text(CASES["C"])
+        self.authorize(False)
+        plan = r.preview()
+        self.path.write_text(CASES["B"])
+        fake = r.home / "codex"
+        fake.write_text("#!/bin/sh\nexit 99\n")
+        fake.chmod(0o700)
+        home = str(r.home)
+        env = {
+            "HOME": home,
+            "XDG_STATE_HOME": home,
+            "XDG_CONFIG_HOME": home,
+            "CODEX_HOME": home,
+            "PATH": home + os.pathsep + os.environ["PATH"],
+            "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
+        }
+        params = StdioServerParameters(
+            command=sys.executable, args=["-m", "agent_routes", "mcp"], env=env
+        )
+        args = json.loads(json.dumps(r.args, default=lambda t: t.model_dump()))
+
+        async def exercise():
+            async with (
+                stdio_client(params) as streams,
+                ClientSession(*streams, read_timeout_seconds=10) as client,
+            ):
+                await client.initialize()
+                for name, payload in [
+                    ("routes_start", dict(args, request_id="new", preview_id=plan)),
+                    ("routes_preview", args),
+                ]:
+                    result = await client.call_tool(name, payload)
+                    self.assertTrue(result.is_error)
+                    self.assertIn("integration_required", result.content[0].text)
+                receipt = await client.call_tool(
+                    "routes_start",
+                    dict(args, request_id="review", preview_id=self.original_preview),
+                )
+                self.assertFalse(receipt.is_error)
+                self.assertEqual(json.loads(receipt.content[0].text), self.first)
+
+        asyncio.run(exercise())
+        asyncio.run(exercise())
+        self.blocked()
+
     def test_artifact_and_images(self):
         self.initial()
         folder = ownership.folder(self.r.project) / "images"
@@ -284,6 +368,25 @@ class IntegrationTest(SettingsFixture):
         self.path.unlink()
         self.path.symlink_to(self.r.home / "auth.json")
         self.blocked()
+
+    def test_transplanted_inner_anchors(self):
+        original = (
+            "fun personal() {\n    audit()\n    setEnabled(false)\n    save()\n}\n\n"
+            "fun work() {\n    setEnabled(true)\n}\n"
+        )
+        delivered = original.replace("false", "true")
+        self.path.write_text(original)
+        self.edit = lambda tree: (tree / "Settings.kt").write_text(delivered)
+        self.r.implementation(name="Settings.kt", criteria=[CRITERION])
+        self.assertEqual(self.path.read_text(), delivered)
+        self.path.write_text(
+            delivered.replace(
+                "    audit()",
+                "    setEnabled(false)\n}\n\nfun unrelated() {\n    audit()",
+            )
+        )
+        with self.assertRaisesRegex(ValueError, "integration_required"):
+            self.r.preview()
 
     def test_multiple_hunks_dirty_and_untracked(self):
         r = self.r

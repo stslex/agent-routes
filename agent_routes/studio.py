@@ -247,7 +247,10 @@ def _delivery(project, data):
     elif op == "save":
 
         def fields(key):
-            return [x.strip() for x in data.get(key, "").split(",") if x.strip()]
+            value = data.get(key, "")
+            if not isinstance(value, str):
+                raise TypeError("Invalid criterion fields. Reload Delivery.")
+            return [x.strip() for x in value.split(",") if x.strip()]
 
         checks = []
         for value in fields("checks"):

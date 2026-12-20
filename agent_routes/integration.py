@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import itertools
 import json
 import time
 from collections import Counter
@@ -188,29 +189,37 @@ def _preserved(before, after, live):
     left, right, found = positions
     if list(left) != list(right):
         return False
-    # Moving an entire anchored block past another surviving landmark is
-    # not a line offset. Keep the relative order of every surviving anchor.
-    if [k for k in left if k in found] != list(found):
+    # A translated file keeps its enclosing landmarks and one consistent
+    # displacement for the survivors. Split offsets can also mean that an
+    # entire run of inner anchors moved into a new, unrelated block.
+    if next(iter(right)) not in found or next(reversed(right)) not in found:
         return False
-    a = b = -1
-    previous = None
-    end = -1
-    for anchor in [*left, None]:
-        x = left.get(anchor, len(original))
-        y = right.get(anchor, len(delivered))
-        if original[a + 1 : x] != delivered[b + 1 : y]:
-            if any(k is not None and now[k] != 1 for k in (previous, anchor)):
-                return False
-            start = found.get(previous, -1)
-            finish = found.get(anchor, len(current))
-            if (
-                start < end
-                or finish <= start
-                or current[start + 1 : finish] != delivered[b + 1 : y]
-            ):
-                return False
-            end = finish
-        a, b, previous = x, y, anchor
+    offsets = {index - right[key] for key, index in found.items()}
+    if len(offsets) != 1 or any(now[key] != 1 for key in found):
+        return False
+    # Keep the attachment of the two boundaries as well. A copied inner
+    # block can carry both of its own unique lines into a different context.
+    # Require the links to the adjacent outer landmarks to stay intact.
+    keys = [None, *left, None]
+    for i, (start, end) in enumerate(itertools.pairwise(keys)):
+        a, b = left.get(start, -1), left.get(end, len(original))
+        x, y = right.get(start, -1), right.get(end, len(delivered))
+        if original[a + 1 : b] == delivered[x + 1 : y]:
+            continue
+        outer_left = keys[i - 1] if i > 1 else start
+        outer_right = keys[i + 2] if i + 2 < len(keys) - 1 else end
+        if any(
+            k is not None and now[k] != 1 for k in (outer_left, start, end, outer_right)
+        ):
+            return False
+        expected = delivered[
+            right.get(outer_left, -1) + 1 : right.get(outer_right, len(delivered))
+        ]
+        actual = current[
+            found.get(outer_left, -1) + 1 : found.get(outer_right, len(current))
+        ]
+        if actual != expected:
+            return False
     return True
 
 

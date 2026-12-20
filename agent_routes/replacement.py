@@ -27,7 +27,11 @@ def _changes(path, before, delivered, proposed):
     versions = []
     for item in (before, delivered, proposed):
         raw = integration.content(item)
-        if b"\0" in raw or len(raw) > 1024**2:
+        if (
+            b"\0" in raw
+            or len(raw) > 1024**2
+            or raw.count(b"\n") + raw.count(b"\r") > 100_000
+        ):
             raise PlanError(SCOPE_ERROR)
         versions.append(raw.splitlines(keepends=True))
     if len({len(v) for v in versions}) != 1:
@@ -37,7 +41,8 @@ def _changes(path, before, delivered, proposed):
         if new == old:
             continue
         if (
-            base == old
+            len(lines) >= 256
+            or base == old
             or not new.strip()
             or (base.strip() and new.strip().startswith(base.strip()))
         ):
@@ -54,7 +59,65 @@ def _changes(path, before, delivered, proposed):
     return lines
 
 
-def _plan(project, journal, view, row, policy):
+def _active_dependents(view, task):
+    affected = {task}
+    # Accepted dependencies precede their consumers in the journal. Keep the
+    # transitive fence even when a review is the only direct dependency.
+    for attempt in view.rows:
+        if affected.intersection(attempt["requires"]):
+            if attempt["state"] in ownership.ACTIVE:
+                return True
+            affected.add(attempt["task"])
+    return False
+
+
+def _reviews(project, view, row, policy, settings, db):
+    task = row["task"]
+    related = {r["task"]: r for r in view.latest.values() if r["reviews"] == task}
+    steps = (
+        {n.id: n for n in process.load(project).nodes if n.reviews == task}
+        if policy.graph
+        else {}
+    )
+    required = {key for key, step in steps.items() if not step.optional}
+    required.update(
+        key for key, r in related.items() if evidence.requires_review(db, r)
+    )
+    for c in evidence.criteria(db).values():
+        if c["required"] and not c.get("removed") and task in c["tasks"]:
+            required.update(c["reviews"])
+    costs = {}
+    if row["follow_up"]:
+        primary = view.review(row)
+        name = (
+            row["review_task"]
+            or (primary and primary["task"])
+            or min(required, default="full team")
+        )
+        costs[name] = len(row["follow_up"])
+    for key in sorted(required - costs.keys()):
+        if key in related:
+            costs[key] = len(related[key]["workers"])
+            continue
+        step = steps.get(key)
+        if step and "route" not in step.owners:
+            costs[key] = 0
+            continue
+        # A required review without an attempt must still fit. Use the
+        # pinned route or cover the largest eligible full team.
+        routes = [row["route"]] if row["follow_up"] else policy.routes
+        counts = [
+            len(settings.routes[r].members)
+            for r in routes
+            if not step or set(settings.routes[r].members) <= set(step.alternatives)
+        ]
+        if not counts:
+            raise PlanError("No approved full team for required review " + key)
+        costs[key] = max(counts)
+    return related, costs
+
+
+def _plan(project, journal, view, row, policy, settings):
     task = row["task"]
     if view.latest.get(task) is not row:
         raise PlanError("Superseded generation. Reload Delivery.")
@@ -88,29 +151,12 @@ def _plan(project, journal, view, row, policy):
     )
     if generation != row["generation"] + 1:
         raise PlanError("Superseded generation. Reload Delivery.")
-    if any(r["state"] in ownership.ACTIVE and task in r["requires"] for r in view.rows):
+    if _active_dependents(view, task):
         raise PlanError("Finish or resolve active dependent work first.")
 
     db = evidence.load(project, row["workflow"], row["consent"])
-    related = [r for r in view.latest.values() if r["reviews"] == task]
-    required = (
-        {
-            n.id
-            for n in process.load(project).nodes
-            if n.reviews == task and not n.optional
-        }
-        if policy.graph
-        else set()
-    )
-    required.update(r["task"] for r in related if evidence.requires_review(db, r))
-    primary = view.review(row)
-    if row["follow_up"] and primary:
-        required.discard(primary["task"])
-    reserved = (
-        view.reserve(task)
-        + len(row["follow_up"])
-        + sum(len(r["workers"]) for r in related if r["task"] in required)
-    )
+    related, costs = _reviews(project, view, row, policy, settings, db)
+    reserved = view.reserve(task) + sum(costs.values())
     used = sum(
         len(r["workers"])
         for r in journal["attempts"]
@@ -120,7 +166,7 @@ def _plan(project, journal, view, row, policy):
         raise PlanError(
             "Workflow call limit cannot cover the required reviews. Use a new authorized workflow."
         )
-    affected = {task, *(r["task"] for r in related)}
+    affected = {task, *related, *costs}
     criteria = [
         c
         for c in evidence.criteria(db).values()
@@ -143,8 +189,13 @@ def _plan(project, journal, view, row, policy):
             "Repeat checks · " + (", ".join(checks) or "none mapped"),
             "Repeat reviews · "
             + (
-                ", ".join(f"{r['task']} #{r['generation']}" for r in related)
+                ", ".join(f"{key} #{r['generation']}" for key, r in related.items())
                 or "none recorded"
+            ),
+            "Required reviews · "
+            + (
+                ", ".join(f"{key} ({count} calls)" for key, count in costs.items())
+                or "none"
             ),
             "Renew host decisions · "
             + (", ".join(c["id"] for c in criteria) or "none recorded"),
@@ -181,7 +232,7 @@ def _plan(project, journal, view, row, policy):
 def local(project, data, *, accept):
     workflow = data["workflow"]
     with ownership.locked(project):
-        _, policy, consent = coordination.access(project, "codex", workflow)
+        settings, policy, consent = coordination.access(project, "codex", workflow)
         journal = ownership.load(project)
         ownership.reconcile(journal)
         row = ownership.lookup(journal, data["handle"], data["generation"])
@@ -206,7 +257,7 @@ def local(project, data, *, accept):
                 ownership.save(project, journal)
                 return receipt["response"]
         view = reviews.View(project, journal, workflow, consent)
-        plan, pairs = _plan(project, journal, view, row, policy)
+        plan, pairs = _plan(project, journal, view, row, policy, settings)
         if not accept:
             return plan
         if (

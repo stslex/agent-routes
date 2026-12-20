@@ -1001,16 +1001,21 @@ def review_action(project, workflow, handle, generation, *, finding=None, reason
             mapped = not (required or additional) and evidence.requires_review(
                 evidence.load(project, workflow, consent), row
             )
+            # A local successor can renew the review of an earlier accepted
+            # generation. It cannot inherit that review's decision.
+            target = row.get("implementation", reviews.reference(impl))
+            predecessor = impl.get("origin") == "manual" and any(
+                older["task"] == impl["task"] and older["state"] == "accepted"
+                and older["generation"] < impl["generation"] and reviews.reference(older) == target
+                for older in view.rows
+            )
             if (
                 view.latest.get(row["task"]) is not row
                 or not (required or additional or mapped)
                 or row["state"] != "accepted"
                 or status["current"]
                 or impl["state"] != "accepted"
-                or impl.get("origin") != "manual" and (
-                    impl["created"] >= row["created"]
-                    or row.get("implementation", reviews.reference(impl)) != reviews.reference(impl)
-                )
+                or not predecessor and (impl["created"] >= row["created"] or target != reviews.reference(impl))
             ):
                 raise Error("Choose the latest stale mandatory review.")
             spent = sum(len(r["workers"]) for r in journal["attempts"] if r["workflow"] == workflow)

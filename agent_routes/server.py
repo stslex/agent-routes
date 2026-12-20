@@ -25,6 +25,10 @@ from . import (
 host = "codex"
 
 
+class ManagedRefusal(ToolError, permissions.PlanError):
+    """Expose expected plan errors over stdio and retain the Python API contract."""
+
+
 def visible(run, settings):
     if "managed" in run:
         return coordination.visible(run, host)
@@ -116,7 +120,10 @@ def routes_preview(
     blockers or infer remaining quota from a model name. Paths only limit patch acceptance.
     """
     if node:
-        return coordination.submit(project, host, node, route, phase, tasks, base, competing, members)
+        try:
+            return coordination.submit(project, host, node, route, phase, tasks, base, competing, members)
+        except permissions.PlanError as exc:
+            raise ManagedRefusal(str(exc)) from exc
     return jobs.preview(route, project, phase, tasks, base, competing, host=host, members=members)
 
 
@@ -278,7 +285,10 @@ def routes_decide(project: str, handle: RunID, generation: Worker, owner: coordi
                   action: Literal["ready", "failed", "cancelled", "unknown", "accepted", "rejected"],
                   useful: bool | None = None) -> dict:
     """Report self/native completion. Accept only after evidence checks, integration and tests."""
-    return coordination.transition(project, host, handle, generation, owner, action, useful)
+    try:
+        return coordination.transition(project, host, handle, generation, owner, action, useful)
+    except permissions.PlanError as exc:
+        raise ManagedRefusal(str(exc)) from exc
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
