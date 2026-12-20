@@ -192,6 +192,10 @@ class DeliveryTest(CoordinationFixture):
         self.assertEqual(b["criteria"][0]["status"], "stale")
         with self.assertRaises(ValueError):
             self.local("decision", proof=a["proof"], action="accept")
+        with self.assertRaisesRegex(ValueError, "reintegrate"):
+            self.local("renew-review", handle=first["id"], generation=1)
+        self.file.write_text("after\n")
+        (self.file.parent / "followup").write_text("changed again\n")
         with self.assertRaisesRegex(ValueError, "Already accepted"):
             self.preview()
         self.local("renew-review", handle=first["id"], generation=1)
@@ -237,6 +241,10 @@ class DeliveryTest(CoordinationFixture):
             server.routes_decide(self.project, first["id"], 1, "route", "accepted")
         server.routes_decide(self.project, first["id"], 1, "route", "rejected")
         self.file.write_text("fixed\n")
+        with self.assertRaisesRegex(ValueError, "reintegrate"):
+            self.preview()
+        self.file.write_text("after\n")
+        (self.file.parent / "guard").write_text("fixed\n")
         self.local(
             "resolve-finding",
             handle=first["id"],

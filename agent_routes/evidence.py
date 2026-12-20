@@ -50,6 +50,19 @@ def criteria(db):
     return db["revisions"][-1]["criteria"] if db["revisions"] else {}
 
 
+def requires_review(db, row):
+    """A required criterion can reference a review as a result or as evidence."""
+    return bool(row["reviews"]) and any(
+        c["required"]
+        and not c.get("removed")
+        and (
+            row["task"] in c["tasks"]
+            or row["owner"] == "route" and row["task"] in c["reviews"] and row["reviews"] in c["tasks"]
+        )
+        for c in criteria(db).values()
+    )
+
+
 def extra(project, files, env):
     return {
         "files": {

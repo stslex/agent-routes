@@ -71,7 +71,7 @@ def safe(name: str):
     )
 
 
-def git(cwd, *args, env=None, data=None):
+def git(cwd, *args, env=None, data=None, strict=False):
     opts = {
         "PATH": os.environ["PATH"],
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -89,7 +89,7 @@ def git(cwd, *args, env=None, data=None):
         env=opts,
         cwd=cwd,
     )
-    if p.returncode:
+    if p.returncode or (strict and p.stderr):
         raise ValueError(f"Git {args[0]} failed. Check the repository root and review base.")
     return p.stdout
 

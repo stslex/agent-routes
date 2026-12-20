@@ -55,8 +55,8 @@ def logical(outcome):
     return permissions.digest(words), sorted({permissions.digest(w) for w in words if len(w) > 2})
 
 
-def update(row, state):
-    row.update(state=state, updated=time.time())
+def update(row, state, *, at=None):
+    row.update(state=state, updated=time.time() if at is None else at)
     row["events"].append([state, row["updated"]])
 
 
@@ -68,10 +68,10 @@ def reconcile(journal):
             run = history.status(row["handle"])
         except (ValueError, FileNotFoundError):
             if time.time() - row["created"] > 10:
-                update(row, "unknown")
+                update(row, "unknown", at=row["created"] + 10)
             continue
         if run.get("managed", {}).get("generation") != row["generation"]:
-            update(row, "unknown")
+            update(row, "unknown", at=row["updated"])
         elif run["finished"]:
             workers = run["workers"]
             if any(w["state"] == "interrupted" or w.get("uncertain") for w in workers):
@@ -84,9 +84,15 @@ def reconcile(journal):
                 state = "cancelled"
             else:
                 state = "failed"
-            update(row, state)
+            # Read-only projections may reconcile before the journal is saved.
+            # Use the group event, never the reader's clock, in acceptance proofs.
+            finished = max(w.get("finished_at") or w["updated"] for w in workers)
+            update(row, state, at=finished)
         elif row["state"] == "queued" and any(w["state"] != "queued" for w in run["workers"]):
-            update(row, "running")
+            started = min(
+                w.get("started_at") or w["updated"] for w in run["workers"] if w["state"] != "queued"
+            )
+            update(row, "running", at=started)
 
 
 def lookup(journal, handle, generation):

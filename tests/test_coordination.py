@@ -310,6 +310,10 @@ class CoordinationTest(CoordinationFixture):
             self.started, ["build-model", "check-model", "fixture-two", "extra-model", "fixture-two"]
         )
         self.file.write_text("changed again\n")
+        with self.assertRaisesRegex(ValueError, "reintegrate"):
+            co.review_action(self.project, "first", handle["id"], handle["generation"])
+        self.file.write_text("after\n")
+        (self.file.parent / "followup").write_text("changed again\n")
         rows = server.routes_workflow(self.project)["attempts"]
         for review, row in zip((check, extra), rows[1:], strict=True):
             co.review_action(self.project, "first", row["handle"], row["generation"])

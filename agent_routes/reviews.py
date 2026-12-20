@@ -8,6 +8,40 @@ from pathlib import Path
 from . import analytics, history, identity, ownership, reports, test_reports, workspace
 from .permissions import PlanError, digest
 
+INTEGRATION_ERROR = (
+    "Cannot verify integration. Inspect and reintegrate the accepted patch."
+)
+
+
+def integrated(project, row):
+    """Check the delivered patch against both the acceptance record and the live tree."""
+    folder = history.directory(row["handle"], 1)
+    try:
+        patch = (folder / "changes.patch").read_bytes()
+        sha = hashlib.sha256(patch).hexdigest()
+        delivered = history.read_json(folder / "result.json")["sha256"]
+        if sha != delivered or sha != row.get("patch_sha256", sha):
+            raise ValueError("Patch changed after delivery.")
+        if patch:
+            # Git only warns when the expected executable bit is missing. Require
+            # a clean check for a patch that explicitly installs a file mode.
+            mode = b"\nnew mode " in patch or b"\nnew file mode " in patch
+            workspace.git(
+                project,
+                "-c",
+                "core.filemode=true",
+                "apply",
+                "--reverse",
+                "--check",
+                "--whitespace=nowarn",
+                "-",
+                data=patch,
+                strict=mode,
+            )
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise PlanError(INTEGRATION_ERROR) from exc
+    return sha
+
 
 def reference(row):
     return {"handle": row["handle"], "generation": row["generation"]}
@@ -167,6 +201,23 @@ class View:
         self.latest = {r["task"]: r for r in self.rows}
         self.base_inputs = {}
         self.details = {}
+        self.integrations = {}
+
+    def present(self, row):
+        if row["phase"] != "implement" or row["owner"] != "route":
+            return True
+        key = row["handle"]
+        if key not in self.integrations:
+            try:
+                integrated(self.project, row)
+                self.integrations[key] = True
+            except PlanError:
+                self.integrations[key] = False
+        return self.integrations[key]
+
+    def require_integration(self, row):
+        if not self.present(row):
+            raise PlanError(INTEGRATION_ERROR)
 
     @cached_property
     def tree(self):
@@ -189,6 +240,8 @@ class View:
             or row.get("implementation") != reference(target)
         ):
             reasons.append("implementation_changed")
+        elif not self.present(target):
+            reasons.append("integration_required")
         elif (
             target["follow_up"]
             and target.get("review_task") in (None, row["task"])
@@ -268,6 +321,7 @@ class View:
             raise PlanError("Awaiting acceptance of " + ", ".join(sorted(missing)))
         deps = {k: self.latest[k] for k in requires}
         for key, row in deps.items():
+            self.require_integration(row)
             if (row["reviews"] and not self.status(row)["current"]) or (
                 key != reviewing and self.due(row)
             ):

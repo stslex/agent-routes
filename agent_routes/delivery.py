@@ -20,7 +20,8 @@ def define(project, db, graph, data):
         if graph and (
             set(c.tasks + c.reviews) - set(graph.ids)
             or any(
-                s.id in c.reviews and (s.phase != "review" or s.reviews not in c.tasks)
+                s.id in c.reviews
+                and (s.phase != "review" or not {s.reviews, s.id}.intersection(c.tasks))
                 for s in graph.nodes
             )
         ):
@@ -143,11 +144,17 @@ def summary(project, db, graph, view):
         if check["source"] == "host_command":
             key = check["name"], check["variant"]
             checks[*key, check["environment"]] = check
-            checks[*key, None] = check  # An unqualified selector follows the latest run.
+            checks[*key, None] = (
+                check  # An unqualified selector follows the latest run.
+            )
     rows, cache, issues = [], {}, []
     obligations = []
     for impl in latest.values():
-        if impl["state"] == "accepted" and view.due(impl):
+        if impl["state"] != "accepted":
+            continue
+        if not view.present(impl):
+            issues.append("integration_required")
+        if view.due(impl):
             review = view.review(impl)
             issues.append("mandatory_review")
             obligations.append(
@@ -160,25 +167,31 @@ def summary(project, db, graph, view):
                     "reasons": view.status(review)["reasons"]
                     if review
                     else ["not_started"],
-                    "next": "renew-review"
+                    "next": "reintegrate_patch"
+                    if not view.present(impl)
+                    else "renew-review"
                     if review and review["state"] == "accepted"
                     else "inspect_or_preview",
                 }
             )
     group_status = []
     for r in latest.values():
-        if not r["reviews"] or r["owner"] != "route":
+        if not r["reviews"]:
             continue
         detail = view.status(r)
-        group_status.append(
-            {"task": r["task"], "state": r["state"], **reviews.reference(r), **detail}
-        )
+        if r["owner"] == "route":
+            group_status.append(
+                {"task": r["task"], "state": r["state"], **reviews.reference(r), **detail}
+            )
         if (
-            graph
-            and not detail["current"]
+            not detail["current"]
             and r["state"] == "accepted"
-            and any(n.id == r["task"] and not n.optional for n in graph.nodes)
-            and not any(o["review_task"] == r["task"] for o in obligations)
+            and (
+                evidence.requires_review(db, r)
+                or graph
+                and any(n.id == r["task"] and not n.optional for n in graph.nodes)
+            )
+            and not any(o["review"] == reviews.reference(r) for o in obligations)
         ):
             obligations.append(
                 {
@@ -187,7 +200,9 @@ def summary(project, db, graph, view):
                     "review": reviews.reference(r),
                     "base": r["inputs"]["base"],
                     "reasons": detail["reasons"],
-                    "next": "renew-review",
+                    "next": "reintegrate_patch"
+                    if "integration_required" in detail["reasons"]
+                    else "renew-review",
                 }
             )
     if graph and any(
@@ -230,13 +245,19 @@ def summary(project, db, graph, view):
             for sel in c["checks"]
         ]
         team = []
-        for task in c["reviews"]:
+        implicit = [r["task"] for r in tasks if r and r["reviews"]]
+        for task in dict.fromkeys([*c["reviews"], *implicit]):
             r = latest.get(task)
-            if r and r["reviews"] in c["tasks"] and r["owner"] == "route":
+            if (
+                r
+                and r["reviews"]
+                and (task in implicit or r["reviews"] in c["tasks"])
+                and (r["owner"] == "route" or task not in c["reviews"])
+            ):
                 team.append(
                     dict(
                         task=task,
-                        source="worker_report",
+                        source="worker_report" if r["owner"] == "route" else r["owner"],
                         time=r["updated"],
                         **reviews.reference(r),
                         **view.status(r),
@@ -278,6 +299,14 @@ def summary(project, db, graph, view):
                 "result_not_accepted",
                 "Inspect and accept the planned result",
             )
+        elif any(not view.present(r) for r in tasks) or any(
+            "integration_required" in r["reasons"] for r in team
+        ):
+            state, reason, action = (
+                "stale",
+                "integration_required",
+                "Inspect and reintegrate the accepted patch",
+            )
         elif any(t["status"] != "passed" for t in tests):
             t = min(
                 tests,
@@ -290,7 +319,11 @@ def summary(project, db, graph, view):
                 t["reason"],
                 f"Run {t['name']} ({t['variant']})"
                 + (f" in {t['environment']}" if t.get("environment") else "")
-                + (" with an empty report directory" if t["reason"] == "ambiguous_reports" else ""),
+                + (
+                    " with an empty report directory"
+                    if t["reason"] == "ambiguous_reports"
+                    else ""
+                ),
             )
         elif any(view.due(r) for r in tasks) or any(not r["current"] for r in team):
             state, reason, action = (

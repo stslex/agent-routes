@@ -91,14 +91,14 @@ for line in sys.stdin:
                 "--environment",
                 "fixture",
                 "--junit",
-                "build/TEST-api.xml",
+                f"build/run-{generation}",
                 "--",
                 sys.executable,
                 "-c",
                 f"""from pathlib import Path
 assert Path('tracked').read_text().startswith('after')
-Path('build').mkdir(exist_ok=True)
-Path('build/TEST-api.xml').write_text('<testsuite time="{generation}"><testcase classname="API" name="setting"/></testsuite>')""",
+Path('build/run-{generation}').mkdir(parents=True)
+Path('build/run-{generation}/TEST-api.xml').write_text('<testsuite time="{generation}"><testcase classname="API" name="setting"/></testsuite>')""",
             )
             handle = run.review_attempt(key)
             server.routes_decide(run.project, handle["id"], generation, "route", "accepted")
@@ -111,7 +111,7 @@ Path('build/TEST-api.xml').write_text('<testsuite time="{generation}"><testcase 
 
         first = verify("review", 1)
         show("A")
-        run.file.write_text("after an edit\n")
+        (run.file.parent / "followup").write_text("after an edit\n")
         show("B")
         cli("renew-review", "--json", json.dumps({"handle": first, "generation": 1}))
         verify("second", 2)

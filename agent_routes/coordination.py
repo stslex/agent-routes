@@ -12,6 +12,7 @@ from . import (
     advice,
     config,
     discovery,
+    evidence,
     history,
     jobs,
     models,
@@ -473,12 +474,7 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
 
 
 def integrated(project, row):
-    folder = history.directory(row["handle"], 1)
-    patch = (folder / "changes.patch").read_bytes()
-    if hashlib.sha256(patch).hexdigest() != history.read_json(folder / "result.json")["sha256"]:
-        raise Error("Patch changed after delivery.")
-    if patch:
-        workspace.git(project, "apply", "--reverse", "--check", "-", data=patch)
+    return reviews.integrated(project, row)
 
 
 def check(project, journal, node, policy, summary, route, consent):
@@ -499,14 +495,12 @@ def check(project, journal, node, policy, summary, route, consent):
                 raise Error("Restore the mandatory review route, members, models, roles and effort.")
             if summary["inputs"]["base"] != implementation["inputs"]["base"]:
                 raise Error("Use the original implementation base for mandatory review.")
-            if not view.review(implementation):
-                integrated(project, implementation)
         if last and last["reviews"] == node.reviews:
             if (
-                last["state"] == "accepted"
-                and last.get("renew")
+                (last.get("renew") or last.get("retry_approved"))
                 and (
-                    route != last["route"]
+                    node.owner != last["owner"]
+                    or route != last["route"]
                     or summary["workers"] != last["workers"]
                     or summary["inputs"]["base"] != last["inputs"]["base"]
                 )
@@ -514,6 +508,10 @@ def check(project, journal, node, policy, summary, route, consent):
                 raise Error(
                     "Restore the authorized review route, members, models, roles, effort and base."
                 )
+            if last.get("renew_for_delivery") and not evidence.requires_review(
+                evidence.load(project, node.workflow_id, consent), last
+            ):
+                raise Error("The required review mapping changed. Reload Delivery.")
             summary["previous"] = reviews.reference(last)
             renew = (
                 last.get("renew") == summary["inputs"]
@@ -802,12 +800,11 @@ def progress(project, host, *, light=False):
     if graph:
         for workflow in {a["workflow"] for a in journal["attempts"]}:
             current = views[workflow].latest
-            accepted = [
-                task
-                for task, row in current.items()
-                if row["state"] == "accepted"
-                and row.get("review", {}).get("current", True)
-            ]
+            # Validate the historical order first. A stale or replacement review
+            # changes readiness today, not the dependencies of past decisions.
+            accepted = {
+                row["task"] for row in views[workflow].rows if row["state"] == "accepted"
+            }
             stages[workflow] = graph.dry(accepted)["nodes"]
             for step, node in zip(stages[workflow], graph.nodes, strict=True):
                 if attempt := current.get(step["task"]):
@@ -820,12 +817,9 @@ def progress(project, host, *, light=False):
                             state="stale", reason="Repeat review on the current inputs"
                         )
                 elif any(
-                    views[workflow].latest.get(k, {}).get("review_due")
-                    or views[workflow]
-                    .latest.get(k, {})
-                    .get("review", {})
-                    .get("current")
-                    is False
+                    current.get(k, {}).get("review_due")
+                    or current.get(k, {}).get("review", {}).get("current") is False
+                    or k in accepted and current[k]["state"] != "accepted"
                     for k in node.requires
                     if k != node.reviews
                 ):
@@ -849,6 +843,7 @@ def progress(project, host, *, light=False):
                     "task_digest",
                     "resolutions",
                     "renew",
+                    "renew_for_delivery",
                     "report_digests",
                     "prepared",
                 )
@@ -882,7 +877,7 @@ def transition(project, host, handle, generation, owner, action, useful=None):
             ownership.update(row, action)
         elif state == "ready" and action in ("accepted", "rejected"):
             if owner == "route" and row["phase"] == "implement" and action == "accepted":
-                integrated(project, row)
+                row["patch_sha256"] = integrated(project, row)
             if action == "accepted":
                 view.dependencies(row["requires"], row["reviews"])
             if row["phase"] == "review":
@@ -965,7 +960,7 @@ def review_action(project, workflow, handle, generation, *, finding=None, reason
         ownership.reconcile(journal)
         row = ownership.lookup(journal, handle, generation)
         view = reviews.View(project, journal, workflow, consent)
-        if row not in view.rows or not row["reviews"] or row["owner"] != "route":
+        if row not in view.rows or not row["reviews"] or (finding and row["owner"] != "route"):
             raise Error("Choose a managed review under current consent.")
         status = view.status(row)
         if finding:
@@ -977,15 +972,21 @@ def review_action(project, workflow, handle, generation, *, finding=None, reason
                 finding, {"time": time.time(), "reason": reason[:300], "tree": view.tree}
             )
         else:
-            impl = view.latest[row["reviews"]]
+            impl = view.latest.get(row["reviews"])
+            if not impl:
+                raise Error("Choose a review of a current accepted result.")
+            view.require_integration(impl)
             required = bool(impl["follow_up"]) and view.review(impl) is row
             additional = policy.graph and any(
                 n.id == row["task"] and n.reviews == impl["task"] and not n.optional
                 for n in process.load(project).nodes
             )
+            mapped = not (required or additional) and evidence.requires_review(
+                evidence.load(project, workflow, consent), row
+            )
             if (
                 view.latest.get(row["task"]) is not row
-                or not (required or additional)
+                or not (required or additional or mapped)
                 or row["state"] != "accepted"
                 or status["current"]
                 or impl["state"] != "accepted"
@@ -998,6 +999,7 @@ def review_action(project, workflow, handle, generation, *, finding=None, reason
                 raise Error(
                     "Workflow call limit exhausted. Review the budget locally and start a new workflow."
                 )
+            row["renew_for_delivery"] = mapped
             row["renew"] = workspace.inputs(Path(project), row["inputs"]["base"], True)
         ownership.save(project, journal)
         return {
