@@ -109,7 +109,7 @@ agent-routes coordinate delivery --workflow prefs
 
 Choose **Refresh quota** under a permitted ChatGPT integration in Graph or Policy, or run `agent-routes coordinate quota-refresh --json '{"integration":"implementation"}'`. This explicit action uses the [Codex App Server rate limits method](https://developers.openai.com/codex/app-server/) with a temporary home. It sends no project, inference prompt or credit spending request. The adapter requires an account ID matching the file login. A missing or ambiguous identity yields unknown. On macOS Codex and Hermes using the same login share one account reading. Separate buckets and primary and secondary windows stay separate. A five-minute TTL, a passed reset or a failed refresh marks observations stale. Only a fresh full window triggers an exhaustion warning.
 
-Opening the catalog, checking a plan or previewing work reads cached values only. Include the required review in your budget. Keep concurrency slots, reserved launches, tokens, estimated cost and the measured `quota_used_pp` delta separate. Corporate and API budgets without a verified source show unknown.
+Opening the catalog, checking a plan or previewing work reads cached values only. Include the required review in your budget. Keep concurrency slots, reserved launches, tokens, estimated cost and the measured `quota_used_pp` delta separate. Corporate and API budgets without a verified source show unknown. A managed preview may suggest deeper checking when writes touch access controls, required criteria lack coverage or findings remain open. The recommendation lists only selectable effort levels. Changing the actual selection requires a new preview. Manual review still needs a user request.
 
 ## Offline verification
 
@@ -119,6 +119,7 @@ From a checkout with the project dependencies, run the disposable Git, CLI and f
 PYTHONPATH="$PWD" python tests/offline_delivery.py
 python -m unittest discover -s tests -p test_delivery.py -v
 python -m unittest discover -s tests -p test_quota.py -v
+python -m unittest discover -s tests -p test_advice.py -v
 python -m unittest discover -s tests -p test_coordination.py -v
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover -s tests -p test_desktop.py -k workflow
 ```

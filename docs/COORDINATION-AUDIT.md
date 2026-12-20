@@ -70,6 +70,7 @@ This checklist follows the original implementation brief. [First use and recover
 | P0, review | Tests reproduce three processes with two valid reports, recheck after rejection, classify a confirmed finding, resolve it and run again. Prepared identities, exact report checksums, full parser output and the original base constrain acceptance. Legacy attempts retain history and need new verification. |
 | P0, renewal | Tests edit bytes, executable bits, untracked data, the review reference and layout. The same selection gates preview, dispatch, acceptance, calls and progress. Existing process and stdio tests cover contention and receipt replay. A second required review can renew after the primary one. |
 | P1, account scope | `test_quota.py` exercises a fake isolated app-server, shared Codex/Hermes login, multiple windows and buckets, stale resets, a failed refresh, account rotation and late responses. No live entitlement, macOS relay or provider bill is established. |
+| P2, preview | A deterministic advisory uses local coverage, outstanding findings and declared paths. Tests check the selected worker, effort and mandatory team. It cannot change a reservation. |
 
 See the [walkthrough and verification commands](DELIVERY.md#offline-verification). The Qt test opens Delivery and saves an original criterion through the native bridge. Swift tests decode the same panel contract. Native interaction still requires the Mac checklist.
 

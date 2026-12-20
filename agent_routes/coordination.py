@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import Field, model_serializer, model_validator
 
 from . import (
+    advice,
     config,
     discovery,
     history,
@@ -357,6 +358,7 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
         raise Error("Recipe outside the local policy.")
     specs, recipients, workers, follow = [], {}, [], []
     selected_quota = {}
+    choices = {}
     review = None
     if node.owner == "route":
         if route not in policy.routes:
@@ -410,6 +412,15 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
             )
             verify_pins(review_settings, follow_recipients)
             selected_quota.update(follow_recipients)
+        for key in keys:
+            binding = policy.targets[key]
+            if binding.mode == "choose":
+                item = options(key, settings.targets[key], binding, None)
+                levels = [
+                    v for v in models.LEVELS if v in item["selectable"] and (not step or v in step.levels)
+                ]
+                if levels:
+                    choices[key] = levels
         specs, _ = jobs._assign(
             settings, project, route, phase, tasks, False, members=members, prepare=False
         )
@@ -454,6 +465,7 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
         "inputs": inputs,
         "enforcement": "host instruction",
         "quota": quota.summary(selected_quota),
+        "effort_options": choices,
     }
     if review:
         summary["review_task"] = review.id
@@ -547,6 +559,24 @@ def submit(
         journal = ownership.load(project)
         ownership.reconcile(journal)
         check(project, journal, node, policy, summary, route, consent)
+        summary["recommendation"] = advice.recommend(
+            project,
+            journal,
+            node,
+            consent,
+            summary.pop("effort_options"),
+            bool(
+                summary["follow_up"]
+                or node.reviews
+                and any(
+                    r["workflow"] == node.workflow_id
+                    and r["task"] == node.reviews
+                    and r["follow_up"]
+                    and r["consent"] == consent
+                    for r in journal["attempts"]
+                )
+            ),
+        )
         return summary
     if not request_id or not preview_id:
         raise Error("Supply request_id and preview_id for coordinated work.")
