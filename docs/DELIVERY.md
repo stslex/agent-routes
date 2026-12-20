@@ -76,15 +76,29 @@ JSON
 ```
 
 1. Record the original commit from the implementation preview. After the worker finishes, inspect the patch from `routes_result`. Run `git apply --check "$PATCH"` and inspect the diff before applying it with `git apply "$PATCH"`. Integrate other approved changes and resolve conflicts locally. Accept the implementation with its exact handle, owner and generation. This unlocks the review while keeping the final gate pending.
-2. Run each variant on the integrated tree. Build output should stay in excluded directories. Include `local.properties` only if present and relevant, and declare other significant inputs explicitly. Use a fresh output directory or remove old generated test output through the project's normal clean task before invoking the wrapper when reruns produce identical bytes.
+2. Run each variant on the integrated tree. Give each invocation an empty output location. For example, configure the following in the application's `build.gradle.kts` once, before taking the implementation snapshot. Normal builds retain their default report locations.
+
+```kotlin
+val deliveryRun = providers.gradleProperty("deliveryRun")
+val buildOutput = layout.buildDirectory
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    if (deliveryRun.isPresent) {
+        reports.junitXml.outputLocation.set(buildOutput.dir("${deliveryRun.get()}/$name"))
+    }
+}
+```
+
+From the project root, run the following block again for every revision. Each task writes to a new directory under excluded build output. Add `--input local.properties` when present and relevant. Declare other significant inputs explicitly.
 
 ```sh
+mkdir -p app/build
+out=$(mktemp -d app/build/delivery.XXXXXXXX) || exit 1
 agent-routes coordinate verify --workflow prefs --check unit --variant debug \
-  --environment jdk21 --input local.properties --env ANDROID_SDK_ROOT \
-  --junit app/build/test-results/testDebugUnitTest -- ./gradlew :app:testDebugUnitTest --rerun-tasks
+  --environment jdk21 --env ANDROID_SDK_ROOT --junit "$out/testDebugUnitTest" -- \
+  ./gradlew :app:testDebugUnitTest --rerun-tasks "-PdeliveryRun=${out##*/}"
 agent-routes coordinate verify --workflow prefs --check unit --variant release \
-  --environment jdk21 --input local.properties --env ANDROID_SDK_ROOT \
-  --junit app/build/test-results/testReleaseUnitTest -- ./gradlew :app:testReleaseUnitTest --rerun-tasks
+  --environment jdk21 --env ANDROID_SDK_ROOT --junit "$out/testReleaseUnitTest" -- \
+  ./gradlew :app:testReleaseUnitTest --rerun-tasks "-PdeliveryRun=${out##*/}"
 ```
 
 3. Preview `audit` against the original implementation base with all required members, roles, models and efforts. Omit `members`. Start with a new request ID. Inspect every report after the group finishes. A valid empty array means no findings. A malformed report even beyond item 20 blocks acceptance. Reject the attempt and use **Allow retry** in Runs before previewing a corrected team. Process completion, report validity, blocking findings and the host's decision are separate.
@@ -98,26 +112,35 @@ agent-routes coordinate delivery --workflow prefs
 
 6. Request a fresh preview of the same review task, passing the original commit as the base, and use a **new** request ID. The old ID still returns the earlier receipt. The new review links back to generation 1 and the original implementation. Repeat the inspection and explicit decisions. Do not redispatch implementation. On call exhaustion, revisit the budget and revalidate in a new authorized workflow. There is no automatic merge, push or PR action.
 
+### Renew a manual review
+
+For a workflow without a template, a required criterion may link `tasks: ["research"]` and `reviews: ["check"]`. A review referenced directly in `tasks` also has to be current, even with host inspection. After editing the tree, inspect the stale review handle and generation in **Workflow → Runs → Open delivery** or `coordinate show`. Choose **Allow new review** or run `coordinate renew-review` as above. Preview the same task ID, review target, owner, route, base and team, then start with a new request ID. Approval alone starts nothing. A rejected generation uses **Allow retry**. A different review ID cannot satisfy the original link.
+
+For a managed patch, `integration_required` means the recorded checksum or reverse application check failed. Inspect the original patch and the current diff. Restore the accepted change and reapply compatible follow-up edits before previewing again. A rewrite that no longer preserves the patch needs integration work. Neither a green test nor a prior review authorizes a replacement implementation. Once the patch is verifiable, rerun affected checks and review the edited tree without starting the implementation again. An accepted downstream step remains in history while new work requiring the review waits.
+
 ## Evidence limits
 
 - Each check records the actor, command digest, variant, environment label, hashes of named inputs and environment values, exit code, times and test outcomes. Additional files use repository-relative paths. The current snapshot includes HEAD, tracked and non-ignored untracked bytes, executable bits and exclusions. `JAVA_HOME` and `ANDROID_HOME` values are included by default. Use `--env NAME` and `--input FILE` repeatedly. Use a different check name or variant for distinct parameter sets. A command without reports establishes only its own exit result.
 - `--junit` accepts a file or a directory of immediate `TEST-*.xml` files. [Gradle merged reruns](https://docs.gradle.org/current/userguide/java_testing.html#sec:java_test_reporting) with flaky failures remain incomplete. `--ctrf build/ctrf.json` reads [CTRF tests](https://ctrf.io/docs/specification/test) and cross-checks the [summary](https://ctrf.io/docs/specification/summary). Use a suite-qualified test ID. Skipped, pending, other, flaky, missing and contradictory results cannot establish a clean run. Reports are limited to 4 MiB each, 16 MiB total, 512 files, 20,000 distinct cases and 32 nesting levels.
-- The wrapper ignores unchanged bytes at the same path. It rejects links and refuses concurrent local report writers. Use `--request-id` for a retry of the same recording request. A new execution needs a new ID. An interrupted or unfinished run cannot be hidden behind a previous success. Standard streams and full reports are not copied to the ledger.
+- The wrapper rejects an entire set as `ambiguous_reports` if any requested report has unchanged bytes at its previous path. A new green file cannot hide an unchanged failure. No output is deleted. Historic report successes without the completeness check remain in history as `report_completeness_unknown` and require a fresh run. It rejects links and refuses concurrent local report writers. Use `--request-id` for a retry of the same recording request. A new execution needs a new ID. An interrupted or unfinished run cannot be hidden behind a previous success. Standard streams and full reports are not copied to the ledger.
+- A named environment selects the latest attempt for that check, variant and environment. Omitting it selects the latest attempt across environments. All runs must still match the actual declared inputs. Desktop edits preserve repeated environment bindings. Use `coordinate define` to change those bindings. A selected test can pass while a skipped neighbour makes the suite `incomplete`. Inspect the individual outcome and the suite counts.
 - This is local evidence from a trusted host. It cannot detect a malicious command fabricating reports, a file changing and reverting between observations, undeclared toolchains, remote services or external writers. Inspect the selected command, outputs and scope. No chat transcript is needed. Keep credentials and logs out of names, tests, criteria and reasons.
 
 ## Cached account limits and preview advice
 
-Choose **Refresh quota** under a permitted ChatGPT integration in Graph or Policy, or run `agent-routes coordinate quota-refresh --json '{"integration":"implementation"}'`. This explicit action uses the [Codex App Server rate limits method](https://developers.openai.com/codex/app-server/) with a temporary home. It sends no project, inference prompt or credit spending request. The adapter requires an account ID matching the file login. A missing or ambiguous identity yields unknown. On macOS Codex and Hermes using the same login share one account reading. Separate buckets and primary and secondary windows stay separate. A five-minute TTL, a passed reset or a failed refresh marks observations stale. Only a fresh full window triggers an exhaustion warning.
+Choose **Refresh quota** under a permitted ChatGPT integration in Graph or Policy, or run `agent-routes coordinate quota-refresh --json '{"integration":"implementation"}'`. This explicit action uses the [Codex App Server rate limits method](https://developers.openai.com/codex/app-server/) with a temporary home. It sends no project, inference prompt or credit spending request. The prepared recipient fingerprint and subscription scope must match current consent before the client starts. The request uses those exact login bytes. Publication requires the same consent and account after I/O and a matching response account ID. A missing or ambiguous identity yields unknown. On macOS Codex and Hermes using the same login share one account reading. Separate buckets and primary and secondary windows stay separate. A five-minute TTL, a passed reset or a failed refresh marks observations stale. Only a fresh full window triggers an exhaustion warning.
 
 Opening the catalog, checking a plan or previewing work reads cached values only. Include the required review in your budget. Keep concurrency slots, reserved launches, tokens, estimated cost and the measured `quota_used_pp` delta separate. Corporate and API budgets without a verified source show unknown. A managed preview may suggest deeper checking when writes touch access controls, required criteria lack coverage or findings remain open. The recommendation lists only selectable effort levels. Changing the actual selection requires a new preview. Manual review still needs a user request.
 
 ## Offline verification
 
-From a checkout with the project dependencies, run the disposable Git, CLI and fake app-server scenarios below. The first command runs the complete example with isolated HOME and XDG directories. It reads a simulated shared quota, applies a generated patch with Git, runs a local test, accepts a team review, edits the file and verifies the second generation. Each test owns its fixtures. The stdio test launches a real MCP server twice and the Qt test uses the real editor bridge. No live login or project grant is required.
+From a checkout with the project dependencies, run the disposable Git, CLI and fake app-server scenarios below. The first command runs the complete example with isolated HOME and XDG directories. It reads a simulated shared quota, applies a generated patch with Git, runs a local test, accepts a team review, adds a follow-up file and verifies the second generation. Each test owns its fixtures. The stdio test launches a real MCP server twice and the Qt test uses the real editor bridge. No live login or project grant is required.
 
 ```sh
 PYTHONPATH="$PWD" python tests/offline_delivery.py
 python -m unittest discover -s tests -p test_delivery.py -v
+python -m unittest discover -s tests -p test_verification.py -v
+python -m unittest discover -s tests -p test_review_lifecycle.py -v
 python -m unittest discover -s tests -p test_quota.py -v
 python -m unittest discover -s tests -p test_advice.py -v
 python -m unittest discover -s tests -p test_coordination.py -v

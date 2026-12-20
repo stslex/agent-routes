@@ -244,6 +244,30 @@ for i, line in enumerate(sys.stdin):
         with patch.object(models, "_codex", return_value=self.result):
             self.assertFalse(quota.refresh(self.project, "one")["accounts"])
 
+    def test_hermes_quota_uses_the_prepared_snapshot(self):
+        self.settings.targets["two"] = config.Target(
+            kind="hermes", name="Mac", model="fixture-two", codex_login=True
+        )
+        config.save(self.settings)
+        resolve = permissions.resolve
+        calls = []
+
+        def capture(key, target, *, prepare=False):
+            recipient = resolve(key, target, prepare=prepare)
+            if prepare:
+                calls.append(target.kind)
+            return recipient
+
+        with patch.object(sys, "platform", "darwin"):
+            co.approve(self.project, self.policy)
+            with (
+                patch.object(permissions, "resolve", side_effect=capture),
+                patch.object(models, "_codex", return_value=self.result) as client,
+            ):
+                self.assertTrue(quota.refresh(self.project, "two")["accounts"])
+                client.assert_awaited_once()
+                self.assertEqual(calls, ["hermes", "hermes"])
+
     def test_legacy_and_buckets(self):
         a, b = windows(100), windows(200)
         b["limitId"] = "other"
@@ -265,8 +289,13 @@ for i, line in enumerate(sys.stdin):
         self.settings.routes["team"].review_policy = "always"
         config.save(self.settings)
         co.approve(self.project, self.policy)
+        before = server.routes_preview(**self.args)
         with patch.object(models, "_codex", return_value=self.result):
             quota.refresh(self.project, "one")
-        plan = server.routes_preview(**self.args)
+        with patch.object(models, "_codex", side_effect=AssertionError("online")):
+            plan = server.routes_preview(**self.args)
+        for key in ("preview_id", "workers", "follow_up"):
+            self.assertEqual(before[key], plan[key])
+        self.assertEqual(ownership.load(self.project)["attempts"], [])
         self.assertEqual(len(plan["follow_up"]), 2)
         self.assertEqual(plan["quota"]["accounts"][0]["integrations"], ["one", "two"])

@@ -37,6 +37,8 @@ Open **Routes → Workflow → Runs → Open delivery** for one workflow ID. Cap
 - `coordinate define`, `spec`, `delivery`, `history`, `verify`, `import-report`, `decision`, `resolve-finding` and `renew-review` are local. Only `verify` executes a host command. It needs explicit arguments after `--`. `routes_delivery` is read-only and uses the server host and current project consent.
 - `done` records a finished process. `ready` means the attempt can be inspected. `accepted` records the host decision on a specific node. Delivery separately checks the original criteria, actual integrated tree and current obligations. `review_incomplete` still describes worker completion. Inspect `review.completed`, `review.valid`, `review.blockers` and `review.current` for the managed review.
 - Keep the original base commit for the next preview. An accepted historical review stays accepted after an edit, while `review_due` reflects the current tree. **Allow new review** authorizes a new generation locally. It neither launches workers nor refunds any calls. Reject a bad report and explicitly approve a retry instead.
+- A required manual review can renew under the same task ID, even without a graph. Delivery checks current review evidence through both task and review links. The accepted patch must still pass its checksum and reverse application checks. Follow the [manual renewal steps](DELIVERY.md#renew-a-manual-review) if the tree changes.
+- Workflow history keeps earlier accepted dependencies visible. Current review status controls new work. Delivery proofs use recorded group event times and can be read across CLI and MCP restarts. A decision rechecks live inputs and refuses a superseded proof.
 
 ## First use
 

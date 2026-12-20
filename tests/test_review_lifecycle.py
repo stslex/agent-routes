@@ -103,6 +103,35 @@ class ReviewLifecycleTest(unittest.TestCase):
         self.r.file.write_text("before\n")
         self.edit.write_text("unrelated")
 
+    def test_missing_and_invalid_twenty_first_report(self):
+        r = self.r
+        r.implementation()
+        h = r.review_attempt()
+        path = history.directory(h["id"], 3) / "result.json"
+        path.rename(path.with_suffix(".saved"))
+        finding = {
+            "severity": "high",
+            "path": "tracked",
+            "line": 1,
+            "risk": "loss",
+            "evidence": "missing",
+            "reproduction": "run",
+        }
+        for issue in ("missing_report", "invalid_report"):
+            if issue == "invalid_report":
+                config.write_json(path, {"report": json.dumps([finding] * 20 + [{}])})
+            group = r.local("delivery")["groups"][0]
+            self.assertEqual((group["completed"], group["valid"]), (3, 2))
+            self.assertIn(issue, group["reasons"])
+            with self.assertRaises(ValueError):
+                self.decide(h)
+        self.decide(h, "rejected")
+        r.local("retry", handle=h["id"], generation=1)
+        second = r.review_attempt("corrected")
+        group = r.local("delivery")["groups"][0]
+        self.assertEqual((group["valid"], group["acceptance"]), (3, "awaiting_host"))
+        self.decide(second)
+
     def test_removed_executable_bit_is_not_integrated(self):
         r = self.r
         original = r.fake
