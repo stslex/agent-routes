@@ -15,24 +15,32 @@ ColumnLayout {
     signal toggle()
     Layout.fillWidth: true
     spacing: 4
-    Button {
-        objectName: (group.forPolicy ? "workflow-target-" : "workflow-alternative-") + group.key
+    RowLayout {
         Layout.fillWidth: true
-        text: (group.included ? "✓  " : "+  ") + (group.target?.name || group.key) +
-            (group.target ? "  ·  " + group.key : "  ·  unbound")
-        primary: group.current
-        hint: group.forPolicy ? "Edit recipient limits" : group.included ? "Remove alternative" : "Add alternative"
-        onClicked: group.toggle()
+        OwnerColorPicker {
+            bridge: group.view.app.bridge; owner: "target:" + group.key
+            name: group.target?.name || group.key
+        }
+        Button {
+            objectName: (group.forPolicy ? "workflow-target-" : "workflow-alternative-") + group.key
+            Layout.fillWidth: true
+            text: (group.included ? "✓  " : "+  ") + (group.target?.name || group.key) +
+                  "  ·  " + (group.target ? group.key : Skin.t("Unbound"))
+            primary: group.current
+            hint: group.forPolicy ? Skin.t("Edit recipient limits") :
+                  group.included ? Skin.t("Remove alternative") : Skin.t("Add alternative")
+            onClicked: group.toggle()
+        }
     }
     readonly property var recipient: view.overview.catalog?.find(t=>t.integration===key)
     WorkNote {
         visible: !!group.recipient
-        text: group.recipient?.quota?.label || "Remaining quota unknown"
+        text: group.recipient?.quota?.label || Skin.t("Remaining quota unknown")
     }
     Button {
         visible: !!group.recipient?.canRefreshQuota
         enabled: !group.view.working
-        text: "Refresh quota"
+        text: Skin.t("Refresh quota")
         onClicked: group.view.startOperation("quota-refresh",{integration:group.key})
     }
     ModelOptions {

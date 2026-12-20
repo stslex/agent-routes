@@ -2,6 +2,69 @@ import XCTest
 @testable import AgentRoutes
 
 final class WorkflowTests: XCTestCase {
+    func testAppearancePersistsWithoutEditingTheWorkflow() throws {
+        let suite = "WorkflowTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = InterfaceSettings(defaults: defaults)
+        XCTAssertEqual(settings.language, "en")
+        XCTAssertEqual(settings.text("Node settings"), "Node settings")
+        let catalog = settings.catalog
+        XCTAssertEqual(catalog.colors.count, 20)
+        XCTAssertEqual(Set(catalog.colors.map(\.light)).count, 20)
+        XCTAssertEqual(Set(catalog.colors.map(\.dark)).count, 20)
+        for label in catalog.labels.values { XCTAssertNotNil(catalog.ru[label], label) }
+        let ids = ["self", "native", "route", "target:glm-slot", "target:qwen-slot"]
+        XCTAssertEqual(ids.map(settings.colorIndex), [0, 1, 2, 19, 7])
+        settings.assignColors(to: ["opencode", "claude", "hermes", "gemini"])
+        XCTAssertEqual(settings.colorIndex("target:claude"), 3)
+        XCTAssertEqual(settings.colorIndex("target:opencode"), 4)
+        XCTAssertEqual(Set(settings.assigned.values).count, 4)
+        settings.setColor("target:gemini", 3)
+        XCTAssertNotEqual(settings.colorIndex("target:claude"), 3)
+        settings.setColor("target:gemini", nil)
+        XCTAssertEqual(settings.colorIndex("target:claude"), 3)
+        settings.assignColors(to: ["claude"])
+        settings.assignWorkflowColors(to: ["opencode", "claude", "opencode"])
+        XCTAssertEqual(settings.colorIndex("target:claude"), 3)
+        XCTAssertEqual(settings.colorIndex("target:opencode"), 4)
+        settings.setColor("target:opencode", 3)
+        XCTAssertEqual(settings.colorIndex("target:claude"), 3)
+        settings.assignWorkflowColors(to: [])
+        XCTAssertNil(settings.assigned["target:opencode"])
+        XCTAssertEqual(settings.colorIndex("target:claude"), 3)
+        settings.setColor("target:opencode", nil)
+        settings.language = "ru"
+        settings.setColor("self", 9)
+        settings.setColor("target:glm-slot", 11)
+        let again = InterfaceSettings(defaults: defaults)
+        XCTAssertEqual(again.text("Node settings"), "Настройки узла")
+        XCTAssertEqual(again.text("custom-id"), "custom-id")
+        XCTAssertEqual(again.colorIndex("self"), 9)
+        XCTAssertEqual(again.colorIndex("target:glm-slot"), 11)
+        again.setColor("self", nil)
+        XCTAssertEqual(again.colorIndex("self"), 0)
+        again.setColor("self", 100)
+        XCTAssertEqual(again.colorIndex("self"), 0)
+    }
+
+    func testEditHistoryKeepsRedoOnNoOpAndDropsInvalidSimulationChoices() {
+        var history = WorkflowHistory()
+        history.edit { $0.graph.nodes = [WorkflowStep(id: "test")] }
+        history.edit { $0.graph.nodes[0].chooseModel("m", for: "remote") }
+        let candidates = ["test": "remote", "missing": "self"]
+        XCTAssertEqual(history.value.validChoices(candidates), ["test": "remote"])
+        history.undo()
+        history.edit { $0.layout = [:] }
+        XCTAssertEqual(history.future.count, 1)
+        XCTAssertTrue(history.value.validChoices(candidates).isEmpty)
+        history.redo()
+        for i in 0..<90 { history.edit { $0.layout["test"] = [i, 42] } }
+        XCTAssertEqual(history.past.count, 80)
+        history.undo()
+        XCTAssertEqual(history.value.layout["test"], [88, 42])
+    }
+
     func testRouteAndNodeModelPinsAreLocalAndRemovable() throws {
         let old = #"{"name":"Team","members":["one"],"enabled":true,"limit":1}"#
         var route = try JSONDecoder().decode(Route.self, from: Data(old.utf8))
@@ -52,6 +115,19 @@ final class WorkflowTests: XCTestCase {
         incomplete.removeValue(forKey: "environment")
         XCTAssertThrowsError(try JSONDecoder().decode(DeliverySummary.Selector.self,
             from: JSONSerialization.data(withJSONObject: incomplete)))
+    }
+
+    func testPrerequisitesDoNotChooseTheReviewSubject() {
+        var node = WorkflowStep(id: "review", phase: "review")
+        node.setPrerequisite("prepare", enabled: true)
+        XCTAssertNil(node.reviews)
+        node.setPrerequisite("code", enabled: true)
+        node.reviews = "code"
+        node.setPrerequisite("prepare", enabled: false)
+        XCTAssertEqual(node.reviews, "code")
+        node.setPrerequisite("code", enabled: false)
+        XCTAssertNil(node.reviews)
+        XCTAssertTrue(node.requires.isEmpty)
     }
 
     func testFixtureAndRewiring() throws {

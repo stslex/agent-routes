@@ -38,23 +38,24 @@ Item {
             }).join("    →    ")
         }
         if (page === 2) {
-            if (item.kind === "hermes") return item.codex_login ? "Hermes · Codex login" : "Hermes · Profile " + item.profile
+            if (item.kind === "hermes") return item.codex_login ? "Hermes · " + Skin.t("Codex login") : "Hermes · " + Skin.t("Profile") + " " + item.profile
             if (item.kind === "agy") return "Antigravity · ACP · " + (item.google_login
-                ? "Google login (agy)" : Qt.platform.os === "linux" ? "System keyring" : "Gemini API key")
+                ? Skin.t("Google login (agy)") : Qt.platform.os === "linux" ? Skin.t("System keyring") : Skin.t("Gemini API key"))
             return ({opencode:"OpenCode",codex:"Codex",zai:"Z.ai    /    OpenCode"})[item.kind] || ""
         }
         if (page === 3) return key
-        return ({name:"Title in the window and tray menu",timeout_minutes:"Maximum time per worker",
-            tray:"Use a separate icon in the system tray"})[key] || ""
+        return Skin.t(({name:"Title in the window and tray menu",timeout_minutes:"Maximum time per worker",
+            tray:"Use a separate icon in the system tray"})[key] || "")
     }
     function title(item, key) {
         if (page === 3) return key.split("/").pop()
-        if (preferences) return ({name:"Display name",timeout_minutes:"Timeout",tray:"Tray indicator"})[key]
+        if (preferences) return Skin.t(({name:"Display name",timeout_minutes:"Timeout",tray:"Tray indicator"})[key])
         return item.name
     }
     function value(item, key) {
         if (page === 1) {
             const limit = item.limit ?? 2
+            if (Skin.language === "ru") return "Параллельных агентов до " + limit
             return "Max " + limit + (limit === 1 ? " concurrent worker" : " concurrent workers")
         }
         if (page === 2) return item.model ?? ""
@@ -63,28 +64,31 @@ Item {
             if (policy) {
                 const hosts = (policy.hosts || []).length
                 const workers = Object.keys(policy.workers || {}).length
-                return hosts || workers ? "Strict policy" : "Strict · Deny all"
+                return Skin.t(hosts || workers ? "Strict policy" : "Strict · Deny all")
             }
             const count = (cfg.access?.[key] ?? []).length + (item ? 1 : 0)
-            return count ? count + " extra " + (count === 1 ? "permission" : "permissions") : "Hermes only"
+            if (Skin.language === "ru" && count) return "Дополнительных прав · " + count
+            return count ? count + " extra " + (count === 1 ? "permission" : "permissions") : Skin.t("Hermes only")
         }
-        if (preferences) return key === "name" ? cfg.name : key === "tray" ? (cfg.tray ? "On" : "Off") : cfg.timeout_minutes + " min"
+        if (preferences) return key === "name" ? cfg.name : key === "tray" ? Skin.t(cfg.tray ? "On" : "Off") : cfg.timeout_minutes + " " + Skin.t("min")
         return ""
     }
     function detail(item, key) {
         if (page === 1) {
             const policy = item.review_policy === "manual" ? "Manual" : "Always"
             const mode = item.review_mode === "specialized" ? "Specialized" : "Independent"
-            return "$" + key + "  ·  " + policy + " · " + mode
+            return "$" + key + "  ·  " + Skin.t(policy) + " · " + Skin.t(mode)
         }
         if (page === 2) {
             const network = !item.proxy || item.proxy === "default" ? "" :
-                item.proxy === "direct" ? " · Direct" :
-                item.proxy.startsWith("@") ? " · " + item.proxy : " · Local proxy"
-            if (item.kind === "zai") return "Model default" + network
+                item.proxy === "direct" ? Skin.t(" · Direct") :
+                item.proxy.startsWith("@") ? " · " + item.proxy : Skin.t(" · Local proxy")
+            if (item.kind === "zai") return Skin.t("Model default") + network
             const impl = targetEffort(item, "implement")
             const inv = targetEffort(item, "investigate")
             const rev = targetEffort(item, "review")
+            if (Skin.language === "ru" && (impl || inv || rev))
+                return "Реализация " + Skin.label(impl) + " · Анализ " + Skin.label(inv) + " · Ревью " + Skin.label(rev) + network
             if (impl || inv || rev) return "Build " + impl + " · Investigate " + inv + " · Review " + rev + network
         }
         if (page === 3) {
@@ -93,6 +97,7 @@ Item {
             const hosts = (policy.hosts || []).length
             const workers = Object.keys(policy.workers || {}).length
             if (!hosts && !workers) return ""
+            if (Skin.language === "ru") return "Ведущих · " + hosts + "   /   Агентов · " + workers
             return hosts + (hosts === 1 ? " host" : " hosts") + "   /   " +
                 workers + (workers === 1 ? " worker" : " workers")
         }
@@ -104,46 +109,47 @@ Item {
         id: header
         x: 32; y: 29; width: parent.width - 64
         height: Math.max(118, intro.y + intro.implicitHeight + 20)
-        Type { caps: true; text: "0" + library.page + "    /    Configuration"; color: Skin.accent }
+        Type { caps: true; text: "0" + library.page + "    /    " + Skin.t("Configuration"); color: Skin.accent }
         Type {
             y: 22; text: library.app.pages[library.page] || ""
             font.pixelSize: 28; font.weight: Font.DemiBold; font.letterSpacing: -.7
         }
         Row {
             anchors.right: parent.right; y: 23; spacing: 8
-            Button { objectName: "routes-workflow"; visible: library.page === 1; text: "Workflow"; onClicked: library.app.openWorkflow() }
+            Button { objectName: "routes-workflow"; visible: library.page === 1; text: Skin.t("Workflow"); onClicked: library.app.openWorkflow() }
             Button {
                 objectName: "routes-export-preset"
                 visible: library.page === 1
-                text: "Export"
+                text: Skin.t("Export")
                 onClicked: library.app.openPresets("export")
             }
             Button {
                 objectName: "routes-import-preset"
                 visible: library.page === 1
-                text: "Import"
+                text: Skin.t("Import")
                 onClicked: library.app.openPresets("import")
             }
             Button {
                 objectName: "bulk-open"
                 visible: library.page === 3
-                text: "Bulk access"
+                text: Skin.t("Bulk access")
                 onClicked: library.app.openBulk()
             }
             Button {
                 objectName: "library-add"
                 primary: true
-                text: library.preferences ? "Edit preferences" : "+   Add " + library.kinds[library.page]
+                text: library.preferences ? Skin.t("Edit preferences") :
+                    Skin.language === "ru" ? "+   Добавить" : "+   Add " + library.kinds[library.page]
                 onClicked: library.app.edit("")
             }
         }
         Type {
             id: intro
             y: 70; width: parent.width; color: Skin.quiet; wrapMode: Text.Wrap
-            text: ["","A connected host coordinates the route. Set the number of workers that can run at once, the integration order, and the review policy.",
+            text: Skin.t(["","A connected host coordinates the route. Set the number of workers that can run at once, the integration order, and the review policy.",
                    "Choose the worker, exact model ID and effort for each phase. Login and remaining quota are unverified.",
                    "Register the exact Git root and choose which hosts and workers may use it. Connect hosts on the MCP hosts page.",
-                   "Changes apply to new runs. Active workers keep their settings.",""][library.page]
+                   "Changes apply to new runs. Active workers keep their settings.",""][library.page])
         }
     }
     Flickable {
@@ -156,9 +162,14 @@ Item {
         Column {
             id: contents
             width: body.width
+            InterfacePreferences {
+                app: library.app; visible: library.preferences
+                x: 10; width: parent.width - 20
+            }
+            Item { visible: library.preferences; width: 1; height: 20 }
             Type {
                 x: 10; visible: !library.keys.length; height: 68; color: Skin.quiet
-                text: "No " + library.app.pages[library.page].toLowerCase() + " yet"
+                text: Skin.t(["", "No routes yet", "No integrations yet", "No projects yet"][library.page] || "")
             }
             Repeater {
                 model: library.keys
@@ -191,6 +202,8 @@ Item {
                         x: 46; y: 42; width: meta.x-x-12
                         text: {
                             const count = entry.dataRow.members?.length ?? 0
+                            if (Skin.language === "ru")
+                                return (entry.dataRow.enabled === false ? "Отключено · " : "") + "Интеграций · " + count
                             return (entry.dataRow.enabled === false ? "Disabled · " : "") +
                                 count + (count === 1 ? " integration" : " integrations")
                         }
@@ -228,7 +241,7 @@ Item {
                             visible: library.page === 1
                             objectName: "library-queue-" + entry.modelData
                             width: parent.width; horizontalAlignment: Text.AlignRight; showFull: true
-                            text: "Extra tasks wait in a queue"; color: Skin.quiet; font.pixelSize: 12
+                            text: Skin.t("Extra tasks wait in a queue"); color: Skin.quiet; font.pixelSize: 12
                         }
                         Type {
                             objectName: "library-detail-" + library.group + "-" + entry.modelData

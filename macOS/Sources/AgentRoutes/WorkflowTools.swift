@@ -13,18 +13,18 @@ extension WorkflowView {
 
     @ViewBuilder
     func effort(_ mode: Binding<String>, _ values: Binding<[String]>) -> some View {
-        Picker("Effort", selection: Binding(get: { mode.wrappedValue }, set: { v in
+        Picker(ui("Effort"), selection: Binding(get: { mode.wrappedValue }, set: { v in
             mode.wrappedValue = v
             values.wrappedValue = []
         })) {
-            ForEach(["inherit", "fixed", "choose"], id: \.self) { Text($0) }
+            ForEach(["inherit", "fixed", "choose"], id: \.self) { Text(uiLabel($0)).tag($0) }
         }
-        if mode.wrappedValue == "choose" { checks(levels, values) }
+        if mode.wrappedValue == "choose" { checks(levels, values, label: uiLabel) }
         if mode.wrappedValue == "fixed" {
-            Picker("Level", selection: Binding(get: { values.wrappedValue.first ?? "" },
+            Picker(ui("Level"), selection: Binding(get: { values.wrappedValue.first ?? "" },
                                                set: { values.wrappedValue = $0.isEmpty ? [] : [$0] })) {
-                Text("Choose…").tag("")
-                ForEach(levels, id: \.self) { Text($0) }
+                Text(ui("Choose…")).tag("")
+                ForEach(levels, id: \.self) { Text(uiLabel($0)).tag($0) }
             }
         }
     }
@@ -43,12 +43,15 @@ extension WorkflowView {
         ForEach(options, id: \.self) { key in
             let member = policy.targets[key]
             VStack(alignment: .leading) {
-                Button((member == nil ? "+  " : "✓  ") + label(key)) { recipient = key }
-                    .fontWeight(recipient == key ? .bold : .regular)
-                if store.catalog.targets[key] != nil {
+                HStack {
+                    OwnerColorPicker(owner: "target:" + key, name: key)
+                    Button((member == nil ? "+  " : "✓  ") + label(key)) { recipient = key }
+                        .fontWeight(recipient == key ? .bold : .regular)
+                }
+                if catalog.targets[key] != nil {
                     quotaLabel(key)
                     InlineModels(choices: listings[key]?.choices ?? [], selected: member?.model ?? "",
-                                 inheritLabel: "Use route · " + routeModel(key), included: member != nil) { id in
+                                 inheritLabel: ui("Use route") + " · " + routeModel(key), included: member != nil) { id in
                         recipient = key
                         let budget = overview?.catalog.first { $0.integration == key }?.budget
                         var entry = member ?? WorkflowRecipient(group: budget == "ChatGPT account" ? "chatgpt" : "shared")
@@ -59,105 +62,139 @@ extension WorkflowView {
             }
         }
         if let info {
-            Text("Integration default · \(info.budget) · \(info.freshness) · \(info.availability) · \(info.supported.joined(separator: ", "))")
+            Text(ui("Integration default") + " · \(info.budget) · \(info.freshness) · \(info.availability) · \(info.supported.map(uiLabel).joined(separator: ", "))")
             if !info.issue.isEmpty { Text(info.issue).foregroundStyle(.secondary) }
         }
         if !recipient.isEmpty {
-            Toggle("Include in policy", isOn: Binding(get: { policy.targets[recipient] != nil }, set: { on in
+            Toggle(ui("Include in policy"), isOn: Binding(get: { policy.targets[recipient] != nil }, set: { on in
                 let group = info?.budget == "ChatGPT account" ? "chatgpt" : "shared"
                 policy.set(recipient, recipient: on ? WorkflowRecipient(group: group) : nil)
             }))
         }
         if let member = policy.targets[recipient] {
-            checks(phases, binding(\.phases, []))
-            TextField("Budget group", text: binding(\.group, "shared"))
+            checks(phases, binding(\.phases, []), label: uiLabel)
+            TextField(ui("Budget group"), text: binding(\.group, "shared"))
                 .disabled(info?.budget == "ChatGPT account")
-            TextField("Shared limit", value: Binding(get: { policy.groups[member.group] ?? 1 },
+            TextField(ui("Shared limit"), value: Binding(get: { policy.groups[member.group] ?? 1 },
                                                     set: { policy.groups[member.group] = $0 }), format: .number)
-            Stepper("Preference · \(member.preference)", value: binding(\.preference, 0), in: 0...100)
+            Stepper(ui("Preference") + " · \(member.preference)", value: binding(\.preference, 0), in: 0...100)
             effort(binding(\.mode, "inherit"), binding(\.levels, []))
         }
-        Text("Create and refresh saved models under Integrations. Authorize recipients in Projects.").foregroundStyle(.secondary)
+        Text(ui("Create and refresh saved models under Integrations. Authorize recipients in Projects.")).foregroundStyle(.secondary)
+    }
+
+    private func describe(_ value: WorkflowPolicy?) -> String {
+        guard let value else { return ui("Off") }
+        var rows = [
+            [uiLabel(value.mode), value.workflow, uiLabel(value.native)].compactMap { $0 }.joined(separator: " · "),
+            ui("Simultaneous workers") + " · \(value.parallel)     " + ui("Calls per workflow") + " · \(value.calls)",
+            ui("Template") + " · " + (value.graph ?? ui("Any valid plan")),
+            ui("Routes") + " · " + (value.routes.isEmpty ? ui("None") : value.routes.joined(separator: ", ")),
+            ui("Recipes") + " · " + (value.recipes.isEmpty ? ui("None") : value.recipes.joined(separator: ", "))
+        ]
+        for key in value.targets.keys.sorted() {
+            guard let entry = value.targets[key] else { continue }
+            let phases = entry.phases.map(uiLabel).joined(separator: ", ")
+            let effort = ([uiLabel(entry.mode)] + entry.levels.map(uiLabel)).joined(separator: " / ")
+            let group = entry.group + " × \(value.groups[entry.group] ?? 0)"
+            rows.append([key, entry.model ?? ui("route default"), phases, effort, group,
+                         ui("Preference") + " \(entry.preference)"].joined(separator: " · "))
+        }
+        return rows.joined(separator: "\n")
     }
 
     @ViewBuilder private var policyEditor: some View {
         if let inspection {
-            Text(inspection.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 9) {
+                Text(verbatim: inspection.project).font(.headline)
+                Text(ui("Currently saved")).font(.headline)
+                Text(verbatim: describe(inspection.current))
+                Text(ui("Proposed")).font(.headline)
+                Text(verbatim: describe(inspection.proposed))
+                if !inspection.recipients.isEmpty {
+                    Text(ui("Recipients")).font(.headline)
+                    ForEach(inspection.recipients.keys.sorted(), id: \.self) { key in
+                        Text(verbatim: key + " · " + (inspection.recipients[key] ?? ""))
+                    }
+                }
+                Text(ui("Data access")).font(.headline)
+                Text(ui(inspection.scope))
+            }.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button("Edit") { self.inspection = nil }
-                Button("Approve locally") { request("confirm-policy") }.buttonStyle(.borderedProminent)
+                Button(ui("Edit")) { self.inspection = nil }
+                Button(ui("Approve locally")) { request("confirm-policy") }.buttonStyle(.borderedProminent)
             }
         } else {
-            Section("Project consent · \(overview?.status ?? "off")") {
-                Picker("Mode", selection: Binding(get: { policy.mode }, set: { mode in
+            Section(ui("Project consent") + " · " + uiLabel(overview?.status ?? "off")) {
+                Picker(ui("Mode"), selection: Binding(get: { policy.mode }, set: { mode in
                     policy.mode = mode
                     policy.workflow = mode == "manual" ? document.value.graph.id : nil
                 })) {
-                    Text("Manual").tag("manual")
-                    Text("Automatic for future tasks").tag("auto")
+                    Text(ui("Manual")).tag("manual")
+                    Text(ui("Automatic for future tasks")).tag("auto")
                 }
                 if policy.mode == "manual" {
-                    TextField("Workflow ID", text: Binding(get: { policy.workflow ?? "" }, set: { policy.workflow = $0 }))
+                    TextField(ui("Workflow ID"), text: Binding(get: { policy.workflow ?? "" }, set: { policy.workflow = $0 }))
                 }
-                Picker("Native agents", selection: $policy.native) {
-                    Text("Managed only").tag("managed")
-                    Text("Hybrid · register first").tag("hybrid")
+                Picker(ui("Native agents"), selection: $policy.native) {
+                    Text(ui("Managed only")).tag("managed")
+                    Text(ui("Hybrid · register first")).tag("hybrid")
                 }
-                Toggle("Bind saved template · \(policy.graph ?? document.value.graph.id)",
+                Toggle(ui("Bind saved template") + " · " + (policy.graph ?? document.value.graph.id),
                        isOn: Binding(get: { policy.graph != nil },
                                      set: { policy.graph = $0 ? document.value.graph.id : nil }))
                 if policy.graph == nil && nodes.contains(where: { $0.models != nil }) {
-                    Text("Bind the saved template to use its node models. Any plan uses policy and route defaults.")
+                    Text(ui("Bind the saved template to use its node models. Any plan uses policy and route defaults."))
                         .foregroundStyle(.secondary)
                 }
-                TextField("Concurrent workers", value: $policy.parallel, format: .number)
-                TextField("Calls per workflow", value: $policy.calls, format: .number)
+                TextField(ui("Concurrent workers"), value: $policy.parallel, format: .number)
+                TextField(ui("Calls per workflow"), value: $policy.calls, format: .number)
                 HStack {
-                    Button("Pause") { request("pause") }
-                    Button("Resume") { request("resume") }
-                    Button("Revoke", role: .destructive) { request("revoke") }
+                    Button(ui("Pause")) { request("pause") }
+                    Button(ui("Resume")) { request("resume") }
+                    Button(ui("Revoke"), role: .destructive) { request("revoke") }
                 }
             }
-            Section("Allowed routes") {
-                checks(Array(Set(store.catalog.routes.keys).union(policy.routes)).sorted(), $policy.routes) { k in
-                    k + " · " + (store.catalog.routes[k]?.review_policy ?? "missing")
+            Section(ui("Allowed routes")) {
+                checks(Array(Set(catalog.routes.keys).union(policy.routes)).sorted(), $policy.routes) { k in
+                    k + " · " + uiLabel(catalog.routes[k]?.review_policy ?? "missing")
                 }
             }
-            Section("Recipients and limits") { destination }
-            Section("Approved recipes") {
+            Section(ui("Recipients and limits")) { destination }
+            Section(ui("Approved recipes")) {
                 checks(Array(Set(overview?.proposals.filter { $0.active == true }.map(\.scope) ?? []).union(policy.recipes)).sorted(), $policy.recipes)
             }
             HStack {
-                Button("Reload") { request("overview") }
-                Button("Review changes") { request("review-policy") }
+                Button(ui("Reload")) { request("overview") }
+                Button(ui("Review changes")) { request("review-policy") }
             }
         }
     }
 
     private var simulationEditor: some View {
         Group {
-            Text("Mark hypothetical accepted results and choose one candidate per node. This simulation never runs a model.")
+            Text(ui("Mark hypothetical accepted results and choose one candidate per node. This simulation never runs a model."))
             HStack {
-                Button("Check structure") { request("structure", ["accepted": accepted, "choices": choices]) }
-                Button("Check project plan") { request("check", ["accepted": accepted, "choices": choices]) }
+                Button(ui("Check structure")) { request("structure", ["accepted": accepted, "choices": choices]) }
+                Button(ui("Check project plan")) { request("check", ["accepted": accepted, "choices": choices]) }
                     .disabled(project.isEmpty)
-                Button("Clear") { accepted = []; choices = [:]; simulation = nil }
+                Button(ui("Clear")) { accepted = []; choices = [:]; simulation = nil }
             }
             ForEach(nodes) { node in
                 Section(node.id) {
-                    checks([node.id], $accepted) { _ in "Accepted" }
-                    Picker("Candidate", selection: Binding(get: { choices[node.id] ?? "" }, set: { id in
+                    checks([node.id], $accepted) { _ in ui("Accepted") }
+                    Picker(ui("Candidate"), selection: Binding(get: { choices[node.id] ?? "" }, set: { id in
                         choices[node.id] = id.isEmpty ? nil : id
                     })) {
-                        Text("Unspecified").tag("")
-                        ForEach(node.owners.filter { $0 != "route" }, id: \.self) { Text($0) }
+                        Text(ui("Unspecified")).tag("")
+                        ForEach(node.owners.filter { $0 != "route" }, id: \.self) { Text(uiLabel($0)).tag($0) }
                         ForEach(node.alternatives, id: \.self) { Text(label($0, node: node)).tag($0) }
                     }
                     if let row = simulation?.nodes.first(where: { $0.task == node.id }) {
-                        Text(row.state + "  " + row.missing.joined(separator: ", "))
+                        Text(uiLabel(row.state) + "  " + row.missing.joined(separator: ", "))
                         if let quota = row.quota { Text(quota.label).foregroundStyle(.secondary) }
                         if let members = row.members {
-                            Text(members.map { $0 + " · " + (row.models?[$0] ?? "unknown") }.joined(separator: ", "))
+                            Text(members.map { $0 + " · " + (row.models?[$0] ?? ui("unknown")) }.joined(separator: ", "))
                         }
                     }
                 }
@@ -171,8 +208,8 @@ extension WorkflowView {
         DeliverySection(summary: $delivery, workflows: overview?.workflows ?? [], initial: policy.workflow) {
             request("delivery-panel", $0)
         }.id(project)
-        Text("Check local history before releasing a reservation. Allow retry only authorizes a fresh preview.")
-        Button("Compare accepted results") { request("compare", ["first": first, "second": second]) }
+        Text(ui("Check local history before releasing a reservation. Allow retry only authorizes a fresh preview."))
+        Button(ui("Compare accepted results")) { request("compare", ["first": first, "second": second]) }
             .disabled(first.isEmpty || second.isEmpty)
         ForEach(Array((overview?.runs ?? []).enumerated()), id: \.offset) { _, row in
             Section(row.title) {
@@ -180,12 +217,12 @@ extension WorkflowView {
                 if let handle = row.handle, let generation = row.generation, let state = row.state {
                     if state == "accepted" {
                         HStack {
-                            Button(first == handle ? "✓ First" : "First") { first = handle }
-                            Button(second == handle ? "✓ Second" : "Second") { second = handle }
+                            Button((first == handle ? "✓ " : "") + ui("First")) { first = handle }
+                            Button((second == handle ? "✓ " : "") + ui("Second")) { second = handle }
                         }
                     } else if ["ready", "reserved", "unknown", "cancelled", "stale", "failed", "rejected"].contains(state) {
                         let release = ["ready", "reserved", "unknown"].contains(state)
-                        Button((confirm == handle ? "Confirm · " : "") + (release ? "Release reservation" : "Allow retry")) {
+                        Button((confirm == handle ? ui("Confirm") + " · " : "") + ui(release ? "Release reservation" : "Allow retry")) {
                             if confirm == handle {
                                 request(release ? "release" : "retry", ["handle": handle, "generation": generation])
                                 confirm = ""
@@ -198,9 +235,9 @@ extension WorkflowView {
     }
 
     @ViewBuilder private var recipes: some View {
-        if overview?.proposals.isEmpty == true { Text("No drafts or approved recipes for this project.") }
+        if overview?.proposals.isEmpty == true { Text(ui("No drafts or approved recipes for this project.")) }
         ForEach(Array((overview?.proposals ?? []).enumerated()), id: \.offset) { _, row in
-            Button(row.scope + (row.draft == nil ? " · v\(row.version ?? 0)" : " · Draft") + (row.active == true ? " · active" : "")) {
+            Button(row.scope + (row.draft == nil ? " · v\(row.version ?? 0)" : " · " + ui("Draft")) + (row.active == true ? " · " + ui("active") : "")) {
                 proposal = row
                 prose = row.body
                 clients = []
@@ -211,23 +248,23 @@ extension WorkflowView {
             Section(proposal.scope) {
                 Text(proposal.detail).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                 ForEach(["when", "steps", "verify"], id: \.self) { key in
-                    TextField(key.capitalized, text: Binding(get: { prose[key] ?? "" }, set: { prose[key] = $0 }), axis: .vertical)
+                    TextField(ui(key.capitalized), text: Binding(get: { prose[key] ?? "" }, set: { prose[key] = $0 }), axis: .vertical)
                         .disabled(proposal.draft == nil)
                 }
                 if let draft = proposal.draft {
                     checks(["hermes", "codex", "agy", "opencode", "zai"], $clients)
-                    checks(phases, $enabledPhases)
+                    checks(phases, $enabledPhases, label: uiLabel)
                     HStack {
-                        Button("Reject") {
+                        Button(ui("Reject")) {
                             request("recipe", ["scope": proposal.scope, "draft": draft, "action": "reject"])
                         }
-                        Button("Approve this text") {
+                        Button(ui("Approve this text")) {
                             request("recipe", ["scope": proposal.scope, "draft": draft, "action": "approve",
                                                "body": prose, "enable": ["clients": clients, "phases": enabledPhases]])
                         }.disabled(clients.isEmpty || enabledPhases.isEmpty)
                     }
                 } else if let version = proposal.version {
-                    Button(proposal.active == true ? "Disable" : "Restore version") {
+                    Button(ui(proposal.active == true ? "Disable" : "Restore version")) {
                         request("recipe", ["scope": proposal.scope, "version": version,
                                            "action": proposal.active == true ? "disable" : "rollback"])
                     }
@@ -237,20 +274,20 @@ extension WorkflowView {
     }
 
     @ViewBuilder private var transfer: some View {
-        Text("Only structure, owner roles, effort rules and anonymous slots travel. Bind integrations and fill in private fields here.")
-        Button("Copy template") { request("export") }
-        Button("Read from clipboard") {
+        Text(ui("Only structure, owner roles, effort rules and anonymous slots travel. Bind integrations and fill in private fields here."))
+        Button(ui("Copy template")) { request("export") }
+        Button(ui("Read from clipboard")) {
             template = ""
             request("transfer", ["text": NSPasteboard.general.string(forType: .string) ?? ""])
         }
         if !template.isEmpty {
             ForEach(slots.indices, id: \.self) { i in
                 Picker(slots[i], selection: $bindings[i]) {
-                    Text("Choose…").tag("")
+                    Text(ui("Choose…")).tag("")
                     ForEach(targets, id: \.self) { key in Text(label(key)).tag(key) }
                 }
             }
-            Button("Open as draft") { request("transfer", ["text": template, "bindings": bindings]) }
+            Button(ui("Open as draft")) { request("transfer", ["text": template, "bindings": bindings]) }
                 .disabled(bindings.contains(""))
         }
     }
@@ -260,22 +297,22 @@ extension WorkflowView {
             if tab == "Check plan" { simulationEditor }
             else if tab == "Transfer" { transfer }
             else if tab == "Host" {
-                Text("These actions affect the local Codex home across projects. No project access is granted.")
-                Button("Preview instructions") { request("instructions") }
+                Text(ui("These actions affect the local Codex home across projects. No project access is granted."))
+                Button(ui("Preview instructions")) { request("instructions") }
                 if !instructions.isEmpty {
                     Text(instructions).textSelection(.enabled).font(.system(.body, design: .monospaced))
                     HStack {
-                        Button("Install skill") { request("install") }
-                        Button("Remove skill") { request("uninstall") }
-                        Button("Attach auto instruction") { request("attach") }
-                        Button("Detach auto instruction") { request("detach") }
+                        Button(ui("Install skill")) { request("install") }
+                        Button(ui("Remove skill")) { request("uninstall") }
+                        Button(ui("Attach auto instruction")) { request("attach") }
+                        Button(ui("Detach auto instruction")) { request("detach") }
                     }
                 }
             }
-            else if overview == nil { Text("Choose a registered project first.") }
+            else if overview == nil { Text(ui("Choose a registered project first.")) }
             else if tab == "Policy" { policyEditor }
             else {
-                Button("Reload") { request("overview") }
+                Button(ui("Reload")) { request("overview") }
                 if tab == "Runs" { runs } else { recipes }
             }
         }.formStyle(.grouped)

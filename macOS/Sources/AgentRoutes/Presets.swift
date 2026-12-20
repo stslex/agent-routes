@@ -67,20 +67,20 @@ struct PresetImport: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("Import Route Preset").font(.title2.bold()).padding(.top, 22)
+            Text(ui("Import Route Preset")).font(.title2.bold()).padding(.top, 22)
             Form {
-                Section("Preset JSON") {
-                    Text("Paste JSON below. You can edit the id and public_instructions fields before previewing.")
+                Section(ui("Preset JSON")) {
+                    Text(ui("Paste JSON below. You can edit the id and public_instructions fields before previewing."))
                         .foregroundStyle(.secondary)
                     PresetEditor(text: input).frame(height: 130)
-                    Button("Preview Preset") { checkPreview() }
+                    Button(ui("Preview Preset")) { checkPreview() }
                         .disabled(text.isEmpty || previewID != nil)
                 }
                 if !roles.isEmpty {
-                    Section("Bind roles to local integrations") {
+                    Section(ui("Bind roles to local integrations")) {
                         ForEach(Array(roles.enumerated()), id: \.offset) { index, role in
                             Picker("Role \(index + 1): \(role)", selection: localBinding(at: index)) {
-                                Text("Unbound").tag("")
+                                Text(ui("Unbound")).tag("")
                                 ForEach(store.catalog.targets.keys.sorted(), id: \.self) { id in
                                     Text(verbatim: "\(store.catalog.targets[id]?.name ?? id) (\(id))").tag(id)
                                 }
@@ -89,24 +89,24 @@ struct PresetImport: View {
                     }
                 }
                 if let preview = result?.preview {
-                    Section("Preview") {
+                    Section(ui("Preview")) {
                         Text(preview.ready ? "Ready to create" : "Not ready to create").font(.headline)
                         Text(verbatim: preview.summary).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } else if previewID != nil {
-                    ProgressView("Checking preset…").controlSize(.small)
+                    ProgressView(ui("Checking preset…")).controlSize(.small)
                 }
                 if let issue {
                     Text(verbatim: issue).foregroundStyle(.red).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }.formStyle(.grouped).disabled(importing)
-            Text("New routes start disabled. To enable one, open it with Edit in Routes, turn on Enabled, and save.")
+            Text(ui("New routes start disabled. To enable one, open it with Edit in Routes, turn on Enabled, and save."))
                 .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 20)
             HStack {
                 Spacer()
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(ui("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(importing ? "Creating…" : "Create Disabled Route") { create() }
                     .buttonStyle(.borderedProminent).disabled(readyInput == nil)
             }.disabled(importing).padding(20)
@@ -203,28 +203,28 @@ struct PresetExport: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("Export Route Preset").font(.title2.bold()).padding(.top, 22)
+            Text(ui("Export Route Preset")).font(.title2.bold()).padding(.top, 22)
             Form {
-                Section("Saved route") {
-                    Picker("Route", selection: selectedRoute) {
-                        Text("Choose a route").tag("")
+                Section(ui("Saved route")) {
+                    Picker(ui("Route"), selection: selectedRoute) {
+                        Text(ui("Choose a route")).tag("")
                         ForEach(store.catalog.routes.keys.sorted(), id: \.self) { id in
                             Text(verbatim: "\(store.catalog.routes[id]?.name ?? id) ($\(id))").tag(id)
                         }
                     }
-                    Text("The route ID and public instructions may contain private information. Review the complete JSON before copying or sharing it.")
+                    Text(ui("The route ID and public instructions may contain private information. Review the complete JSON before copying or sharing it."))
                         .foregroundStyle(.secondary)
-                    Button("Show JSON") { fetch() }.disabled(key.isEmpty || exportID != nil)
+                    Button(ui("Show JSON")) { fetch() }.disabled(key.isEmpty || exportID != nil)
                 }
                 if let json {
-                    Section("JSON to share") {
+                    Section(ui("JSON to share")) {
                         Text(verbatim: json).font(.body.monospaced()).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                         Button(copied ? "Copy JSON Again" : "Copy JSON") { copy() }
-                        if copied { Text("Copied to clipboard").foregroundStyle(.secondary) }
+                        if copied { Text(ui("Copied to clipboard")).foregroundStyle(.secondary) }
                     }
                 } else if exportID != nil {
-                    ProgressView("Loading preset…").controlSize(.small)
+                    ProgressView(ui("Loading preset…")).controlSize(.small)
                 }
                 if let issue {
                     Text(verbatim: issue).foregroundStyle(.red).textSelection(.enabled)
@@ -233,7 +233,7 @@ struct PresetExport: View {
             }.formStyle(.grouped)
             HStack {
                 Spacer()
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(ui("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(20)
         }
         .frame(width: 560, height: 565)

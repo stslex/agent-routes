@@ -16,6 +16,15 @@ struct WorkflowStep: Codable, Equatable, Identifiable {
     var reviews: String?
     var optional = false
 
+    mutating func setPrerequisite(_ id: String, enabled: Bool) {
+        if enabled {
+            if !requires.contains(id) { requires.append(id) }
+        } else {
+            requires.removeAll { $0 == id }
+            if reviews == id { reviews = nil }
+        }
+    }
+
     mutating func chooseModel(_ id: String, for key: String) {
         if !owners.contains("route") { owners.append("route") }
         if !alternatives.contains(key) { alternatives.append(key) }
@@ -41,17 +50,15 @@ struct WorkflowDocument: Codable, Equatable {
     var graph = WorkflowGraph()
     var layout: [String: [Int]] = [:]
 
-    func point(_ id: String) -> CGPoint {
-        if let pair = layout[id], pair.count == 2 {
-            return CGPoint(x: pair[0], y: pair[1])
+    func validChoices(_ choices: [String: String]) -> [String: String] {
+        var retained: [String: String] = [:]
+        for node in graph.nodes {
+            guard let choice = choices[node.id] else { continue }
+            if node.alternatives.contains(choice) || (choice != "route" && node.owners.contains(choice)) {
+                retained[node.id] = choice
+            }
         }
-        let i = graph.nodes.firstIndex { $0.id == id } ?? 0
-        if graph.id == "android", i < 5 {
-            return [CGPoint(x: 20, y: 90), CGPoint(x: 260, y: 20), CGPoint(x: 260, y: 160),
-                    CGPoint(x: 500, y: 90), CGPoint(x: 500, y: 230)][i]
-        }
-        let row = graph.id == "android" ? (i + 1) / 2 : i / 2
-        return CGPoint(x: 28 + i % 2 * 240, y: 22 + row * 132)
+        return retained
     }
 
     mutating func replace(_ key: String, with step: WorkflowStep?) {
@@ -69,8 +76,7 @@ struct WorkflowDocument: Codable, Equatable {
     mutating func link(_ from: String, to: String?, replacing old: String? = nil) {
         guard from != to else { return }
         if let index = graph.nodes.firstIndex(where: { $0.id == old }) {
-            graph.nodes[index].requires.removeAll { $0 == from }
-            if graph.nodes[index].reviews == from { graph.nodes[index].reviews = nil }
+            graph.nodes[index].setPrerequisite(from, enabled: false)
         }
         if let index = graph.nodes.firstIndex(where: { $0.id == to }),
            !graph.nodes[index].requires.contains(from) {
@@ -88,9 +94,12 @@ struct WorkflowHistory {
     private(set) var future: [WorkflowDocument] = []
 
     mutating func edit(_ change: (inout WorkflowDocument) -> Void) {
-        past = Array(past.suffix(79)) + [value]
-        future.removeAll()
+        let previous = value
         change(&value)
+        guard value != previous else { return }
+        if past.count == 80 { past.removeFirst() }
+        past.append(previous)
+        future.removeAll()
     }
     mutating func undo() {
         guard let last = past.popLast() else { return }
@@ -163,7 +172,10 @@ struct WorkflowOverview: Decodable {
 }
 
 struct WorkflowInspection: Decodable {
-    let stamp, text: String
+    let stamp, project, scope: String
+    let current: WorkflowPolicy?
+    let proposed: WorkflowPolicy
+    let recipients: [String: String]
 }
 
 struct WorkflowSimulation: Decodable {

@@ -19,4 +19,4 @@ agent-routes = "agent_routes.__main__:main"
 packages = ["agent_routes"]
 
 [tool.setuptools.package-data]
-agent_routes = ["ui/*.qml", "ui/qmldir"]
+agent_routes = ["ui/*.qml", "ui/*.json", "ui/*.js", "ui/qmldir"]

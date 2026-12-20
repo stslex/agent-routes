@@ -12,18 +12,18 @@ Item {
 
     Item {
         x: 32; y: 29; width: parent.width - 64; height: 110
-        Type { caps: true; color: Skin.accent; text: "05    /    Configuration" }
+        Type { caps: true; color: Skin.accent; text: Skin.t("05    /    Configuration") }
         Type {
-            y: 22; text: "MCP hosts"; font.pixelSize: 28; font.weight: Font.DemiBold; font.letterSpacing: -.7
+            y: 22; text: Skin.t("MCP hosts"); font.pixelSize: 28; font.weight: Font.DemiBold; font.letterSpacing: -.7
         }
         Button {
-            anchors.right: parent.right; y: 22; text: "Refresh"
+            anchors.right: parent.right; y: 22; text: Skin.t("Refresh")
             objectName: "refresh-hosts"
             onClicked: hosts.app.bridge.detectHosts()
         }
         Type {
             y: 70; width: parent.width; color: Skin.quiet; wrapMode: Text.Wrap
-            text: "Start a route from a chat in these apps. Installation adds a local MCP server. Choose repository access in Projects."
+            text: Skin.t("Start a route from a chat in these apps. Installation adds a local MCP server. Choose repository access in Projects.")
             lineHeight: 1.26
         }
     }
@@ -74,7 +74,7 @@ Item {
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         objectName: "install-" + host.modelData.id
                         width: 116; visible: host.available; enabled: visible
-                        text: "Install MCP"; primary: hovered || visualFocus
+                        text: Skin.t("Install MCP"); primary: hovered || visualFocus
                         onClicked: {
                             const name = host.modelData.name
                             const error = hosts.app.bridge.installHost(host.modelData.id)
@@ -96,7 +96,7 @@ Item {
     }
     Button {
         anchors.right: parent.right; anchors.rightMargin: 30; y: parent.height - 41
-        text: "Project access  ›"; plain: true
+        text: Skin.t("Project access  ›"); plain: true
         onClicked: hosts.app.page = 3
     }
 }

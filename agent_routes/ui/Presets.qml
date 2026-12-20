@@ -94,7 +94,7 @@ FocusScope {
         exportOutput.selectAll()
         exportOutput.copy()
         exportOutput.deselect()
-        app.notify("Preset JSON copied")
+        app.notify(Skin.t("Preset JSON copied"))
     }
 
     function invalidatePreview() {
@@ -157,7 +157,7 @@ FocusScope {
         }
         importInput.text = ""
         shown = false
-        app.notify("Route created disabled. Enable it in Routes when ready.")
+        app.notify(Skin.t("Route created disabled. Enable it in Routes when ready."))
     }
 
     Rectangle {
@@ -174,7 +174,7 @@ FocusScope {
 
         Type {
             x: 25; y: 23; font.weight: Font.DemiBold; font.pixelSize: 21
-            text: "Route presets"
+            text: Skin.t("Route presets")
         }
 
         Row {
@@ -183,14 +183,14 @@ FocusScope {
             Button {
                 objectName: "presets-tab-export"
                 width: (modeTabs.width - 6) / 2
-                text: "Export"
+                text: Skin.t("Export")
                 primary: presets.mode === "export"
                 onClicked: presets.setMode("export")
             }
             Button {
                 objectName: "presets-tab-import"
                 width: (modeTabs.width - 6) / 2
-                text: "Import"
+                text: Skin.t("Import")
                 primary: presets.mode === "import"
                 onClicked: presets.setMode("import")
             }
@@ -229,17 +229,17 @@ FocusScope {
                             wrapMode: Text.Wrap; elide: Text.ElideNone
                             textFormat: Text.PlainText
                             font.pixelSize: 12; lineHeight: 1.32; color: Skin.quiet
-                            text: "Review the complete JSON before copying. Local integrations and project permissions are omitted, but the route ID and public instructions may contain private data."
+                            text: Skin.t("Review the complete JSON before copying. Local integrations and project permissions are omitted, but the route ID and public instructions may contain private data.")
                         }
                     }
 
                     Column {
                         width: exportColumn.width; spacing: 7
-                        Type { text: "Saved route"; font.pixelSize: 12; color: Skin.quiet }
+                        Type { text: Skin.t("Saved route"); font.pixelSize: 12; color: Skin.quiet }
                         Type {
                             visible: !presets.routeIds.length
                             width: parent.width; color: Skin.quiet; font.pixelSize: 12
-                            text: "No saved routes available to export."
+                            text: Skin.t("No saved routes available to export.")
                         }
                         Flow {
                             id: exportRouteFlow
@@ -302,7 +302,7 @@ FocusScope {
                             width: parent.width; height: 28
                             Type {
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: "Preset JSON"; font.pixelSize: 12; color: Skin.quiet
+                                text: Skin.t("Preset JSON"); font.pixelSize: 12; color: Skin.quiet
                             }
                             Row {
                                 anchors.right: parent.right
@@ -310,12 +310,12 @@ FocusScope {
                                 spacing: 6
                                 Button {
                                     objectName: "import-paste"
-                                    text: "Paste"; implicitHeight: 26; padding: 8
+                                    text: Skin.t("Paste"); implicitHeight: 26; padding: 8
                                     onClicked: presets.pasteImport(true)
                                 }
                                 Button {
                                     objectName: "import-clear"
-                                    text: "Clear"; plain: true; implicitHeight: 26; padding: 8
+                                    text: Skin.t("Clear"); plain: true; implicitHeight: 26; padding: 8
                                     enabled: !!importInput.text
                                     onClicked: presets.clearImport()
                                 }
@@ -324,7 +324,7 @@ FocusScope {
                         Type {
                             width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
                             font.pixelSize: 12; lineHeight: 1.3; color: Skin.quiet
-                            text: "Paste preset JSON below. You can edit the route ID and public instructions here before previewing."
+                            text: Skin.t("Paste preset JSON below. You can edit the route ID and public instructions here before previewing.")
                         }
                         Rectangle {
                             width: parent.width; height: 156
@@ -341,7 +341,7 @@ FocusScope {
                                 TextEdit {
                                     id: importInput
                                     objectName: "import-json"
-                                    Accessible.name: "Preset JSON"
+                                    Accessible.name: Skin.t("Preset JSON")
                                     Keys.onPressed: event => {
                                         if (event.matches(StandardKey.Paste)) {
                                             event.accepted = true
@@ -377,7 +377,7 @@ FocusScope {
                             spacing: 8
                             Button {
                                 objectName: "import-preview-button"
-                                text: "Preview"
+                                text: Skin.t("Preview")
                                 enabled: !!importInput.text.trim()
                                 onClicked: presets.previewImport(true)
                             }
@@ -385,7 +385,7 @@ FocusScope {
                                 anchors.verticalCenter: parent.verticalCenter
                                 visible: presets.importPreview === null && !!importInput.text.trim()
                                 font.pixelSize: 12; color: Skin.quiet
-                                text: "Preview required before importing."
+                                text: Skin.t("Preview required before importing.")
                             }
                         }
                     }
@@ -395,12 +395,12 @@ FocusScope {
                         objectName: "import-bindings"
                         visible: presets.importRoles.length > 0
                         width: importColumn.width; spacing: 10
-                        Type { text: "Bind roles to local integrations"; font.pixelSize: 12; color: Skin.quiet }
+                        Type { text: Skin.t("Bind roles to local integrations"); font.pixelSize: 12; color: Skin.quiet }
                         Type {
                             visible: !presets.targetIds.length
                             width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
                             font.pixelSize: 12; color: Skin.error
-                            text: "No local integrations configured. Add an integration before importing."
+                            text: Skin.t("No local integrations configured. Add an integration before importing.")
                         }
                         Repeater {
                             model: presets.importRoles
@@ -420,7 +420,7 @@ FocusScope {
                                     width: parent.width; spacing: 5
                                     Button {
                                         objectName: "binding-role-" + roleRow.index + "-unbound"
-                                        text: "Unbound"
+                                        text: Skin.t("Unbound")
                                         implicitHeight: 28; padding: 8
                                         primary: roleRow.selectedId === ""
                                         onClicked: presets.setBinding(roleRow.index, "")
@@ -503,13 +503,13 @@ FocusScope {
             anchors.right: parent.right; anchors.rightMargin: 25; y: parent.height - 55; spacing: 8
             Button {
                 objectName: "presets-close"
-                text: "Close"
+                text: Skin.t("Close")
                 onClicked: presets.shown = false
             }
             Button {
                 objectName: "export-copy"
                 visible: presets.mode === "export"
-                text: "Copy JSON"
+                text: Skin.t("Copy JSON")
                 primary: true
                 enabled: !!presets.exportText
                 onClicked: presets.copyExport()
@@ -517,7 +517,7 @@ FocusScope {
             Button {
                 objectName: "import-apply"
                 visible: presets.mode === "import"
-                text: "Create disabled route"
+                text: Skin.t("Create disabled route")
                 primary: true
                 enabled: presets.canImport
                 onClicked: presets.applyImport()

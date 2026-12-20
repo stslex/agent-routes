@@ -60,7 +60,7 @@ FocusScope {
         Type {
             id: heading
             x: 25; y: 23; font.weight: Font.DemiBold; font.pixelSize: 21
-            text: "Analytics"
+            text: Skin.t("Analytics")
         }
 
         Type {
@@ -69,7 +69,7 @@ FocusScope {
             wrapMode: Text.Wrap; elide: Text.ElideNone
             textFormat: Text.PlainText
             font.pixelSize: 12; lineHeight: 1.3; color: Skin.quiet
-            text: "Worker usage and review quality across all completed runs."
+            text: Skin.t("Worker usage and review quality across all completed runs.")
         }
 
         Rectangle {
@@ -105,14 +105,14 @@ FocusScope {
                         wrapMode: Text.Wrap; elide: Text.ElideNone
                         textFormat: Text.PlainText
                         color: Skin.quiet; font.pixelSize: 12
-                        text: "No completed runs recorded yet."
+                        text: Skin.t("No completed runs recorded yet.")
                     }
                 }
 
                 Column {
                     visible: !!analytics.overview
                     width: content.width; spacing: 8
-                    Type { caps: true; color: Skin.accent; text: "Overview" }
+                    Type { caps: true; color: Skin.accent; text: Skin.t("Overview") }
                     Rectangle {
                         width: parent.width
                         height: overviewText.implicitHeight + 20
@@ -154,7 +154,7 @@ FocusScope {
                             visible: section.rows.length === 0
                             width: parent.width
                             color: Skin.quiet; font.pixelSize: 12
-                            text: "No entries."
+                            text: Skin.t("No entries.")
                         }
 
                         Repeater {
@@ -211,12 +211,12 @@ FocusScope {
             anchors.right: parent.right; anchors.rightMargin: 25; y: parent.height - 55; spacing: 8
             Button {
                 objectName: "analytics-refresh"
-                text: "Refresh"
+                text: Skin.t("Refresh")
                 onClicked: analytics.refresh()
             }
             Button {
                 objectName: "analytics-close"
-                text: "Close"
+                text: Skin.t("Close")
                 primary: true
                 onClicked: analytics.shown = false
             }

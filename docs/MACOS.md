@@ -82,9 +82,10 @@ The supervisor launches the selected executable through `/usr/bin/sandbox-exec` 
 - Antigravity ACP runs the native executable behind Homebrew's shell wrapper with its self-updater disabled. Its embedded service listens on a local port. In Google login mode `HOME` points to the user home for keychain discovery. The sandbox allows the CLI to read its credential scope file, with `--gemini-dir` pointing to disposable settings and history. Other files in the home directory remain outside the worker's allowed paths.
 - Codex coordination and Codex execution are separate. A worker requires a file-backed `auth.json`. The supervisor places a read-only copy of the checked login in the temporary worker home and removes it during cleanup. The sandbox permits managed preference synchronization for Codex, system CA verification and its companion tool host. The shell is disabled. A private snapshot MCP helper supplies list and read operations plus writes during implementation. The worker is instructed to read applicable `AGENTS.md` files through that helper because automatic discovery tries to start a second sandbox. Codex and Antigravity clients have direct HTTPS access. Worker failures never switch providers.
 
-CI tests use throwaway repositories, fixture clients and local sockets. In a logged-in Mac session, test background startup and reopening the packaged app with isolated settings and no model requests:
+CI tests use throwaway repositories, fixture clients and local sockets. In a logged-in Mac session, exercise the native workflow gestures, then test background startup and reopening the packaged app with isolated settings and no model requests.
 
 ```sh
+TEST_PANEL_UI=1 swift test --package-path macOS --filter WorkflowInteractionTests
 TEST_PANEL_UI=1 TEST_APP="$PWD/dist/Agent Routes.app" swift test --package-path macOS --filter PanelLaunchTests
 ```
 
@@ -117,7 +118,7 @@ TEST_APP="$PWD/dist/Agent Routes.app" swift test --package-path macOS
 .venv/bin/python macOS/scripts/smoke.py "dist/Agent Routes.app"
 ```
 
-The optional desktop extra enables Qt regression tests. PyInstaller excludes Qt from the shipped app. The build script accepts an explicit three-part version and otherwise uses the project version. Outputs are under `dist/`. The GitHub workflow builds both architectures, extracts each archive and checks the bundled MCP server, worker isolation, cancellation, report and patch handling. PRs and manual runs only build and test. Each successful push to `main` publishes a separate `macos-v0.5.<workflow run number>` release at the tested commit. Numbers may skip. The Nix workflow remains tag-driven.
+The optional desktop extra enables Qt regression tests. PyInstaller excludes Qt from the shipped app. The build script accepts an explicit three-part version and otherwise uses the project version. Outputs are under `dist/`. The GitHub workflow builds both architectures, extracts each archive and checks the bundled MCP server, worker isolation, cancellation, report and patch handling. Setting `TEST_APP` also runs the in-process AppKit gesture test on both architectures. PRs and manual runs only build and test. Each successful push to `main` publishes a separate `macos-v0.5.<workflow run number>` release at the tested commit. Numbers may skip. The Nix workflow remains tag-driven.
 
 By default the build uses an ad hoc signature. For [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution/) set repository secrets `MACOS_CERTIFICATE` (base64 Developer ID Application P12), `MACOS_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_KEY` (base64 App Store Connect team API P8), `MACOS_KEY_ID` and `MACOS_ISSUER`. Signing credentials are only passed to the push build. Once the certificate is configured, a signing or notarization failure stops publication.
 
@@ -125,7 +126,7 @@ By default the build uses an ad hoc signature. For [Apple notarization](https://
 
 Use a disposable home and local Git fixture with no account credentials. Run the build, Swift tests and packaged smoke commands above on macOS, including `WorkflowTests`. The Linux Swift parser cannot test SwiftUI or Seatbelt.
 
-- [ ] Open **Routes → Workflow** and load the Android example. Move a card, reconnect a dependency, delete it, undo, redo, save and reopen. Compare the reopened fields and dependency order with the shared fixture.
+- [ ] Open **Routes → Workflow** and load the Android example. Compare vertical and horizontal layouts. Pan, pinch and fit the graph. Change a color under **Agents**, move a card, reconnect a dependency under **Links**, delete it, undo, redo, save and reopen. Compare the reopened fields and dependency order with the shared fixture.
 - [ ] Select an alternate model directly in a route, set a different policy model and override it in a node. Check the inspector and graph card, save, reopen, restore inheritance and remove the member. Verify that changing the route leaves the integration default intact. On a restricted fixture project check each model grant independently.
 - [ ] Use a fake model listing, close and reopen Integrations, and check that the cached ID remains selected. Inspect both appearances and use a failed refresh to verify the expired label.
 - [ ] Review a manual self-only policy in the native form. Change a field and verify that approval requires a new inspection. Check the Host preview without installing anything.

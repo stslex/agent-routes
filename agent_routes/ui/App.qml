@@ -9,11 +9,26 @@ Rectangle {
     readonly property var cfg: bridge.catalog
     readonly property var workers: bridge.workers
     readonly property int running: workers.filter(w=>w.live).length
-    readonly property var pages: ["Activity","Routes","Integrations","Projects","Preferences","MCP hosts"]
+    readonly property var pages: ["Activity","Routes","Integrations","Projects","Preferences","MCP hosts"].map(k => Skin.t(k))
     readonly property var groups: ["","routes","targets","projects","preferences","hosts"]
     property string feedback: ""
     color: Skin.base
     Binding { target: Skin; property: "palette"; value: root.bridge.colors }
+    Binding { target: Skin; property: "language"; value: root.bridge.language }
+    Binding { target: Skin; property: "strings"; value: root.bridge.interfaceData }
+    // Keep configured colors stable and allocate the remaining swatches to
+    // unbound IDs in the open template. Ignore edits to task descriptions.
+    readonly property string workflowTargets: {
+        const ids = new Set()
+        if (workflow.opened) {
+            for (const n of workflow.nodes) for (const id of n.alternatives) ids.add(id)
+            for (const id of Object.keys(root.cfg.targets)) ids.delete(id)
+        }
+        return Array.from(ids).sort().join(",")
+    }
+    Binding { target: Skin; property: "targets"; value: Object.keys(root.cfg.targets).sort() }
+    Binding { target: Skin; property: "unbound"; value: root.workflowTargets ? root.workflowTargets.split(",") : [] }
+    Binding { target: Skin; property: "overrides"; value: root.bridge.ownerColors }
     function notify(message) {
         feedback = message
         dismiss.restart()
@@ -141,7 +156,7 @@ Rectangle {
             }
             Item {
                 width: parent.width; height: 15
-                Type { caps: true; text: monitor.detail.total > monitor.events.length ? "Recent events" : "Tool events" }
+                Type { caps: true; text: Skin.t(monitor.detail.total > monitor.events.length ? "Recent events" : "Tool events") }
                 Type { anchors.right: parent.right; mono: true; color: Skin.accent; text: monitor.events.length }
             }
             Row {

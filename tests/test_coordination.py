@@ -545,6 +545,11 @@ with patch.object(jobs,'launch_cli',launch), patch("agent_routes.discovery.which
 
         data = {"policy": self.policy.model_dump()}
         review = studio.editor(self.project, "review-policy", data)
+        self.assertEqual(review["project"], self.project)
+        self.assertEqual(review["proposed"], data["policy"])
+        self.assertIsNone(review["current"])
+        self.assertEqual(review["scope"], co.SCOPE)
+        self.assertTrue(review["recipients"])
         self.assertFalse(co.path(self.project).exists())
         data["stamp"] = review["stamp"]
         data["policy"]["parallel"] += 1
@@ -601,7 +606,9 @@ with patch.object(jobs,'launch_cli',launch), patch("agent_routes.discovery.which
         self.assertFalse(ownership.folder(self.project).exists())
         self.assertFalse(co.path(self.project).exists())
         saved = coordinator.local(self.project, "save", fixture)
-        saved["layout"] = {"implementation": [30, 40]}
+        with self.assertRaisesRegex(ValueError, "coordinates"):
+            coordinator.local(self.project, "save", {**saved, "layout": {"implementation": [32769, 0]}})
+        saved["layout"] = {"implementation": [26960, 10272]}
         coordinator.local(self.project, "save", saved)
         result = json.loads(
             panel.Session().handle(

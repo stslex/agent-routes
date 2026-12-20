@@ -36,21 +36,48 @@ RowLayout {
         view.inspection=null
         view.policy=d
     }
+    function describe(value) {
+        if (!value) return Skin.t("Off")
+        const rows = [
+            [Skin.label(value.mode), value.workflow, Skin.label(value.native)].filter(Boolean).join(" · "),
+            Skin.t("Simultaneous workers") + " · " + value.parallel + "     " + Skin.t("Calls per workflow") + " · " + value.calls,
+            Skin.t("Template") + " · " + (value.graph || Skin.t("Any valid plan")),
+            Skin.t("Routes") + " · " + (value.routes.join(", ") || Skin.t("None")),
+            Skin.t("Recipes") + " · " + (value.recipes.join(", ") || Skin.t("None"))
+        ]
+        for (const key of Object.keys(value.targets).sort()) {
+            const entry = value.targets[key]
+            rows.push([key, entry.model || Skin.t("route default"), entry.phases.map(k => Skin.label(k)).join(", "),
+                [entry.mode, ...entry.levels].map(k => Skin.label(k)).join(" / "),
+                entry.group + " × " + value.groups[entry.group], Skin.t("Preference") + " " + entry.preference].join(" · "))
+        }
+        return rows.join("\n")
+    }
+    function preview(info) {
+        if (!info) return ""
+        const rows = [info.project, Skin.t("Currently saved"), describe(info.current), "",
+            Skin.t("Proposed"), describe(info.proposed), ""]
+        const keys = Object.keys(info.recipients).sort()
+        if (keys.length) rows.push(Skin.t("Recipients"))
+        for (const key of keys) rows.push(key + " · " + info.recipients[key])
+        rows.push("", Skin.t("Data access"), Skin.t(info.scope))
+        return rows.join("\n")
+    }
     function submit(approve) {
         const data={policy,graph:view.document.graph,stamp:view.inspection?.stamp}
         const result=view.call(approve ? "confirm-policy" : "review-policy",data)
-        if(approve && result) {view.refresh(true); view.report("Approved locally · "+result.approved)}
+        if(approve && result) {view.refresh(true); view.report(Skin.t("Approved locally")+" · "+result.approved)}
         else view.inspection=result
     }
     function control(action) {
-        if(view.call(action)) { view.refresh(true); view.report("Coordination · "+view.overview.status) }
+        if(view.call(action)) { view.refresh(true); view.report(Skin.t("Coordination")+" · "+Skin.label(view.overview.status)) }
     }
     component NumberEntry: WorkInput {
         validator:IntValidator {bottom:1; top:2147483647}
         signal changed(int value)
         onTextEdited:changed(acceptableInput ? Number(text) : 0)
     }
-    WorkNote { visible:!page.policy; text:"Register a Git root in Projects before configuring a policy." }
+    WorkNote { visible:!page.policy; text:Skin.t("Register a Git root in Projects before configuring a policy.") }
     C.ScrollView {
         id:left
         visible:!!page.policy; clip:true; contentWidth:availableWidth
@@ -58,55 +85,55 @@ RowLayout {
         ColumnLayout {
             width:left.availableWidth-14
             spacing:8
-            Type { text:"Project consent"; font.weight:Font.DemiBold }
+            Type { text:Skin.t("Project consent"); font.weight:Font.DemiBold }
             WorkChecks {
-                objectName:"workflow-mode"; options:["manual","auto"]; values:[page.policy?.mode]
+                objectName:"workflow-mode"; label:k=>Skin.label(k); options:["manual","auto"]; values:[page.policy?.mode]
                 onPicked:k=>{ if(k!==page.policy.mode) page.update("mode",k) }
             }
             WorkInput {
-                visible:page.policy?.mode==="manual"; placeholderText:"Single workflow ID"
+                visible:page.policy?.mode==="manual"; placeholderText:Skin.t("Single workflow ID")
                 text:page.policy?.workflow || ""
                 onTextEdited:page.update("workflow",text)
             }
-            WorkNote {text:page.policy?.mode==="auto" ? "Future tasks for this root and Codex until paused or revoked." : "One named workflow on explicit request."}
+            WorkNote {text:Skin.t(page.policy?.mode==="auto" ? "Future tasks for this root and Codex until paused or revoked." : "One named workflow on explicit request.")}
             WorkChecks {
-                options:["managed","hybrid"]; values:[page.policy?.native]
+                label:k=>Skin.label(k); options:["managed","hybrid"]; values:[page.policy?.native]
                 onPicked:k=>page.update("native",k)
             }
-            WorkNote { text:"Managed excludes native by host instruction. Hybrid requires registration before use." }
+            WorkNote { text:Skin.t("Managed excludes native by host instruction. Hybrid requires registration before use.") }
             WorkChecks {
-                options:["Any plan","Bind saved template"]
+                label:k=>Skin.label(k); options:["Any plan","Bind saved template"]
                 values:[page.policy?.graph ? "Bind saved template" : "Any plan"]
                 onPicked:k=>page.update("graph",k==="Any plan" ? null : page.view.document.graph.id)
             }
-            WorkNote { visible:!!page.policy?.graph; text:"Template · "+(page.policy?.graph || "")+" · save changes first" }
+            WorkNote { visible:!!page.policy?.graph; text:Skin.t("Template")+" · "+(page.policy?.graph || "")+" · "+Skin.t("Save changes first") }
             WorkNote {
                 visible:!page.policy?.graph && page.view.nodes.some(n=>!!n.models)
-                text:"Bind the saved template to use its node models. Any plan uses policy and route defaults."
+                text:Skin.t("Bind the saved template to use its node models. Any plan uses policy and route defaults.")
                 color:Skin.accent
             }
-            WorkNote { text:"Concurrent workers  /  calls per workflow" }
+            WorkNote { text:Skin.t("Concurrent workers  /  calls per workflow") }
             RowLayout {
-                NumberEntry { text:String(page.policy?.parallel || ""); placeholderText:"Parallel"; onChanged:v=>page.update("parallel",v) }
-                NumberEntry { text:String(page.policy?.calls || ""); placeholderText:"Calls"; onChanged:v=>page.update("calls",v) }
+                NumberEntry { text:String(page.policy?.parallel || ""); placeholderText:Skin.t("Parallel"); onChanged:v=>page.update("parallel",v) }
+                NumberEntry { text:String(page.policy?.calls || ""); placeholderText:Skin.t("Calls"); onChanged:v=>page.update("calls",v) }
             }
-            WorkNote { text:"Permitted routes" }
+            WorkNote { text:Skin.t("Permitted routes") }
             WorkChecks {
                 options:Array.from(new Set(Object.keys(page.view.app.cfg.routes).concat(values)))
                 values:page.policy?.routes || []
-                label:k=>k+" · "+(page.view.app.cfg.routes[k]?.review_policy || "missing")
+                label:k=>k+" · "+Skin.label(page.view.app.cfg.routes[k]?.review_policy || "missing")
                 onPicked:k=>page.update("routes",page.view.toggle(values,k))
             }
-            WorkNote { text:"Approved project recipes" }
+            WorkNote { text:Skin.t("Approved project recipes") }
             WorkChecks {
                 values:page.policy?.recipes || []
                 options:Array.from(new Set((page.view.overview.proposals || []).filter(r=>r.active).map(r=>r.scope).concat(values)))
                 onPicked:k=>page.update("recipes",page.view.toggle(values,k))
             }
             RowLayout {
-                Button { text:"Pause"; onClicked:page.control("pause") }
-                Button { text:"Resume"; onClicked:page.control("resume") }
-                Button { text:"Revoke"; danger:true; onClicked:page.control("revoke") }
+                Button { text:Skin.t("Pause"); onClicked:page.control("pause") }
+                Button { text:Skin.t("Resume"); onClicked:page.control("resume") }
+                Button { text:Skin.t("Revoke"); danger:true; onClicked:page.control("revoke") }
             }
         }
     }
@@ -114,7 +141,7 @@ RowLayout {
     ColumnLayout {
         visible:!!page.policy
         Layout.fillWidth:true; Layout.fillHeight:true
-        Type { text:page.view.inspection ? "Review before approval" : "Recipients and limits"; font.weight:Font.DemiBold }
+        Type { text:Skin.t(page.view.inspection ? "Review before approval" : "Recipients and limits"); font.weight:Font.DemiBold }
         C.ScrollView {
             id:right
             clip:true; contentWidth:availableWidth
@@ -122,7 +149,11 @@ RowLayout {
             ColumnLayout {
                 width:right.availableWidth-12
                 spacing:8
-                WorkNote { visible:!!page.view.inspection; text:page.view.inspection?.text || ""; color:Skin.ink }
+                WorkNote {
+                    objectName: "workflow-policy-preview"
+                    visible: !!page.view.inspection; text: page.preview(page.view.inspection)
+                    textFormat: Text.PlainText; color: Skin.ink
+                }
                 ColumnLayout {
                     visible:!page.view.inspection; Layout.fillWidth:true; spacing:8
                     Repeater {
@@ -143,62 +174,62 @@ RowLayout {
                     }
                     WorkNote {
                         text:page.info ? page.view.modelName(page.target)+" · "+page.info.budget+"\n"+
-                             "Integration default · "+page.info.freshness+" · "+page.info.availability+" · effort "+(page.info.supported.join(", ") || "unknown")+
-                            (page.info.issue ? "\n"+page.info.issue : "") : "Select an integration to configure it."
+                             Skin.t("Integration default")+" · "+page.info.freshness+" · "+page.info.availability+" · "+Skin.t("Effort")+" · "+(page.info.supported.map(k=>Skin.label(k)).join(", ") || Skin.t("unknown"))+
+                            (page.info.issue ? "\n"+page.info.issue : "") : Skin.t("Select an integration to configure it.")
                     }
                     RowLayout {
-                        Button {text:"+ Integration"; onClicked:page.view.editSettings("targets","")}
-                        Button {text:"Edit defaults"; enabled:!!page.info; onClicked:page.view.editSettings("targets",page.target)}
-                        Button {text:"Grants"; onClicked:page.view.editSettings("projects",page.view.root)}
+                        Button {text:Skin.t("+ Integration"); onClicked:page.view.editSettings("targets","")}
+                        Button {text:Skin.t("Edit defaults"); enabled:!!page.info; onClicked:page.view.editSettings("targets",page.target)}
+                        Button {text:Skin.t("Grants"); onClicked:page.view.editSettings("projects",page.view.root)}
                     }
                     Button {
                         objectName:"workflow-include"; visible:!!page.target
-                        text:page.binding ? "Remove "+page.target : "Include "+page.target
+                        text:Skin.t(page.binding ? "Remove" : "Include")+" "+page.target
                         onClicked:page.bind("enabled",!page.binding)
                     }
                     ColumnLayout {
                         visible:!!page.binding; Layout.fillWidth:true; spacing:8
-                        WorkNote {text:"Phases"}
+                        WorkNote {text:Skin.t("Phases")}
                         WorkChecks {
-                            options:page.view.phases; values:page.binding?.phases || []
+                            label:k=>Skin.label(k); options:page.view.phases; values:page.binding?.phases || []
                             onPicked:k=>page.bind("phases",page.view.toggle(values,k))
                         }
-                        WorkNote {text:"Budget group  /  shared limit  /  preference (0–100)"}
+                        WorkNote {text:Skin.t("Budget group  /  shared limit  /  preference (0–100)")}
                         RowLayout {
                             WorkInput {
-                                text:page.binding?.group || ""; placeholderText:"Group"
+                                text:page.binding?.group || ""; placeholderText:Skin.t("Group")
                                 enabled:page.info?.budget!=="ChatGPT account"
                                 onTextEdited:page.bind("group",text)
                             }
                             NumberEntry {
                                 text:String(page.policy?.groups[page.binding?.group] || "")
-                                placeholderText:"Limit"; onChanged:v=>page.bind("limit",v)
+                                placeholderText:Skin.t("Limit"); onChanged:v=>page.bind("limit",v)
                             }
                             WorkInput {
                                 text:String(page.binding?.preference ?? 0)
                                 validator:IntValidator { bottom:0; top:100 }
-                                placeholderText:"Rank"; onTextEdited:page.bind("preference",Number(text))
+                                placeholderText:Skin.t("Rank"); onTextEdited:page.bind("preference",Number(text))
                             }
                         }
                         WorkChecks {
-                            options:["inherit","fixed","choose"]; values:[page.binding?.mode]
+                            label:k=>Skin.label(k); options:["inherit","fixed","choose"]; values:[page.binding?.mode]
                             onPicked:k=>{if(k!==page.binding.mode) page.bind("mode",k)}
                         }
                         WorkChecks {
                             visible:page.binding?.mode!=="inherit"
-                            options:page.view.levels; values:page.binding?.levels || []
+                            label:k=>Skin.label(k); options:page.view.levels; values:page.binding?.levels || []
                             onPicked:k=>page.bind("levels",page.binding.mode==="fixed" ? [k] : page.view.toggle(values,k))
                         }
-                        WorkNote { text:"Choose requires a verified level at preview. Unknown capabilities cannot be selected by the host." }
+                        WorkNote { text:Skin.t("Choose requires a verified level at preview. Unknown capabilities cannot be selected by the host.") }
                     }
                 }
             }
         }
         RowLayout {
-            Button { text:"Reload"; onClicked:page.view.refresh(true) }
-            Button { text:page.view.inspection ? "Edit" : "Review changes"; objectName:"workflow-inspect"
+            Button { text:Skin.t("Reload"); onClicked:page.view.refresh(true) }
+            Button { text:Skin.t(page.view.inspection ? "Edit" : "Review changes"); objectName:"workflow-inspect"
                 onClicked:{ if(page.view.inspection) page.view.inspection=null; else {page.submit(false); right.contentItem.contentY=0} } }
-            Button { visible:!!page.view.inspection; text:"Approve locally"; primary:true
+            Button { visible:!!page.view.inspection; text:Skin.t("Approve locally"); primary:true
                 objectName:"workflow-approve"; onClicked:page.submit(true) }
         }
     }

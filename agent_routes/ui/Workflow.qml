@@ -36,7 +36,6 @@ C.Popup {
     property string root: ""
     readonly property var nodes: document.graph.nodes
     readonly property var node: nodes[selected] || null
-    readonly property var edges: nodes.reduce((list,n)=>list.concat(n.requires.map(d=>({from:d,to:n.id}))),[])
     readonly property var targets: Object.keys(app.cfg.targets)
     readonly property var levels: ["low","medium","high","xhigh","max","default"]
     readonly property var phases: ["investigate","implement","review"]
@@ -47,16 +46,16 @@ C.Popup {
     function routeModel(k) {
         const routes=(policy?.routes || []).map(r=>app.cfg.routes[r]).filter(r=>r?.members.includes(k))
         const ids=Array.from(new Set(routes.map(r=>r.member_models?.[k] || app.cfg.targets[k]?.model)))
-        return ids.length ? ids.join(" / ") : app.cfg.targets[k]?.model || "unbound"
+        return ids.length ? ids.join(" / ") : app.cfg.targets[k]?.model || Skin.t("Unbound")
     }
     function inherited(k, usePolicy) {
-        if(usePolicy && policy?.targets[k]?.model) return "Use policy · "+policy.targets[k].model
-        return "Use route · "+routeModel(k)
+        if(usePolicy && policy?.targets[k]?.model) return Skin.t("Use policy")+" · "+policy.targets[k].model
+        return Skin.t("Use route")+" · "+routeModel(k)
     }
     function modelName(k, step) {
         const t=app.cfg.targets[k]
         const id=step?.models?.[k] || policy?.targets[k]?.model || routeModel(k)
-        return t ? k+"  ·  "+id+"  /  "+t.kind : k+"  ·  unbound"
+        return t ? k+"  ·  "+id+"  /  "+t.kind : k+"  ·  "+Skin.t("Unbound")
     }
     function pinModel(k, id) {
         const d=copy(), n=d.graph.nodes[selected]
@@ -105,6 +104,8 @@ C.Popup {
         future = future.slice(0,-1)
         show(next)
     }
+    // Let the inspector and toolbar settle before measuring the viewport.
+    Timer { id: fitAfterLayout; interval: 16; onTriggered: board.showSelection() }
     function fit() { board.fit() }
     function select(i) { selected=i }
     function addNode() {
@@ -114,14 +115,14 @@ C.Popup {
         d.graph.nodes.push({id:"task-"+i,outcome:"",acceptance:"",owners:["self"],optional:false,
                             phase:"investigate",alternatives:[],requires:[],reads:[],writes:[],
                             effort:"inherit",levels:[],reviews:null})
-        edit(d); select(nodes.length-1); Qt.callLater(()=>board.fit())
+        edit(d); select(nodes.length-1); inspector.section=0; fitAfterLayout.restart()
     }
     function change(key,value) {
         if(!node) return
         const d=copy(), n=d.graph.nodes[selected], old=n.id
         if (key==="id" && old!==value) {
             if(value!==null && (!/^[a-z][a-z0-9-]{0,39}$/.test(value) || nodes.some(x=>x.id===value))) {
-                report("Choose a unique lowercase ID, up to 40 letters, digits or hyphens.",true)
+                report(Skin.t("Choose a unique lowercase ID, up to 40 letters, digits or hyphens."),true)
                 return
             }
             for(const x of d.graph.nodes) {
@@ -145,7 +146,7 @@ C.Popup {
         edit(d)
     }
     function link(from,to,old) {
-        if (!from || !to || from===to) { report("Choose two different nodes.",true); return }
+        if (!from || !to || from===to) { report(Skin.t("Choose two different nodes."),true); return }
         const d=copy(), dest=d.graph.nodes.find(n=>n.id===to)
         if(!dest || !nodes.some(n=>n.id===from)) return
         if(old && old!==to) disconnect(d,from,old)
@@ -168,7 +169,7 @@ C.Popup {
     function startOperation(op, body) {
         if(working) return
         working=true
-        report(op==="quota-refresh" ? "Reading Codex quota…" : "Checking current inputs…")
+        report(Skin.t(op==="quota-refresh" ? "Reading Codex quota…" : "Checking current inputs…"))
         app.bridge.coordinateAsync(root,op,JSON.stringify(body))
     }
     Connections {
@@ -184,7 +185,7 @@ C.Popup {
             const result=JSON.parse(response.value)
             if(operation==="delivery-panel") {
                 view.deliveryReady(result)
-                view.report("Checked locally")
+                view.report(Skin.t("Checked locally"))
             } else {
                 view.refresh()
                 view.report(result.label)
@@ -208,16 +209,16 @@ C.Popup {
         if(!result) return
         if(["load","demo","transfer"].includes(op)) {
             edit({graph:result.graph,layout:result.layout})
-            choices={}; accepted=[]; simulation=null; tab=0; select(0); Qt.callLater(()=>board.fit())
-            if(op==="transfer") report("Fill in each outcome, acceptance criterion and patch path before saving.")
+            choices={}; accepted=[]; simulation=null; tab=0; inspector.section=0; select(0); fitAfterLayout.restart()
+            if(op==="transfer") report(Skin.t("Fill in each outcome, acceptance criterion and patch path before saving."))
         } else if(op==="save") {
-            report("Saved locally")
+            report(Skin.t("Saved locally"))
             refresh()
         }
     }
     function check(bound) {
         simulation=call(bound ? "check" : "structure",{graph:document.graph,accepted,choices})
-        if(simulation) report(simulation.notice || "Valid against the approved policy · no workers started")
+        if(simulation) report(Skin.t(simulation.notice || "Valid against the approved policy · no workers started"))
     }
     function editSettings(group,key) {
         app.workflowSettings(group,key)
@@ -229,6 +230,7 @@ C.Popup {
     }
     onOpened: { refresh(!policy); if(zoom<=0) board.fit() }
     onRootChanged: {
+        if(inspector) inspector.section=0
         past=[]; future=[]; selected=-1; show(blank())
         tab=0; policy=null; overview={}
         if(opened) refresh(true)
@@ -237,20 +239,27 @@ C.Popup {
     contentItem: ColumnLayout {
         spacing: 9
         RowLayout {
-            Type { text: "Workflows"; font.pixelSize:18; font.weight:Font.DemiBold }
+            Type { text: Skin.t("Workflows"); font.pixelSize:18; font.weight:Font.DemiBold }
             Select {
                 id: project
                 objectName:"workflow-project"
                 Layout.fillWidth:true
-                emptyText:"Register a root in Projects"
+                emptyText:Skin.t("Register a root in Projects")
                 model:Object.keys(view.app.cfg.projects)
                 currentIndex:model.indexOf(view.root)
                 onActivated:i=>view.root=model[i]
             }
-            Button { text:"Android demo"; onClicked:view.request("demo") }
-            Button { text:"Open"; enabled:!!view.root; onClicked:view.request("load") }
-            Button { text:"Save"; primary:true; enabled:!!view.root; onClicked:view.request("save",view.document) }
-            Button { text:"Close"; onClicked:view.close() }
+            Type { text: Skin.t("Template ID"); color: Skin.quiet }
+            WorkInput {
+                objectName: "workflow-id"
+                Layout.preferredWidth: 118; Layout.fillWidth: false
+                placeholderText: Skin.t("Template ID"); text: view.document.graph.id
+                onTextEdited: { const d = view.copy(); d.graph.id = text; view.edit(d) }
+            }
+            Button { text:Skin.t("Android demo"); onClicked:view.request("demo") }
+            Button { text:Skin.t("Open"); enabled:!!view.root; onClicked:view.request("load") }
+            Button { text:Skin.t("Save"); primary:true; enabled:!!view.root; onClicked:view.request("save",view.document) }
+            Button { text:Skin.t("Close"); onClicked:view.close() }
         }
         RowLayout {
             spacing:4
@@ -259,7 +268,7 @@ C.Popup {
                 delegate: Button {
                     required property int index
                     required property string modelData
-                    text:modelData; primary:view.tab===index
+                    text:Skin.t(modelData); primary:view.tab===index
                     objectName:"workflow-tab-"+index
                     onClicked:view.tab=index
                 }
@@ -267,19 +276,24 @@ C.Popup {
             Item { Layout.fillWidth:true }
             Type {
                 Layout.maximumWidth:Math.max(80,view.width-548)
-                text:"Codex  ·  "+(view.overview.status || "off")
+                text:"Codex  ·  "+Skin.label(view.overview.status || "off")
                 showFull:true; color:Skin.quiet
             }
         }
         WorkNote {
-            text:"Workers read the full filtered tree, including untracked files. Paths limit patches only. Codex login shares ChatGPT quota. Native control relies on host instructions."
+            text:Skin.t("Workers read the full filtered tree, including untracked files. Paths limit patches only. Codex login shares ChatGPT quota. Native control relies on host instructions.")
         }
         RowLayout {
             visible:view.tab===0
             Layout.fillWidth:true; Layout.fillHeight:true
-            WorkflowBoard { id:board; view:view; Layout.fillHeight:true; Layout.fillWidth:true }
+            WorkflowBoard {
+                id: board; objectName: "workflow-board"; view: view
+                language: Skin.language; tint: key => Skin.tint(key)
+                Layout.fillHeight: true; Layout.fillWidth: true
+            }
             Rectangle { Layout.fillHeight:true; width:1; color:Skin.hair }
             WorkflowNode {
+                id: inspector
                 view:view
                 Layout.preferredWidth:Math.min(385, view.width*.39)
                 Layout.maximumWidth:Math.min(385, view.width*.39)

@@ -12,6 +12,7 @@ resources="$app/Contents/Resources"
 mkdir -p "$resources" "$app/Contents/MacOS" "$work/Icon.iconset"
 swift build -c release --package-path macOS
 cp macOS/.build/release/AgentRoutes "$app/Contents/MacOS"
+cp agent_routes/ui/interface.json agent_routes/ui/WorkflowGeometry.js "$resources/"
 sed "s/VERSION/$version/g" macOS/Info.plist > "$app/Contents/Info.plist"
 swift macOS/scripts/icon.swift "$work/Icon.iconset"
 iconutil -c icns -o "$resources/AgentRoutes.icns" "$work/Icon.iconset"

@@ -3,6 +3,7 @@ import SwiftUI
 struct Dashboard: View {
     @ObservedObject var store: Store
     @ObservedObject var updates: Updates
+    var languageChanged: () -> Void = {}
     @State private var visibility = NavigationSplitViewVisibility.all
 
     var body: some View {
@@ -11,7 +12,7 @@ struct Dashboard: View {
                 Section {
                     item(.activity, badge: store.snapshot.active)
                 }
-                Section("Configuration") {
+                Section(ui("Configuration")) {
                     ForEach([Page.routes, .targets, .projects, .hosts]) { item($0) }
                 }
                 Section { item(.preferences, badge: updates.available == nil ? 0 : 1) }
@@ -23,19 +24,19 @@ struct Dashboard: View {
                 HStack(spacing: 7) {
                     Circle().fill(store.snapshot.failed ? .orange : store.snapshot.active > 0 ? .green : Color.secondary.opacity(0.5))
                         .frame(width: 8, height: 8)
-                    Text(store.snapshot.active == 0 ? "No active workers" :
+                    Text(store.snapshot.active == 0 ? ui("No active workers") :
                          store.snapshot.activityCounts.joined(separator: "\n"))
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button { Task { await store.load(); await store.refresh(reloadDetails: true) } } label: {
                         Image(systemName: "arrow.clockwise")
-                    }.buttonStyle(.plain).help("Reload settings and history").keyboardShortcut("r")
+                    }.buttonStyle(.plain).help(ui("Reload settings and history")).keyboardShortcut("r")
                 }.font(.callout).padding(16)
             }
         } detail: {
             Group {
                 if !store.hasCatalog && store.page != .activity {
-                    ContentUnavailableView("Connecting to the local engine", systemImage: "ellipsis.circle")
+                    ContentUnavailableView(ui("Connecting to the local engine"), systemImage: "ellipsis.circle")
                 } else {
                     switch store.page {
                     case .activity: Activity(store: store)
@@ -44,22 +45,26 @@ struct Dashboard: View {
                     }
                 }
             }
-            .navigationTitle(store.page.rawValue)
+            .navigationTitle(ui(store.page.rawValue))
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let message = store.issue ?? store.notice {
                     HStack {
                         Image(systemName: store.issue == nil ? "checkmark.circle" : "exclamationmark.triangle")
                         Text(message).textSelection(.enabled)
                         Spacer()
-                        Button("Dismiss") { store.issue = nil; store.notice = nil }
+                        Button(ui("Dismiss")) { store.issue = nil; store.notice = nil }
                     }.padding(12).background(.bar)
                 }
             }
         }
+        .onChange(of: store.catalog.targets.keys, initial: true) { _, keys in
+            InterfaceSettings.shared.assignColors(to: Array(keys))
+        }
+        .onChange(of: InterfaceSettings.shared.language) { _, _ in languageChanged() }
     }
 
     private func item(_ page: Page, badge: Int = 0) -> some View {
-        Label(page.rawValue, systemImage: page.symbol)
+        Label(ui(page.rawValue), systemImage: page.symbol)
             .badge(badge)
             .contentShape(Rectangle())
             .tag(page)
@@ -74,7 +79,7 @@ struct Activity: View {
     var body: some View {
         content
             .toolbar {
-                Button("Analytics", systemImage: "chart.bar.xaxis") { showsAnalytics = true }
+                Button(ui("Analytics"), systemImage: "chart.bar.xaxis") { showsAnalytics = true }
             }
             .task { await store.refresh(reloadDetails: true) }
             .sheet(isPresented: $showsAnalytics, onDismiss: {
@@ -112,16 +117,16 @@ struct Activity: View {
                 if let selected = store.selected {
                     Inspector(worker: selected, store: store).id(selected.id).frame(minWidth: 390)
                 } else {
-                    ContentUnavailableView("Select a worker", systemImage: "cursorarrow.click")
+                    ContentUnavailableView(ui("Select a worker"), systemImage: "cursorarrow.click")
                 }
             }
-            .searchable(text: $search, placement: .toolbar, prompt: "Filter workers")
+            .searchable(text: $search, placement: .toolbar, prompt: Text(ui("Filter workers")))
         }
     }
 
     @ViewBuilder private func workerSection(_ title: String, rows: [Worker]) -> some View {
         if !rows.isEmpty {
-            Section(title) {
+            Section(ui(title)) {
                 ForEach(rows) { row in WorkerLine(worker: row).tag(row.id) }
             }
         }
@@ -131,17 +136,17 @@ struct Activity: View {
         VStack(spacing: 24) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96)
             VStack(spacing: 8) {
-                Text("Ready for your first run").font(.title.weight(.semibold))
-                Text("Set up a route, then call it from your MCP host.").foregroundStyle(.secondary)
+                Text(ui("Ready for your first run")).font(.title.weight(.semibold))
+                Text(ui("Set up a route, then call it from your MCP host.")).foregroundStyle(.secondary)
             }
             VStack(spacing: 0) {
-                link(.targets, "Choose a client and model", "\(store.catalog.targets.count) integrations")
+                link(.targets, ui("Choose a client and model"), "\(store.catalog.targets.count)")
                 Divider()
-                link(.projects, "Allow a Git repository", "\(store.catalog.projects.count) projects")
+                link(.projects, ui("Allow a Git repository"), "\(store.catalog.projects.count)")
                 Divider()
-                link(.hosts, "Connect an MCP host", "\(store.hosts.filter { $0.state == "installed" }.count) installed")
+                link(.hosts, ui("Connect an MCP host"), "\(store.hosts.filter { $0.state == "installed" }.count)")
                 Divider()
-                link(.routes, "Review route commands", "\(store.catalog.routes.values.filter(\.enabled).count) enabled")
+                link(.routes, ui("Review route commands"), "\(store.catalog.routes.values.filter(\.enabled).count)")
             }
             .padding(.horizontal, 16).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 16))
             .frame(maxWidth: 420)
@@ -178,11 +183,11 @@ struct WorkerLine: View {
                             .foregroundStyle(.secondary).layoutPriority(1)
                     }
                     Spacer()
-                    Text(worker.isQueued ? "Queued" : worker.elapsed)
+                    Text(worker.isQueued ? ui("Queued") : worker.elapsed)
                         .monospacedDigit().foregroundStyle(.secondary).layoutPriority(1)
                 }
                 Text(worker.origin).foregroundStyle(.secondary).font(.callout)
-                Text(worker.phase.capitalized + " · " + worker.task).font(.callout)
+                Text(uiLabel(worker.phase) + " · " + worker.task).font(.callout)
                 if worker.live, !worker.isQueued, let step = worker.steps.first {
                     Label([step.tool.capitalized, step.file].filter { !$0.isEmpty }.joined(separator: "  "),
                           systemImage: "chevron.right").font(.caption).foregroundStyle(.secondary)
@@ -209,17 +214,17 @@ struct Inspector: View {
                     if !worker.isQueued { Text(worker.elapsed).monospacedDigit() }
                 }
                 if worker.isQueued {
-                    Text("Waiting for a worker slot.").foregroundStyle(.secondary)
+                    Text(ui("Waiting for a worker slot.")).foregroundStyle(.secondary)
                 }
                 if let stopActionTitle = worker.stopActionTitle {
                     HStack {
                         Button(stopActionTitle, role: .destructive) { store.perform("stop", worker.args) }
                         if worker.count > 1 {
-                            Button("Stop Run…") { stopBatch = true }
-                                .confirmationDialog("Stop this run?", isPresented: $stopBatch) {
-                                    Button("Stop Run", role: .destructive) { store.perform("stopRun", worker.args) }
+                            Button(ui("Stop Run…")) { stopBatch = true }
+                                .confirmationDialog(ui("Stop this run?"), isPresented: $stopBatch) {
+                                    Button(ui("Stop Run"), role: .destructive) { store.perform("stopRun", worker.args) }
                                 } message: {
-                                    Text("This stops running workers and cancels queued tasks in this run.")
+                                    Text(ui("This stops running workers and cancels queued tasks in this run."))
                                 }
                         }
                     }
@@ -227,11 +232,11 @@ struct Inspector: View {
                 Text(worker.task).font(.title2.weight(.semibold)).textSelection(.enabled)
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 7) {
                     field("Origin", worker.origin)
-                    field("Worker", "\(worker.name) #\(worker.worker)  ·  \(worker.model ?? "—")  ·  \(worker.effort)")
-                    field("Run", "\(worker.phase.capitalized)  ·  \(completed)/\(count) done  ·  \(worker.run)")
+                    field("Worker", "\(worker.name) #\(worker.worker)  ·  \(worker.model ?? "—")  ·  \(uiLabel(worker.effort))")
+                    field("Run", "\(uiLabel(worker.phase))  ·  \(completed)/\(count) \(ui("Done"))  ·  \(worker.run)")
                     if worker.phase == "review" {
-                        field("Review role", worker.review_role?.capitalized ?? "General")
-                        field("Review scope", worker.diff_bytes.map { "Full diff · \($0.formatted()) bytes" } ?? "Not recorded")
+                        field("Review role", ui(worker.review_role?.capitalized ?? "General review"))
+                        field("Review scope", worker.diff_bytes.map { ui("Full diff") + " · \($0.formatted()) " + ui("bytes") } ?? ui("Not recorded"))
                     }
                     if !worker.isQueued && worker.never_started != true {
                         field("Started", Date(timeIntervalSince1970: worker.started).formatted())
@@ -241,43 +246,43 @@ struct Inspector: View {
                 }
                 if worker.size > 0 {
                     ProgressView(value: Double(min(worker.used, worker.size)), total: Double(worker.size)) {
-                        Text("Context  ·  \(worker.used) / \(worker.size)").font(.caption)
+                        Text(ui("Context") + "  ·  \(worker.used) / \(worker.size)").font(.caption)
                     }
                 }
                 if let message = worker.error ?? store.details?.issue { Text(message).foregroundStyle(.red).textSelection(.enabled) }
                 if store.details?.locked ?? worker.locked {
-                    Label("Findings unlock when all reviewers finish.", systemImage: "lock").foregroundStyle(.secondary)
+                    Label(ui("Findings unlock when all reviewers finish."), systemImage: "lock").foregroundStyle(.secondary)
                 } else if store.details?.review_incomplete ?? worker.review_incomplete ?? false {
-                    Label("\(completed) of \(count) reviewers completed successfully", systemImage: "exclamationmark.triangle")
+                    Label(ui("Reviewer progress") + " · \(completed)/\(count)", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 }
                 if let missing = store.details?.missingReviewers {
-                    Text("Missing results · " + missing).foregroundStyle(.secondary)
+                    Text(ui("Missing results") + " · " + missing).foregroundStyle(.secondary)
                 }
                 RetryView(worker: worker, store: store)
                 if let info = store.details {
                     if let draft = info.draft {
                         Divider()
-                        Text("Proposed Hermes skill").font(.headline)
+                        Text(ui("Proposed Hermes skill")).font(.headline)
                         Text(draft).font(.body.monospaced()).textSelection(.enabled)
                         HStack {
-                            Button("Dismiss") { store.perform("reject", worker.args) }
-                            Button("Save Skill…") { approve = true }
-                                .confirmationDialog("Write this skill to the original Hermes profile?", isPresented: $approve) {
-                                    Button("Save Skill") { store.perform("accept", worker.args) }
+                            Button(ui("Dismiss")) { store.perform("reject", worker.args) }
+                            Button(ui("Save Skill…")) { approve = true }
+                                .confirmationDialog(ui("Write this skill to the original Hermes profile?"), isPresented: $approve) {
+                                    Button(ui("Save Skill")) { store.perform("accept", worker.args) }
                                 }
                         }
                     }
                     if let report = info.report {
                         Divider()
-                        Text("Report").font(.headline)
+                        Text(ui("Report")).font(.headline)
                         if let summary = info.reviewSummary { Text(summary).foregroundStyle(.secondary) }
                         Text(verbatim: report).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                         if let patch = info.patch {
                             Text(info.changed?.joined(separator: "\n") ?? "").font(.body.monospaced()).textSelection(.enabled)
                             if let hash = info.sha256 { Text("SHA-256  " + hash).font(.caption.monospaced()).textSelection(.enabled) }
-                            Button(copied ? "Path Copied" : "Copy Patch Path") {
+                            Button(ui(copied ? "Path Copied" : "Copy Patch Path")) {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(patch, forType: .string)
                                 copied = true
@@ -289,7 +294,7 @@ struct Inspector: View {
                         findingDecisions(findings)
                     }
                     Divider()
-                    Text("Tool activity  ·  \(info.total ?? 0)").font(.headline)
+                    Text(ui("Tool activity") + "  ·  \(info.total ?? 0)").font(.headline)
                     if let steps = info.steps, !steps.isEmpty {
                         ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
                             HStack {
@@ -300,7 +305,7 @@ struct Inspector: View {
                                 Text(step.state.replacingOccurrences(of: "_", with: " ")).foregroundStyle(.secondary)
                             }.font(.callout)
                         }
-                    } else { Text("No tool calls recorded.").foregroundStyle(.secondary) }
+                    } else { Text(ui("No tool calls recorded.")).foregroundStyle(.secondary) }
                 }
             }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -309,25 +314,25 @@ struct Inspector: View {
     private func findingDecisions(_ findings: [Finding]) -> some View {
         let saving = store.findingSaves.contains(worker.id)
         return VStack(alignment: .leading, spacing: 12) {
-            Text("Finding decisions").font(.headline)
-            if saving { ProgressView("Saving decision…").controlSize(.small) }
+            Text(ui("Finding decisions")).font(.headline)
+            if saving { ProgressView(ui("Saving decision…")).controlSize(.small) }
             ForEach(findings) { finding in
                 VStack(alignment: .leading, spacing: 5) {
                     Text(verbatim: finding.label).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                     if let saved = finding.savedDecision {
-                        Picker("Decision", selection: Binding(
+                        Picker(ui("Decision"), selection: Binding(
                             get: { saved }, set: { store.setFinding($0, for: finding, on: worker) }
                         )) {
                             ForEach(FindingDecision.allCases, id: \.self) { decision in
-                                Text(decision.label).tag(decision)
+                                Text(ui(decision.label)).tag(decision)
                             }
                         }
                         .pickerStyle(.menu)
-                        .accessibilityLabel(Text(verbatim: "Decision for \(finding.label)"))
+                        .accessibilityLabel(Text(verbatim: ui("Decision for") + " " + finding.label))
                         .disabled(saving)
                     } else {
-                        Text("Decision unavailable").foregroundStyle(.secondary)
+                        Text(ui("Decision unavailable")).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -336,7 +341,7 @@ struct Inspector: View {
 
     func field(_ label: String, _ value: String) -> some View {
         GridRow {
-            Text(label).foregroundStyle(.secondary)
+            Text(ui(label)).foregroundStyle(.secondary)
             Text(value).textSelection(.enabled)
         }
     }
@@ -384,11 +389,11 @@ struct Indicator: View {
                 Spacer()
                 Text(store.snapshot.activitySummary).foregroundStyle(.secondary).lineLimit(1)
                 Button { store.reveal(.preferences) } label: { Image(systemName: "gearshape") }
-                    .buttonStyle(.plain).help("Settings").accessibilityLabel("Settings")
+                    .buttonStyle(.plain).help(ui("Settings")).accessibilityLabel(ui("Settings"))
             }.layoutPriority(1)
             Divider()
             if rows.isEmpty {
-                Label("No recent activity", systemImage: "moon.zzz").foregroundStyle(.secondary)
+                Label(ui("No recent activity"), systemImage: "moon.zzz").foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
@@ -396,21 +401,21 @@ struct Indicator: View {
                         ForEach(rows) { worker in
                             Button { store.select(worker); store.reveal(.activity) } label: {
                                 WorkerLine(worker: worker)
-                            }.buttonStyle(.plain).help("Inspect worker")
+                            }.buttonStyle(.plain).help(ui("Inspect worker"))
                             if worker.id != rows.last?.id { Divider() }
                         }
                     }.padding(.trailing, 4)
                 }.frame(maxHeight: .infinity)
             }
             if let release = updates.available {
-                Button("Update to \(release.version)…") { store.reveal(.preferences) }
+                Button(ui("Update to") + " \(release.version)…") { store.reveal(.preferences) }
                     .lineLimit(1).layoutPriority(1)
             }
             Divider()
             HStack {
-                Button("Open Activity") { store.reveal(.activity) }.keyboardShortcut(.return)
+                Button(ui("Open Activity")) { store.reveal(.activity) }.keyboardShortcut(.return)
                 Spacer()
-                Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
+                Button(ui("Quit")) { NSApp.terminate(nil) }.keyboardShortcut("q")
             }.lineLimit(1).layoutPriority(1)
         }.padding(14).frame(maxWidth: .infinity)
     }

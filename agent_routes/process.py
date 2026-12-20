@@ -6,6 +6,9 @@ from pydantic import Field, model_serializer, model_validator
 
 from . import config, history, ownership, permissions, workspace
 
+# A 100-node graph can span 27,000 units in either orientation.
+MAX_LAYOUT_COORDINATE = 32768
+
 
 class Step(config.Schema):
     id: config.Slug
@@ -246,8 +249,8 @@ def save(project, graph, layout):
     data, positions = paths(project)
     with ownership.locked(project):
         coords = {k: [int(x), int(y)] for k, (x, y) in layout.items() if k in graph.ids}
-        if any(not 0 <= v <= 10000 for pair in coords.values() for v in pair):
-            raise ValueError("Keep nodes inside the 10000 by 10000 canvas.")
+        if any(not 0 <= v <= MAX_LAYOUT_COORDINATE for pair in coords.values() for v in pair):
+            raise ValueError(f"Keep node coordinates between 0 and {MAX_LAYOUT_COORDINATE}.")
         config.write_json(data, graph.model_dump())
         config.write_json(positions, coords)
 

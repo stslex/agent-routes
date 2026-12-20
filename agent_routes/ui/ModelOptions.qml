@@ -27,7 +27,7 @@ C.Control {
     implicitHeight: Math.min(count, 5) * 29 + padding * 2
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.List
-    Accessible.name: "Models"
+    Accessible.name: Skin.t("Models")
     Accessible.description: included ? selectedId || inheritLabel : ""
     function choose(index) {
         if (index >= 0 && index < count) picked(rows[index].id)

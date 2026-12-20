@@ -3,9 +3,9 @@ import SwiftUI
 extension WorkflowView {
     @ViewBuilder func quotaLabel(_ key: String) -> some View {
         if let item = overview?.catalog.first(where: { $0.integration == key }) {
-            Text(item.quota?.label ?? "Remaining quota unknown").font(.caption).foregroundStyle(.secondary)
+            Text(item.quota?.label ?? ui("Remaining quota unknown")).font(.caption).foregroundStyle(.secondary)
             if item.canRefreshQuota == true {
-                Button("Refresh quota") { request("quota-refresh", ["integration": key]) }
+                Button(ui("Refresh quota")) { request("quota-refresh", ["integration": key]) }
             }
         }
     }
@@ -55,45 +55,45 @@ struct DeliverySection: View {
     }
 
     @ViewBuilder private var editor: some View {
-        TextField("Original intent", text: $intent, axis: .vertical)
-        TextField("Stable ID", text: $key).disabled(existing)
-        TextField("Requirement", text: $text, axis: .vertical)
-        TextField("Result task IDs, comma separated", text: $tasks)
+        TextField(ui("Original intent"), text: $intent, axis: .vertical)
+        TextField(ui("Stable ID"), text: $key).disabled(existing)
+        TextField(ui("Requirement"), text: $text, axis: .vertical)
+        TextField(ui("Result task IDs, comma separated"), text: $tasks)
         ForEach($selectors) { $selector in
             HStack {
-                TextField("Check", text: $selector.check)
-                TextField("Variant", text: $selector.variant)
-                TextField("Whole check", text: $selector.test)
-                TextField("Any environment", text: $selector.environment)
-                Button("Up") {
+                TextField(ui("Check"), text: $selector.check)
+                TextField(ui("Variant"), text: $selector.variant)
+                TextField(ui("Whole check"), text: $selector.test)
+                TextField(ui("Any environment"), text: $selector.environment)
+                Button(ui("Up")) {
                     if let i = selectors.firstIndex(where: { $0.id == selector.id }), i > 0 {
                         selectors.swapAt(i, i - 1)
                     }
                 }.disabled(selectors.first?.id == selector.id)
-                Button("Remove") {
+                Button(ui("Remove")) {
                     let id = selector.id
                     if !id.hasPrefix("new-") { removedSelectors.append(id) }
                     selectors.removeAll { $0.id == id }
                 }
             }
             if selector.environment.isEmpty {
-                Text("Any environment can satisfy this check.").font(.caption)
+                Text(ui("Any environment can satisfy this check.")).font(.caption)
             }
         }
-        Button("Add check") { selectors.append(.init()) }
+        Button(ui("Add check")) { selectors.append(.init()) }
         if !removedSelectors.isEmpty {
-            Text("Saving removes \(removedSelectors.count) check(s) and invalidates previous confirmation.")
+            Text(ui("Saving removes %1 check(s) and invalidates previous confirmation.").replacingOccurrences(of: "%1", with: String(removedSelectors.count)))
         }
-        TextField("Review task IDs, comma separated", text: $reviews)
-        Toggle("Required", isOn: $required)
-        Toggle("Host inspection", isOn: $manual)
+        TextField(ui("Review task IDs, comma separated"), text: $reviews)
+        Toggle(ui("Required"), isOn: $required)
+        Toggle(ui("Host inspection"), isOn: $manual)
         HStack {
-            Button("Save criterion") {
+            Button(ui("Save criterion")) {
                 send("save", ["intent": intent, "id": key, "text": text, "tasks": tasks,
                               "selectors": selectors.map(\.payload), "removedSelectors": removedSelectors,
                               "reviews": reviews, "manual": manual, "required": required])
             }.buttonStyle(.borderedProminent)
-            Button("Cancel") { editing = false }
+            Button(ui("Cancel")) { editing = false }
         }
     }
 
@@ -101,18 +101,18 @@ struct DeliverySection: View {
         DisclosureGroup(row.title) {
             Text(row.detail).textSelection(.enabled)
             HStack {
-                Button(row.removed ? "Restore" : "Edit") { edit(row) }
+                Button(ui(row.removed ? "Restore" : "Edit")) { edit(row) }
                 if !row.removed {
-                    Button("Mark removed") {
+                    Button(ui("Mark removed")) {
                         send("remove", ["id": row.id, "intent": summary?.intent ?? ""])
                     }
                 }
                 if row.canAccept {
-                    Button("Confirm") { send("accept", ["id": row.id]) }
+                    Button(ui("Confirm")) { send("accept", ["id": row.id]) }
                 }
-                TextField("Exception reason", text: Binding(get: { reasons[row.id] ?? "" },
+                TextField(ui("Exception reason"), text: Binding(get: { reasons[row.id] ?? "" },
                                                            set: { reasons[row.id] = $0 }))
-                Button("Record exception") {
+                Button(ui("Record exception")) {
                     send("except", ["id": row.id, "reason": reasons[row.id] ?? ""])
                 }.disabled((reasons[row.id] ?? "").isEmpty)
             }
@@ -120,22 +120,22 @@ struct DeliverySection: View {
     }
 
     var body: some View {
-        Section("Delivery") {
+        Section(ui("Delivery")) {
             HStack {
-                TextField("Workflow ID", text: $workflow)
+                TextField(ui("Workflow ID"), text: $workflow)
                 if !workflows.isEmpty {
-                    Menu("Runs") {
+                    Menu(ui("Runs")) {
                         ForEach(workflows, id: \.self) { name in Button(name) { workflow = name } }
                     }
                 }
-                Button("Open delivery") { send("open") }.disabled(workflow.isEmpty)
+                Button(ui("Open delivery")) { send("open") }.disabled(workflow.isEmpty)
             }
             if let summary, summary.workflow == workflow {
                 Text(summary.title).font(.headline)
                 Text(summary.detail).textSelection(.enabled)
                 Text(summary.intent)
                 ForEach(summary.replacements, id: \.handle) { item in
-                    Button("Preview replacement · \(item.task) · #\(item.generation)") {
+                    Button(ui("Preview replacement") + " · \(item.task) · #\(item.generation)") {
                         send("preview-replacement", ["handle": item.handle, "task": item.task,
                                                      "generation": item.generation])
                     }
@@ -143,14 +143,14 @@ struct DeliverySection: View {
                 if let plan = summary.replacement {
                     Text(plan.detail).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                     HStack {
-                        Button("Accept this manual replacement") {
+                        Button(ui("Accept this manual replacement")) {
                             send("accept-replacement", plan.acceptance)
                         }
-                        Button("Cancel") { send("open") }
+                        Button(ui("Cancel")) { send("open") }
                     }
                 }
                 ForEach(summary.renew, id: \.handle) { item in
-                    Button("Allow new review · \(item.task) · after #\(item.generation)") {
+                    Button(ui("Allow new review") + " · \(item.task) · " + ui("after") + " #\(item.generation)") {
                         send("renew", ["handle": item.handle, "generation": item.generation])
                     }
                 }
@@ -158,8 +158,8 @@ struct DeliverySection: View {
                     criterion(row)
                     Text(row.next).foregroundStyle(.secondary)
                 }
-                if editing { editor } else { Button("Add criterion") { edit(nil) } }
-                Text("Run checks locally with agent-routes coordinate verify --workflow \(workflow) --check unit --variant debug --environment local -- <command>. Reopen Delivery to refresh.")
+                if editing { editor } else { Button(ui("Add criterion")) { edit(nil) } }
+                Text(ui("Run checks locally with") + " agent-routes coordinate verify --workflow \(workflow) --check unit --variant debug --environment local -- <command>. " + ui("Reopen Delivery to refresh."))
                     .textSelection(.enabled).font(.caption)
             }
         }

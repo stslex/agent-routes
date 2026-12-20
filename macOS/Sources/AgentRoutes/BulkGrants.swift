@@ -39,14 +39,14 @@ struct BulkGrants: View {
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
                 if review == nil {
-                    Button("Select Everything") {
+                    Button(ui("Select Everything")) {
                         roots = projects
                         hosts = Set(hostIDs)
                         workers = Set(store.catalog.targets.keys)
                         group = ""
-                    }.help("All current projects, hosts and workers. Review exceptions before applying.")
+                    }.help(ui("All current projects, hosts and workers. Review exceptions before applying."))
                 }
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(ui("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let review {
                 ScrollView {
@@ -63,15 +63,15 @@ struct BulkGrants: View {
             if !message.isEmpty { Text(message).foregroundStyle(.secondary).textSelection(.enabled) }
             HStack {
                 if let review {
-                    Button("Back") { self.review = nil }
+                    Button(ui("Back")) { self.review = nil }
                     Spacer()
-                    Button("Apply Batch") { write(review.token, undo: false) }
+                    Button(ui("Apply Batch")) { write(review.token, undo: false) }
                         .buttonStyle(.borderedProminent).disabled(review.token.isEmpty)
                 } else {
-                    Toggle("Revoke selected access, including restricted projects", isOn: $revoke)
+                    Toggle(ui("Revoke selected access, including restricted projects"), isOn: $revoke)
                     Spacer()
-                    if let undoToken { Button("Undo Last Batch") { write(undoToken, undo: true) } }
-                    Button("Review Changes") { preview() }.buttonStyle(.borderedProminent)
+                    if let undoToken { Button(ui("Undo Last Batch")) { write(undoToken, undo: true) } }
+                    Button(ui("Review Changes")) { preview() }.buttonStyle(.borderedProminent)
                         .disabled(roots.isEmpty || (hosts.isEmpty && workers.isEmpty))
                 }
             }
@@ -89,9 +89,9 @@ struct BulkGrants: View {
         VStack(alignment: .leading) {
             Text("Git roots · \(roots.count) selected").font(.headline)
             HStack {
-                Button("Scan Folder…") { scan() }
-                Button("All Current Projects") { roots = projects }
-                Button("Clear") { roots = [] }
+                Button(ui("Scan Folder…")) { scan() }
+                Button(ui("All Current Projects")) { roots = projects }
+                Button(ui("Clear")) { roots = [] }
             }
             List(projects.sorted(), id: \.self) { path in
                 Toggle(isOn: selected(path, in: $roots, destination: false)) {
@@ -103,18 +103,18 @@ struct BulkGrants: View {
 
     private var destinations: some View {
         Form {
-            Section("Coordinating hosts") {
-                Button("All Hosts") { hosts = Set(hostIDs); group = "" }
+            Section(ui("Coordinating hosts")) {
+                Button(ui("All Hosts")) { hosts = Set(hostIDs); group = "" }
                 ForEach(hostIDs, id: \.self) { key in
                     Toggle(key, isOn: selected(key, in: $hosts))
                 }
             }
-            Section("Worker destinations") {
+            Section(ui("Worker destinations")) {
                 HStack {
-                    Button("All Current Destinations") { workers = Set(store.catalog.targets.keys); group = "" }
-                    Button("Clear") { workers = []; group = "" }
+                    Button(ui("All Current Destinations")) { workers = Set(store.catalog.targets.keys); group = "" }
+                    Button(ui("Clear")) { workers = []; group = "" }
                 }
-                Menu("Select a route including reviewers") {
+                Menu(ui("Select a route including reviewers")) {
                     ForEach(store.catalog.routes.keys.sorted(), id: \.self) { key in
                         Button("$" + key) { workers = Set(store.catalog.routes[key]?.members ?? []); group = "" }
                     }
@@ -133,13 +133,13 @@ struct BulkGrants: View {
                 }
             }
             if !revoke {
-                Section("Grant options") {
-                    Toggle("Also grant on existing restricted projects", isOn: $restricted)
-                    Toggle("Allow destination pins with unverified account IDs", isOn: $unverified)
-                    Picker("Save selection", selection: $saveAs) {
-                        Text("Don't save").tag("")
-                        Text("Work").tag("work")
-                        Text("Personal").tag("personal")
+                Section(ui("Grant options")) {
+                    Toggle(ui("Also grant on existing restricted projects"), isOn: $restricted)
+                    Toggle(ui("Allow destination pins with unverified account IDs"), isOn: $unverified)
+                    Picker(ui("Save selection"), selection: $saveAs) {
+                        Text(ui("Don't save")).tag("")
+                        Text(ui("Work")).tag("work")
+                        Text(ui("Personal")).tag("personal")
                     }
                 }
             }

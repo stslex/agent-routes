@@ -5,8 +5,8 @@ import SwiftUI
 extension Integration {
     var clientDescription: String {
         switch kind {
-        case "agy": return "Antigravity · ACP · " + antigravityLogin.rawValue
-        case "hermes": return usesCodex ? "Hermes · Codex login" : "Hermes · Profile " + profile
+        case "agy": return "Antigravity · ACP · " + ui(antigravityLogin.rawValue)
+        case "hermes": return usesCodex ? "Hermes · " + ui("Codex login") : "Hermes · " + ui("Profile") + " " + profile
         default: return Self.label(kind)
         }
     }
@@ -55,96 +55,121 @@ struct Library: View {
         if store.session == session { modelLists = rows ?? [:] }
     }
 
+    private var installTitle: String {
+        ui("Install Agent Routes in") + " " + (install?.name ?? "") + "?"
+    }
+
+    private func memberSummary(_ route: Route) -> String {
+        return route.members.map { id -> String in
+            let name = store.catalog.targets[id]?.name ?? id
+            let model = route.member_models[id] ?? store.catalog.targets[id]?.model ?? ""
+            if route.review_mode == "specialized", let role = route.review_roles[id] {
+                return "\(name) (\(ui(role.capitalized))) · \(model)"
+            }
+            return name + " · " + model
+        }.joined(separator: "  →  ")
+    }
+
+    @ViewBuilder private var routesSection: some View {
+        Section(ui("Explicit route commands")) {
+            ForEach(store.catalog.routes.keys.sorted(), id: \.self) { key in
+                if let route = store.catalog.routes[key] {
+                    let members = memberSummary(route)
+                    let review = [ui("Review"), uiLabel(route.review_policy), uiLabel(route.review_mode)].joined(separator: " · ")
+                    let limit = ui("Concurrent worker limit") + " · \(route.limit.formatted())"
+                    let status = route.enabled ? limit : ui("Disabled") + " · " + limit
+                    card(key, route.name, "$" + key, [status, review, members].joined(separator: "\n"))
+                }
+            }
+            Button(ui("Sync Route Skills")) { store.perform("sync") }
+            Button(ui("Workflow…")) { workflow = true }
+        }
+        Text(ui("Enabled routes create explicit commands in ~/.agents/skills. Refresh your host session after changing a command.")).foregroundStyle(.secondary)
+        Section(ui("Portable presets")) {
+            HStack {
+                Button(ui("Import Preset…")) { preset = .importing }
+                Button(ui("Export Preset…")) { preset = .exporting }.disabled(store.catalog.routes.isEmpty)
+            }.buttonStyle(.bordered)
+        }
+    }
+
+    @ViewBuilder private var integrationsSection: some View {
+        Section(ui("Worker clients")) {
+            ForEach(store.catalog.targets.keys.sorted(), id: \.self) { key in
+                if let target = store.catalog.targets[key] {
+                    let label = target.clientDescription + ui(target.networkLabel)
+                    let effort = Integration.Phase.allCases.map { phase in
+                        "\(ui(phase.label)) · \(uiLabel(target.effectiveEffort(for: phase)))"
+                    }.joined(separator: "  ·  ")
+                    card(key, target.name, key, label + "  ·  " + target.model + "\n" + effort)
+                }
+            }
+        }
+        Text(ui("The host plans and checks the work. Integrations are the worker clients that run the assigned tasks, even when they use the same client as the host. Install the worker CLI separately."))
+            .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var projectsSection: some View {
+        Section(ui("Permitted repositories")) {
+            Button(ui("Bulk Access…")) { bulkAccess = true }
+            if store.catalog.projects.isEmpty {
+                ContentUnavailableView(ui("No projects yet"), systemImage: "folder.badge.plus",
+                                       description: Text(ui("Choose the exact root of a Git repository.")))
+            }
+            ForEach(store.catalog.projects.keys.sorted(), id: \.self) { key in
+                let count = (store.catalog.access[key]?.count ?? 0) + (store.catalog.projects[key] == true ? 1 : 0)
+                let access = count == 0 ? ui("Default") : ui("Extra permissions") + " · \(count)"
+                let label = store.catalog.policies[key] == nil ? access : ui("Restricted")
+                card(key, URL(fileURLWithPath: key).lastPathComponent, "", key, label)
+            }
+        }
+        Text(ui("Project grants control which hosts can coordinate and which workers may receive a repository snapshot. Installing MCP connects the host. Project access is a separate choice."))
+            .foregroundStyle(.secondary)
+        Text(ui("By default, Codex can coordinate and Hermes can use custom providers. Edit a project to restrict access or preview a route.")).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var hostsSection: some View {
+        Section(ui("Local configuration")) {
+            ForEach(store.hosts) { host in
+                HStack(spacing: 16) {
+                    Image(systemName: host.state == "installed" ? "checkmark.circle.fill" : "cable.connector")
+                        .font(.title2).foregroundStyle(host.state == "installed" ? Color.green : .secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(host.name).font(.headline)
+                        Text(host.path).font(.callout.monospaced()).textSelection(.enabled)
+                        Text(host.message).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if host.state == "available" {
+                        Button(ui("Install MCP…")) { install = host }
+                    } else { Text(ui(host.state.capitalized)).foregroundStyle(.secondary) }
+                }.padding(.vertical, 6)
+            }
+        }
+        Text(ui("Installation adds one server entry pointing to this app. Keep the app in its current location. Grant project access separately.")).foregroundStyle(.secondary)
+        Text(Engine.cli.path).font(.caption.monospaced()).textSelection(.enabled)
+    }
+
     var body: some View {
         Form {
             switch store.page {
             case .routes:
-                Section("Explicit route commands") {
-                    ForEach(store.catalog.routes.keys.sorted(), id: \.self) { key in
-                        if let route = store.catalog.routes[key] {
-                            let members = route.members.map { id in
-                                let name = store.catalog.targets[id]?.name ?? id
-                                let model = route.member_models[id] ?? store.catalog.targets[id]?.model ?? ""
-                                if route.review_mode == "specialized", let role = route.review_roles[id] {
-                                    return "\(name) (\(role.capitalized)) · \(model)"
-                                }
-                                return name + " · " + model
-                            }.joined(separator: "  →  ")
-                            let review = "Review: \(route.review_policy.capitalized)  ·  \(route.review_mode.capitalized)"
-                            let limit = "Concurrent worker limit · \(route.limit.formatted())"
-                            let status = route.enabled ? limit : "Disabled · " + limit
-                            card(key, route.name, "$" + key, [status, review, members].joined(separator: "\n"))
-                        }
-                    }
-                    Button("Sync Route Skills") { store.perform("sync") }
-                    Button("Workflow…") { workflow = true }
-                }
-                Text("Enabled routes create explicit commands in ~/.agents/skills. Refresh your host session after changing a command.").foregroundStyle(.secondary)
-                Section("Portable presets") {
-                    HStack {
-                        Button("Import Preset…") { preset = .importing }
-                        Button("Export Preset…") { preset = .exporting }.disabled(store.catalog.routes.isEmpty)
-                    }.buttonStyle(.bordered)
-                }
+                routesSection
             case .targets:
-                Section("Worker clients") {
-                    ForEach(store.catalog.targets.keys.sorted(), id: \.self) { key in
-                        if let target = store.catalog.targets[key] {
-                            let label = target.clientDescription + target.networkLabel
-                            let effort = Integration.Phase.allCases.map { phase in
-                                "\(phase.label): \(target.effectiveEffort(for: phase))"
-                            }.joined(separator: "  ·  ")
-                            card(key, target.name, key, label + "  ·  " + target.model + "\n" + effort)
-                        }
-                    }
-                }
-                Text("The host plans and checks the work. Integrations are the worker clients that run the assigned tasks, even when they use the same client as the host. Install the worker CLI separately.")
-                    .foregroundStyle(.secondary)
+                integrationsSection
             case .projects:
-                Section("Permitted repositories") {
-                    Button("Bulk Access…") { bulkAccess = true }
-                    if store.catalog.projects.isEmpty {
-                        ContentUnavailableView("No projects yet", systemImage: "folder.badge.plus",
-                                               description: Text("Choose the exact root of a Git repository."))
-                    }
-                    ForEach(store.catalog.projects.keys.sorted(), id: \.self) { key in
-                        let count = (store.catalog.access[key]?.count ?? 0) + (store.catalog.projects[key] == true ? 1 : 0)
-                        let label = store.catalog.policies[key] == nil ? (count == 0 ? "Default" : "+\(count) grants") : "Restricted"
-                        card(key, URL(fileURLWithPath: key).lastPathComponent, "", key, label)
-                    }
-                }
-                Text("Project grants control which hosts can coordinate and which workers may receive a repository snapshot. Installing MCP connects the host. Project access is a separate choice.")
-                    .foregroundStyle(.secondary)
-                Text("By default, Codex can coordinate and Hermes can use custom providers. Edit a project to restrict access or preview a route.").foregroundStyle(.secondary)
+                projectsSection
             case .hosts:
-                Section("Local configuration") {
-                    ForEach(store.hosts) { host in
-                        HStack(spacing: 16) {
-                            Image(systemName: host.state == "installed" ? "checkmark.circle.fill" : "cable.connector")
-                                .font(.title2).foregroundStyle(host.state == "installed" ? Color.green : .secondary)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(host.name).font(.headline)
-                                Text(host.path).font(.callout.monospaced()).textSelection(.enabled)
-                                Text(host.message).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if host.state == "available" {
-                                Button("Install MCP…") { install = host }
-                            } else { Text(host.state.capitalized).foregroundStyle(.secondary) }
-                        }.padding(.vertical, 6)
-                    }
-                }
-                Text("Installation adds one server entry pointing to this app. Keep the app in its current location. Grant project access separately.").foregroundStyle(.secondary)
-                Text(Engine.cli.path).font(.caption.monospaced()).textSelection(.enabled)
+                hostsSection
             default: EmptyView()
             }
         }
         .formStyle(.grouped)
         .toolbar {
             if store.page == .hosts {
-                Button("Refresh", systemImage: "arrow.clockwise") { Task { await store.load() } }
+                Button(ui("Refresh"), systemImage: "arrow.clockwise") { Task { await store.load() } }
             } else {
-                Button("Add \(singular)", systemImage: "plus") { edit = Edit(original: nil) }.keyboardShortcut("n")
+                Button(ui("Add " + singular), systemImage: "plus") { edit = Edit(original: nil) }.keyboardShortcut("n")
             }
         }
         .sheet(item: $connection) { entry in
@@ -165,12 +190,12 @@ struct Library: View {
             case .exporting: PresetExport(store: store)
             }
         }
-        .alert("Install Agent Routes in \(install?.name ?? "")?", isPresented: Binding(
+        .alert(installTitle, isPresented: Binding(
             get: { install != nil }, set: { if !$0 { install = nil } }
         ), presenting: install) { host in
-            Button("Cancel", role: .cancel) {}
-            Button("Install MCP") { store.perform("install", ["host": host.id]) }
-        } message: { host in Text("This will update \(host.path).") }
+            Button(ui("Cancel"), role: .cancel) {}
+            Button(ui("Install MCP")) { store.perform("install", ["host": host.id]) }
+        } message: { host in Text(ui("This will update") + " \(host.path).") }
     }
 
     var singular: String {
@@ -202,10 +227,10 @@ struct Library: View {
             Spacer()
             if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
             if store.page == .targets && store.catalog.targets[key]?.kind == "agy" {
-                Button("Test connection…") { connection = Edit(original: key) }
-                    .accessibilityLabel("Test connection for " + title)
+                Button(ui("Test connection…")) { connection = Edit(original: key) }
+                    .accessibilityLabel(ui("Test connection for") + " " + title)
             }
-            Button("Edit…") { edit = Edit(original: key) }
+            Button(ui("Edit…")) { edit = Edit(original: key) }
         }.padding(.vertical, 6)
     }
 }
@@ -243,21 +268,21 @@ private struct RoutePreview: View {
     @State private var plan: Plan?
     @State private var loading = false
     var body: some View {
-        Section("Route preview · saved permissions") {
-            Text("Checks a sample assignment using saved permissions. It does not create a snapshot, verify login, or check or reserve quota.")
+        Section(ui("Route preview · saved permissions")) {
+            Text(ui("Checks a sample assignment using saved permissions. It does not create a snapshot, verify login, or check or reserve quota."))
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Group {
-                Picker("Route", selection: $route) {
-                    Text("Choose a route").tag("")
+                Picker(ui("Route"), selection: $route) {
+                    Text(ui("Choose a route")).tag("")
                     ForEach(store.catalog.routes.keys.sorted(), id: \.self) { Text("$" + $0) }
                 }
-                Picker("Host", selection: $host) {
+                Picker(ui("Host"), selection: $host) {
                     ForEach(hostIDs, id: \.self) { Text(Integration.label($0)) }
                 }
-                Picker("Phase", selection: $phase) {
-                    ForEach(["implement", "investigate", "review"], id: \.self) { Text($0.capitalized) }
+                Picker(ui("Phase"), selection: $phase) {
+                    ForEach(["implement", "investigate", "review"], id: \.self) { Text(uiLabel($0)).tag($0) }
                 }
-                Button("Check Route") {
+                Button(ui("Check Route")) {
                     loading = true
                     Task {
                         defer { loading = false }
@@ -269,7 +294,7 @@ private struct RoutePreview: View {
                 }.disabled(route.isEmpty)
             }.disabled(loading).onChange(of: [route, host, phase]) { plan = nil }
             if let plan {
-                Text(plan.allowed ? "Local checks passed" : "Blocked").font(.headline)
+                Text(ui(plan.allowed ? "Local checks passed" : "Blocked")).font(.headline)
                 Text(plan.summary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
         }
@@ -302,13 +327,13 @@ private struct Editor: View {
     var body: some View {
         let lookup = modelLookup
         VStack(spacing: 0) {
-            Text((original == nil ? "New " : "Edit ") + label).font(.title2.bold()).padding(.top, 22)
+            Text(ui((original == nil ? "New " : "Edit ") + label)).font(.title2.bold()).padding(.top, 22)
             Form {
                 if store.page != .projects {
                     Section {
-                        TextField(label + " ID", text: $key)
+                        TextField(ui(label + " ID"), text: $key)
                         if let original, original != key {
-                            Text(store.page == .routes ? "The command will change from $\(original) to $\(key)." : "All routes using this integration will be updated.").foregroundStyle(.secondary)
+                            Text(store.page == .routes ? ui("The command will change from") + " $\(original) " + ui("to") + " $\(key)." : ui("All routes using this integration will be updated.")).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -321,15 +346,15 @@ private struct Editor: View {
             if let issue { Text(issue).foregroundStyle(.red).padding(.horizontal).textSelection(.enabled) }
             HStack {
                 if original != nil {
-                    Button("Remove…", role: .destructive) { removing = true }
+                    Button(ui("Remove…"), role: .destructive) { removing = true }
                         .disabled(!store.loaded)
-                        .confirmationDialog("Remove this \(label.lowercased())?", isPresented: $removing) {
-                            Button("Remove", role: .destructive) { save(remove: true) }
+                        .confirmationDialog(ui("Remove this \(label.lowercased())?"), isPresented: $removing) {
+                            Button(ui("Remove"), role: .destructive) { save(remove: true) }
                         }
                 }
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") { save() }.keyboardShortcut(.defaultAction)
+                Button(ui("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(ui("Save")) { save() }.keyboardShortcut(.defaultAction)
                     .disabled(!canSave)
             }.disabled(busy).padding(20)
         }
@@ -370,36 +395,36 @@ private struct Editor: View {
     var routeFields: some View {
         Group {
             Section {
-                TextField("Display name", text: $route.name)
-                Toggle("Enabled", isOn: $route.enabled)
-                TextField("Concurrent worker limit", text: $workerLimitText)
+                TextField(ui("Display name"), text: $route.name)
+                Toggle(ui("Enabled"), isOn: $route.enabled)
+                TextField(ui("Concurrent worker limit"), text: $workerLimitText)
                 if workerLimit == nil {
-                    Text("Enter a whole number from 1 to \(Route.workerLimitRange.upperBound.formatted()).")
+                    Text(ui("Enter a whole number from 1 to") + " \(Route.workerLimitRange.upperBound.formatted()).")
                         .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                 }
                 editorNote("Extra tasks queue until a worker slot opens.")
             }
-            Section("Review") {
-                Picker("Policy", selection: $route.review_policy) {
-                    Text("Always").tag("always")
-                    Text("Manual").tag("manual")
+            Section(ui("Review")) {
+                Picker(ui("Policy"), selection: $route.review_policy) {
+                    Text(ui("Always")).tag("always")
+                    Text(ui("Manual")).tag("manual")
                 }
-                Text(route.review_policy == "manual"
+                Text(ui(route.review_policy == "manual"
                      ? "Review runs only when explicitly requested."
-                     : "The host launches a separate review after implementation.")
+                     : "The host launches a separate review after implementation."))
                     .foregroundStyle(.secondary)
-                Picker("Mode", selection: $route.review_mode) {
-                    Text("Independent").tag("independent")
-                    Text("Specialized").tag("specialized")
+                Picker(ui("Mode"), selection: $route.review_mode) {
+                    Text(ui("Independent")).tag("independent")
+                    Text(ui("Specialized")).tag("specialized")
                 }
-                Text(route.review_mode == "specialized"
+                Text(ui(route.review_mode == "specialized"
                      ? "Everyone sees the same full diff. Roles add focus without filtering files."
-                     : "Everyone reviews the full diff against the same goal.")
+                     : "Everyone reviews the full diff against the same goal."))
                     .foregroundStyle(.secondary)
             }
             routeMembers
             if !route.public_instructions.isEmpty {
-                Section("Public instructions · for reference only") {
+                Section(ui("Public instructions · for reference only")) {
                     Text(verbatim: route.public_instructions).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -410,7 +435,7 @@ private struct Editor: View {
     private var routeMembers: some View {
         let added = Set(route.members)
         let available = store.catalog.targets.keys.filter { !added.contains($0) }.sorted()
-        return Section("Integrations in assignment order") {
+        return Section(ui("Integrations in assignment order")) {
             ForEach(Array(route.members.enumerated()), id: \.element) { index, id in
                 let name = store.catalog.targets[id]?.name ?? id
                 VStack(alignment: .leading, spacing: 6) {
@@ -418,26 +443,26 @@ private struct Editor: View {
                         Text("\(index + 1).  \(name)")
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer()
-                        Button("Move Up", systemImage: "arrow.up") { route.members.swapAt(index, index - 1) }
-                            .disabled(index == 0).help("Move \(name) up")
-                            .accessibilityLabel("Move \(name) up")
-                        Button("Move Down", systemImage: "arrow.down") { route.members.swapAt(index, index + 1) }
-                            .disabled(index + 1 == route.members.count).help("Move \(name) down")
-                            .accessibilityLabel("Move \(name) down")
-                        Button("Remove", systemImage: "minus.circle") { route.removeMember(id) }
-                            .help("Remove \(name)").accessibilityLabel("Remove \(name)")
+                        Button(ui("Move Up"), systemImage: "arrow.up") { route.members.swapAt(index, index - 1) }
+                            .disabled(index == 0).help(ui("Move Up") + " · " + name)
+                            .accessibilityLabel(ui("Move Up") + " · " + name)
+                        Button(ui("Move Down"), systemImage: "arrow.down") { route.members.swapAt(index, index + 1) }
+                            .disabled(index + 1 == route.members.count).help(ui("Move Down") + " · " + name)
+                            .accessibilityLabel(ui("Move Down") + " · " + name)
+                        Button(ui("Remove"), systemImage: "minus.circle") { route.removeMember(id) }
+                            .help(ui("Remove") + " · " + name).accessibilityLabel(ui("Remove") + " · " + name)
                     }.labelStyle(.iconOnly).buttonStyle(.borderless)
                     modelRows(for: id, included: true)
                     if route.review_mode == "specialized" {
-                        Picker("Review focus", selection: Binding(
+                        Picker(ui("Review focus"), selection: Binding(
                             get: { route.review_roles[id] ?? "" },
                             set: { route.review_roles[id] = $0.isEmpty ? nil : $0 }
                         )) {
-                            Text("General").tag("")
+                            Text(ui("General review")).tag("")
                             ForEach(Route.reviewRoleOptions, id: \.self) { role in
-                                Text(role.capitalized).tag(role)
+                                Text(ui(role.capitalized)).tag(role)
                             }
-                        }.accessibilityLabel("Review focus for \(name)")
+                        }.accessibilityLabel(ui("Review focus") + " · " + name)
                     }
                     if let integration = store.catalog.targets[id], route.member_models[id] != nil || route.member_effort[id]?.isEmpty == false {
                         routeEffortOverrides(for: id, integration: integration)
@@ -477,13 +502,13 @@ private struct Editor: View {
     @ViewBuilder private func routeEffortOverrides(for id: String, integration: Integration) -> some View {
         let levels = routeLevels(id, integration)
         if invalidLevels(id, integration) {
-            Text("Check phase efforts for this model. Supported levels · " + levels.joined(separator: ", "))
+            Text(ui("Check phase efforts for this model.") + " " + ui("Supported levels") + " · " + levels.map(uiLabel).joined(separator: ", "))
                 .foregroundStyle(.secondary)
         }
-        DisclosureGroup("Route effort overrides") {
+        DisclosureGroup(ui("Route effort overrides")) {
             ForEach(Integration.Phase.allCases, id: \.self) { phase in
                 let current = route.member_effort[id]?[phase.rawValue]
-                Picker(phase.label, selection: Binding(
+                Picker(ui(phase.label), selection: Binding(
                     get: { route.member_effort[id]?[phase.rawValue] ?? "" },
                     set: { choice in
                         var overrides = route.member_effort[id] ?? [:]
@@ -491,9 +516,9 @@ private struct Editor: View {
                         route.member_effort[id] = overrides.isEmpty ? nil : overrides
                     }
                 )) {
-                    Text("Use integration effort (\(integration.effectiveEffort(for: phase)))").tag("")
+                    Text(ui("Use integration effort") + " (\(uiLabel(integration.effectiveEffort(for: phase))))").tag("")
                     if let current, !levels.contains(current) { Text(verbatim: current).tag(current) }
-                    ForEach(levels, id: \.self) { Text($0).tag($0) }
+                    ForEach(levels, id: \.self) { Text(uiLabel($0)).tag($0) }
                 }
             }
         }
@@ -504,8 +529,8 @@ private struct Editor: View {
         let levels = ModelRules.allowedLevels(for: target, choice: state.choice(for: target.model))
         return Group {
             Section {
-                TextField("Display name", text: $target.name)
-                Picker("Client", selection: Binding(get: { target.kind }, set: { kind in
+                TextField(ui("Display name"), text: $target.name)
+                Picker(ui("Client"), selection: Binding(get: { target.kind }, set: { kind in
                     guard target.kind != kind else { return }
                     target.kind = kind
                     target.proxy = "default"
@@ -518,7 +543,7 @@ private struct Editor: View {
                 }
                 if target.kind == "agy" {
                     editorNote("Antigravity runs through the standalone CLI using agy acp.")
-                    Picker("Login", selection: Binding(
+                    Picker(ui("Login"), selection: Binding(
                         get: { target.antigravityLogin },
                         set: { login in
                             guard login != target.antigravityLogin else { return }
@@ -526,8 +551,8 @@ private struct Editor: View {
                             invalidateModels(clearID: true)
                         }
                     )) {
-                        Text(Integration.AntigravityLogin.google.rawValue).tag(Integration.AntigravityLogin.google)
-                        Text(Integration.AntigravityLogin.geminiAPIKey.rawValue).tag(Integration.AntigravityLogin.geminiAPIKey)
+                        Text(ui(Integration.AntigravityLogin.google.rawValue)).tag(Integration.AntigravityLogin.google)
+                        Text(ui(Integration.AntigravityLogin.geminiAPIKey.rawValue)).tag(Integration.AntigravityLogin.geminiAPIKey)
                     }
                     if target.antigravityLogin == .google {
                         editorNote("Local sign-in files establish credential presence only. Google login is unavailable for restricted projects and worker retries.")
@@ -537,13 +562,13 @@ private struct Editor: View {
                     }
                 }
                 if target.kind == "hermes" {
-                    Toggle("Use Codex CLI login", isOn: Binding(get: { target.usesCodex }, set: { enabled in
+                    Toggle(ui("Use Codex CLI login"), isOn: Binding(get: { target.usesCodex }, set: { enabled in
                         guard enabled != target.usesCodex else { return }
                         target.codex_login = enabled
                         resetModelForClientChange()
                     }))
                     if !target.usesCodex {
-                        TextField("Hermes profile", text: Binding(get: { target.profile }, set: { profile in
+                        TextField(ui("Hermes profile"), text: Binding(get: { target.profile }, set: { profile in
                             guard profile != target.profile else { return }
                             target.profile = profile
                             invalidateModels(clearID: true)
@@ -567,25 +592,25 @@ private struct Editor: View {
             if let problem = ModelRules.modelIssue(target) { editorNote(problem) }
             reasoningFields(levels: levels)
             if target.supportsProxy { proxyFields }
-            if target.kind == "codex" { Text("Codex needs a file-backed login. The worker shell is disabled on Mac.") }
+            if target.kind == "codex" { Text(ui("Codex needs a file-backed login. The worker shell is disabled on Mac.")) }
             if target.codex_login == true {
-                Text("Hermes uses a temporary profile. Agent Routes sends model requests to OpenAI using your Codex CLI login. Enable Codex workers in Projects.")
+                Text(ui("Hermes uses a temporary profile. Agent Routes sends model requests to OpenAI using your Codex CLI login. Enable Codex workers in Projects."))
             }
         }
     }
 
     private var proxyFields: some View {
-        Section("Model connection") {
-            Picker("Network", selection: Binding(get: { target.proxyMode }, set: { mode in
+        Section(ui("Model connection")) {
+            Picker(ui("Network"), selection: Binding(get: { target.proxyMode }, set: { mode in
                 if mode != target.proxyMode { target.proxy = mode == "custom" ? "" : mode }
             })) {
-                Text("Default").tag("default")
-                Text("Direct").tag("direct")
-                Text("Proxy").tag("custom")
+                Text(ui("Default")).tag("default")
+                Text(ui("Direct")).tag("direct")
+                Text(ui("Proxy")).tag("custom")
             }.pickerStyle(.segmented)
             if target.proxyMode == "custom" {
-                TextField("Local HTTP CONNECT proxy or name", text: $customProxy,
-                          prompt: Text("http://127.0.0.1:8080 or @work")).autocorrectionDisabled()
+                TextField(ui("Local HTTP CONNECT proxy or name"), text: $customProxy,
+                          prompt: Text(ui("http://127.0.0.1:8080 or @work"))).autocorrectionDisabled()
                 editorNote("Use a local proxy without credentials. A failed connection stops the request. Recheck restricted projects after changes.")
             } else if target.proxyMode == "direct" {
                 editorNote("Connect to the configured API or company gateway directly, ignoring proxy variables.")
@@ -598,7 +623,7 @@ private struct Editor: View {
     }
 
     private func reasoningFields(levels: [String]) -> some View {
-        Section("Reasoning effort") {
+        Section(ui("Reasoning effort")) {
             if levels.isEmpty {
                 editorNote("No compatible reasoning effort is listed. Choose another model.")
             } else {
@@ -621,27 +646,27 @@ private struct Editor: View {
     }
 
     private func editorNote(_ text: String) -> some View {
-        Text(verbatim: text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(verbatim: ui(text)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private func fallbackEffort(_ label: String, value: Binding<String>, levels: [String]) -> some View {
-        Picker(label, selection: value) {
-            Text("\(value.wrappedValue) (not supported)").tag(value.wrappedValue)
-            ForEach(levels, id: \.self) { Text($0).tag($0) }
+        Picker(ui(label), selection: value) {
+            Text("\(value.wrappedValue) (" + ui("not supported") + ")").tag(value.wrappedValue)
+            ForEach(levels, id: \.self) { Text(uiLabel($0)).tag($0) }
         }
     }
 
     private func phaseEffort(_ phase: Integration.Phase, levels: [String]) -> some View {
         let fallback = phase == .implement ? target.effort : target.deep
         let override = target.phase_effort[phase.rawValue]
-        let fallbackLabel = levels.contains(fallback) ? "Use fallback (\(fallback))" : "Fallback (\(fallback), not supported)"
-        return Picker(phase.label, selection: Binding(
+        let fallbackLabel = levels.contains(fallback) ? ui("Use fallback") + " (\(uiLabel(fallback)))" : ui("Fallback") + " (\(fallback), " + ui("not supported") + ")"
+        return Picker(ui(phase.label), selection: Binding(
             get: { target.phase_effort[phase.rawValue] ?? "" },
             set: { target.phase_effort[phase.rawValue] = $0.isEmpty ? nil : $0 }
         )) {
             Text(verbatim: fallbackLabel).tag("")
-            if let override, !levels.contains(override) { Text("\(override) (not supported)").tag(override) }
-            ForEach(levels, id: \.self) { Text($0).tag($0) }
+            if let override, !levels.contains(override) { Text("\(override) (" + ui("not supported") + ")").tag(override) }
+            ForEach(levels, id: \.self) { Text(uiLabel($0)).tag($0) }
         }
     }
 
@@ -725,12 +750,12 @@ private struct Editor: View {
 
     var projectFields: some View {
         Group {
-            Section("Git repository") {
+            Section(ui("Git repository")) {
                 HStack {
-                    Text(key.isEmpty ? "Select the repository root" : key).textSelection(.enabled)
+                    Text(key.isEmpty ? ui("Select the repository root") : key).textSelection(.enabled)
                     Spacer()
                     if original == nil {
-                        Button("Choose…") {
+                        Button(ui("Choose…")) {
                             let panel = NSOpenPanel()
                             panel.canChooseDirectories = true
                             panel.canChooseFiles = false
@@ -740,14 +765,14 @@ private struct Editor: View {
                         }
                     }
                 }
-                Toggle("Restrict hosts and integrations", isOn: Binding(
+                Toggle(ui("Restrict hosts and integrations"), isOn: Binding(
                     get: { project.policy != nil },
                     set: { project.policy = $0 ? ProjectPolicy() : nil }
                 ))
                 editorNote("Workers can read a filtered repository snapshot, including non-ignored untracked files. Assigned paths limit the changes accepted in a patch. Investigation and review are read-only.")
             }
             if project.policy != nil {
-                Section("Allowed hosts · none by default") {
+                Section(ui("Allowed hosts · none by default")) {
                     ForEach(hostIDs, id: \.self) { id in
                         Toggle(Integration.label(id), isOn: Binding(get: {
                             project.policy?.hosts.contains(id) == true
@@ -757,17 +782,17 @@ private struct Editor: View {
                         }))
                     }
                 }
-                Section("Allowed integrations") {
+                Section(ui("Allowed integrations")) {
                     ForEach(recipients.keys.sorted(), id: \.self) { id in
                         if let entry = recipients[id] { recipient(id, entry) }
                     }
                 }
             } else {
-                Section("Codex can coordinate and Hermes can use custom providers") {
-                    Toggle("Antigravity host and worker", isOn: $project.allow)
+                Section(ui("Codex can coordinate and Hermes can use custom providers")) {
+                    Toggle(ui("Antigravity host and worker"), isOn: $project.allow)
                 }
-                Section("Additional hosts") { grant("host-opencode"); grant("host-zcode") }
-                Section("Additional workers") { grant("codex"); grant("opencode"); grant("zai") }
+                Section(ui("Additional hosts")) { grant("host-opencode"); grant("host-zcode") }
+                Section(ui("Additional workers")) { grant("codex"); grant("opencode"); grant("zai") }
             }
             if let original { RoutePreview(store: store, project: original) }
         }
@@ -783,7 +808,7 @@ private struct Editor: View {
         }.disabled(entry.fingerprint.isEmpty)
         if !entry.issue.isEmpty { Text(entry.issue).foregroundStyle(.secondary) }
         if let pin, pin != entry.fingerprint {
-            Button("Recipient changed or unavailable · Revoke previous grant") { project.policy?.workers[id] = nil }
+            Button(ui("Recipient changed or unavailable · Revoke previous grant")) { project.policy?.workers[id] = nil }
         }
     }
 
@@ -802,7 +827,7 @@ private struct Editor: View {
             defer { busy = false }
             guard store.loaded, baseline == store.catalog,
                   store.page != .projects || draftSession == store.session else {
-                issue = "Settings were reloaded. Reopen this editor before saving."
+                issue = ui("Settings were reloaded. Reopen this editor before saving.")
                 return
             }
             guard remove || canSave else { return }
@@ -831,8 +856,8 @@ private struct LoginItemSettings: View {
     @State private var error: String?
 
     var body: some View {
-        Section("Login") {
-            Toggle("Open Agent Routes at login", isOn: Binding(
+        Section(ui("Login")) {
+            Toggle(ui("Open Agent Routes at login"), isOn: Binding(
                 get: { status == .enabled || status == .requiresApproval },
                 set: { enabled in
                     error = nil
@@ -844,8 +869,8 @@ private struct LoginItemSettings: View {
                 }
             ))
             if status == .requiresApproval {
-                Text("Waiting for approval in System Settings.")
-                Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
+                Text(ui("Waiting for approval in System Settings."))
+                Button(ui("Open Login Items…")) { SMAppService.openSystemSettingsLoginItems() }
             }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
         }
@@ -863,25 +888,26 @@ struct Preferences: View {
     @State private var confirm = false
     var body: some View {
         Form {
-            Section("General") {
-                TextField("Application name", text: $settings.name)
-                Toggle("Keep Agent Routes in the menu bar when the window closes", isOn: $settings.tray)
-                Text("Quitting the app leaves running workers active.").foregroundStyle(.secondary)
-                Stepper("Worker timeout  ·  \(settings.timeout_minutes) min", value: $settings.timeout_minutes, in: 1...180)
+            InterfacePreferences(targets: store.catalog.targets)
+            Section(ui("General")) {
+                TextField(ui("Application name"), text: $settings.name)
+                Toggle(ui("Keep Agent Routes in the menu bar when the window closes"), isOn: $settings.tray)
+                Text(ui("Quitting the app leaves running workers active.")).foregroundStyle(.secondary)
+                Stepper(ui("Worker timeout") + "  ·  \(settings.timeout_minutes) " + ui("min"), value: $settings.timeout_minutes, in: 1...180)
                 if baseline != store.catalog {
-                    Text("Settings changed elsewhere. Reload to discard your unsaved changes.")
-                    Button("Reload Settings") { resetDraft(store.catalog) }
+                    Text(ui("Settings changed elsewhere. Reload to discard your unsaved changes."))
+                    Button(ui("Reload Settings")) { resetDraft(store.catalog) }
                 }
-                Button("Save Settings") {
+                Button(ui("Save Settings")) {
                     let draft = settings, original = baseline
                     Task {
                         guard store.loaded, original == store.catalog else {
-                            store.issue = "Settings were reloaded. Check the current values before saving."
+                            store.issue = ui("Settings were reloaded. Check the current values before saving.")
                             return
                         }
                         do {
                             try await store.save("preferences", original: "", key: "", value: draft)
-                            store.notice = "Settings saved."
+                            store.notice = ui("Settings saved.")
                         } catch is EngineDisconnected {
                             // Keep the Store warning about the unconfirmed write.
                         } catch { store.issue = error.localizedDescription }
@@ -889,22 +915,22 @@ struct Preferences: View {
                 }.disabled(!store.loaded || baseline != store.catalog)
             }
             LoginItemSettings()
-            Section("Software update") {
+            Section(ui("Software update")) {
                 LabeledContent("Agent Routes", value: Updates.current)
-                Toggle("Automatically check GitHub for updates", isOn: $updates.automatic)
+                Toggle(ui("Automatically check GitHub for updates"), isOn: $updates.automatic)
                 HStack {
-                    Text(updates.status).foregroundStyle(.secondary)
+                    Text(ui(updates.status)).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Check Now") { updates.check() }.disabled(updates.busy)
+                    Button(ui("Check Now")) { updates.check() }.disabled(updates.busy)
                     if let release = updates.available {
-                        Button("Install \(release.version)…") { confirm = true }
+                        Button(ui("Install") + " \(release.version)…") { confirm = true }
                             .disabled(updates.busy || store.snapshot.active > 0)
-                            .confirmationDialog("Install \(release.version) and restart Agent Routes?", isPresented: $confirm) {
-                                Button("Install and Restart") { updates.install(release) }
+                            .confirmationDialog(ui("Install") + " \(release.version) " + ui("and restart Agent Routes?"), isPresented: $confirm) {
+                                Button(ui("Install and Restart")) { updates.install(release) }
                             }
                     }
                 }
-                if store.snapshot.active > 0 { Text("Wait for active workers to finish before installing.").foregroundStyle(.secondary) }
+                if store.snapshot.active > 0 { Text(ui("Wait for active workers to finish before installing.")).foregroundStyle(.secondary) }
             }
         }.formStyle(.grouped)
         .onAppear { resetDraft(store.catalog) }
