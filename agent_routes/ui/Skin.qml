@@ -3,6 +3,61 @@ import QtQuick
 
 QtObject {
     property var palette: ({})
+    property string language: "en"
+    property var strings: ({})
+    property var overrides: ({})
+    property var targets: []
+    property var unbound: []
+    readonly property var assigned: {
+        const used = new Set(["self", "native", "route"].map(k => overrides[k]))
+        const result = {}, count = colors.length - 3
+        // Opening a template must not reassign the configured integrations.
+        for (const group of [targets, unbound]) {
+            const keys = group.map(id => "target:" + id)
+            for (const key of keys) used.add(overrides[key])
+            for (const key of keys) {
+                if (validIndex(overrides[key])) continue
+                const start = preferred(key)
+                for (let i = 0; i < count; ++i) {
+                    const index = 3 + (start - 3 + i) % count
+                    if (!used.has(index)) {
+                        used.add(index)
+                        result[key] = index
+                        break
+                    }
+                }
+            }
+        }
+        return result
+    }
+    readonly property var colors: strings.colors || []
+    readonly property bool dark: base.hslLightness < .5
+    function t(key) {
+        return language === "ru" ? strings.ru?.[key] ?? key : key
+    }
+    function label(key) {
+        return t(strings.labels?.[key] ?? key)
+    }
+    function swatch(i) {
+        const c = colors[i]
+        return c ? (dark ? c.dark : c.light) : accent
+    }
+    function validIndex(i) { return Number.isInteger(i) && i >= 0 && i < colors.length }
+    function colorIndex(key) {
+        const saved = overrides[key]
+        if (validIndex(saved)) return saved
+        const role = ["self","native","route"].indexOf(key)
+        if (role >= 0) return role
+        return assigned[key] ?? preferred(key)
+    }
+    function preferred(key) {
+        let hash = 0
+        for (let i = 0; i < key.length; ++i) hash = (hash * 67 + key.charCodeAt(i)) >>> 0
+        return 3 + hash % Math.max(1, colors.length - 3)
+    }
+    function tint(key) {
+        return swatch(colorIndex(key))
+    }
     readonly property SystemPalette platform: SystemPalette {}
     readonly property color base: palette.surface ?? platform.window
     readonly property color rail: palette.surfaceContainerLow ?? Qt.tint(base, alpha(ink, .025))
@@ -26,16 +81,16 @@ QtObject {
             String(Math.floor(s/60) % 60).padStart(2,"0") + ":" + String(s % 60).padStart(2,"0")
     }
     function roleLabel(role) {
-        return typeof role === "string" ? role.charAt(0).toUpperCase() + role.slice(1) : ""
+        return typeof role === "string" ? t(role.charAt(0).toUpperCase() + role.slice(1)) : ""
     }
     function action(name) {
-        return ({read:"Read", edit:"Edit", write:"Write", execute:"Run", mcp:"MCP call",
-            search:"Search", move:"Move", delete:"Delete", fetch:"Fetch", think:"Think"})[name] || "Tool"
+        return t(({read:"Read", edit:"Edit", write:"Write", execute:"Run", mcp:"MCP call",
+            search:"Search", move:"Move", delete:"Delete", fetch:"Fetch", think:"Think"})[name] || "Tool")
     }
     function state(w) {
-        return ({queued:"Queued", preparing:"Preparing", connecting:"Connecting",
+        return t(({queued:"Queued", preparing:"Preparing", connecting:"Connecting",
             done:"Done", failed:"Failed", cancelled:"Cancelled", interrupted:"Interrupted"})[w.state]
-            || ({implement:"Coding", review:"Reviewing", investigate:"Investigating"})[w.phase] || "Working"
+            || ({implement:"Coding", review:"Reviewing", investigate:"Investigating"})[w.phase] || "Working")
     }
     function symbol(w, now) {
         if (!w.live) return w.state || "branch"

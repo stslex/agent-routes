@@ -18,10 +18,10 @@ Item {
     readonly property var events: detail.steps || []
     readonly property var findings: detail.findings ? Array.from(detail.findings) : []
     readonly property var findingDecisions: [
-        { key: "unchecked", label: "Unchecked" },
-        { key: "confirmed", label: "Confirmed" },
-        { key: "duplicate", label: "Duplicate" },
-        { key: "false_positive", label: "False positive" }
+        { key: "unchecked", label: Skin.t("Unchecked") },
+        { key: "confirmed", label: Skin.t("Confirmed") },
+        { key: "duplicate", label: Skin.t("Duplicate") },
+        { key: "false_positive", label: Skin.t("False positive") }
     ]
     property double now: Date.now()/1000
     property string pendingStop: ""
@@ -36,9 +36,9 @@ Item {
     readonly property bool canShowRetryPreview: row.state === "failed" && !row.live
     readonly property bool showReviewMeta: row.phase === "review"
     readonly property string reviewMetaText: {
-        const role = Skin.roleLabel(row.review_role) || "General"
+        const role = Skin.roleLabel(row.review_role) || (Skin.language === "ru" ? Skin.t("General review") : "General")
         const size = formatBytes(row.diff_bytes)
-        return role + "  ·  Full diff" + (size ? " (" + size + ")" : "")
+        return role + "  ·  " + Skin.t("Full diff") + (size ? " (" + size + ")" : "")
     }
     function formatBytes(value) {
         if (typeof value !== "number" || !isFinite(value) || value < 0) return ""
@@ -120,20 +120,20 @@ Item {
         Type {
             id: listTitle
             x: 21; y: 22; width: Math.max(0, activityToolbar.x - x - 8)
-            text: "Activity"; font.pixelSize: 21; font.weight: Font.DemiBold
+            text: Skin.t("Activity"); font.pixelSize: 21; font.weight: Font.DemiBold
         }
         Row {
             id: activityToolbar
             anchors.right: parent.right; anchors.rightMargin: 16; y: 21; spacing: 10
             Type {
                 height: analyticsBtn.height
-                text: view.app.running ? view.app.running + " live" : "Idle"; caps: true
+                text: view.app.running ? view.app.running + " " + Skin.t("live") : Skin.t("Idle"); caps: true
                 color: view.app.running ? Skin.accent : Skin.quiet
             }
             Button {
                 id: analyticsBtn
                 objectName: "open-analytics"
-                text: "Analytics"
+                text: Skin.t("Analytics")
                 implicitHeight: 28; padding: 8
                 onClicked: view.app.openAnalytics()
             }
@@ -148,7 +148,7 @@ Item {
             Column {
                 id: stack
                 width: feed.width
-                Type { visible: !view.rows.length; x: 21; height: 65; color: Skin.quiet; text: "No runs yet" }
+                Type { visible: !view.rows.length; x: 21; height: 65; color: Skin.quiet; text: Skin.t("No runs yet") }
                 Repeater {
                     model: view.rows.length
                     delegate: Column {
@@ -163,7 +163,7 @@ Item {
                             Type {
                                 x: 21; y: 6; height: 36; caps: true
                                 objectName: "activity-group-" + group.index
-                                text: !group.task.live ? "Recent" : !view.queuedCount ? "Running"
+                                text: !group.task.live ? Skin.t("Recent") : !view.queuedCount ? Skin.t("Running")
                                     : (view.app.running - view.queuedCount) + " running · " + view.queuedCount + " queued"
                             }
                             Type {
@@ -207,8 +207,8 @@ Item {
                                 font.pixelSize: 11; color: item.chosen ? Skin.quiet : Skin.muted
                                 readonly property string worker: (group.task.name || "") + " " + (group.task.worker ?? "") +
                                     (group.task.review_role ? " · " + Skin.roleLabel(group.task.review_role) : "")
-                                text: group.queued ? "Queued   ·   " + worker :
-                                    group.task.proposal === "pending" && !group.task.locked && group.task.state === "done" ? "Skill to review" :
+                                text: group.queued ? Skin.t("Queued") + "   ·   " + worker :
+                                    group.task.proposal === "pending" && !group.task.locked && group.task.state === "done" ? Skin.t("Skill to review") :
                                     worker + "   ·   " + Skin.state(group.task)
                             }
                             Type {
@@ -235,17 +235,17 @@ Item {
             anchors.centerIn: parent; spacing: 15; width: parent.width-68
             visible: !view.current
             ActivityGlyph { ink: Skin.accent; width: 36; height: width }
-            Type { text: "Your first run"; font.pixelSize: 24; font.weight: Font.DemiBold }
+            Type { text: Skin.t("Your first run"); font.pixelSize: 24; font.weight: Font.DemiBold }
             Type {
                 width: parent.width; color: Skin.quiet; wrapMode: Text.Wrap
                 lineHeight: 1.4
-                text: "Choose a repository in Projects, then call a route by name from a connected host."
+                text: Skin.t("Choose a repository in Projects, then call a route by name from a connected host.")
             }
             Type {
                 width: parent.width; mono: true; color: Skin.accent; wrapMode: Text.Wrap
                 text: Object.keys(view.app.cfg.routes).filter(k=>view.app.cfg.routes[k].enabled).map(k=>"$"+k).join("    ")
             }
-            Button { text: "Open projects"; onClicked: view.app.page = 3 }
+            Button { text: Skin.t("Open projects"); onClicked: view.app.page = 3 }
         }
         Item {
             id: sheet
@@ -280,7 +280,7 @@ Item {
                     visible: view.canStopWorker
                     width: Math.min(implicitWidth, controls.width)
                     focusPolicy: Qt.StrongFocus
-                    text: view.queued ? (danger ? "Confirm cancellation" : "Cancel queued worker")
+                    text: view.queued ? (danger ? Skin.t("Confirm cancellation") : Skin.t("Cancel queued worker"))
                         : (danger ? "Confirm stop worker" : "Stop worker")
                     danger: view.pendingStop === "stop"
                     Accessible.description: view.queued ? "Cancels only the selected queued worker."
@@ -293,18 +293,18 @@ Item {
                     visible: view.canStopRun
                     width: Math.min(implicitWidth, controls.width)
                     focusPolicy: Qt.StrongFocus
-                    text: danger ? "Confirm stop all workers in this run" : "Stop all workers in this run"
+                    text: danger ? Skin.t("Confirm stop all workers in this run") : Skin.t("Stop all workers in this run")
                     danger: view.pendingStop === "stopRun"
                     Accessible.description: "Stops running workers and cancels queued workers in the selected run."
                     onClicked: view.requestStop("stopRun")
                 }
                 Button {
                     visible: !!view.pendingStop
-                    text: view.queued && view.pendingStop === "stop" ? "Keep worker" : "Cancel stop"; plain: true
+                    text: view.queued && view.pendingStop === "stop" ? Skin.t("Keep worker") : Skin.t("Cancel stop"); plain: true
                     focusPolicy: Qt.StrongFocus
                     onClicked: controls.dismissStop()
                 }
-                Button { visible: !!view.detail.changed?.length; text: "Copy patch path"
+                Button { visible: !!view.detail.changed?.length; text: Skin.t("Copy patch path")
                     onClicked: view.run("copy") }
             }
             Type {
@@ -318,7 +318,7 @@ Item {
                 id: sub
                 y: title.y + title.height + 8; width: parent.width; showFull: true
                 text: [view.row.name,view.row.model,(view.row.effort || "").toUpperCase(),
-                       view.row.confirmed ? "Confirmed" : "Requested"].filter(Boolean).join("   ·   ")
+                       view.row.confirmed ? Skin.t("Confirmed") : Skin.t("Requested")].filter(Boolean).join("   ·   ")
                 color: Skin.quiet; font.pixelSize: 12
             }
             Item {
@@ -334,7 +334,7 @@ Item {
                 Type {
                     objectName: "workerState"
                     x: 36; y: 15; width: parent.width*.44; font.weight: Font.Medium
-                    text: view.queued ? "Queued" : Skin.state(view.row) + "   " +
+                    text: view.queued ? Skin.t("Queued") : Skin.state(view.row) + "   " +
                         Skin.duration(view.row.live ? view.now-view.row.started : view.row.duration || 0)
                 }
                 Type {
@@ -358,7 +358,7 @@ Item {
                     visible: view.queued
                     x: 36; y: workerProgress.y + workerProgress.height + 4; width: parent.width - x
                     font.pixelSize: 11; color: Skin.quiet; wrapMode: Text.Wrap
-                    text: "Waiting for a worker slot"
+                    text: Skin.t("Waiting for a worker slot")
                     Accessible.role: Accessible.StaticText
                     Accessible.name: text
                 }
@@ -369,14 +369,14 @@ Item {
                     y: workerProgress.y + workerProgress.height + 4; width: parent.width
                     font.pixelSize: 11; color: Skin.error; wrapMode: Text.Wrap
                     maximumLineCount: 2; elide: Text.ElideRight; showFull: true
-                    text: "Incomplete review" + (view.detail.missingReviewers ? " · Missing: " + view.detail.missingReviewers : "")
+                    text: Skin.t("Incomplete review") + (view.detail.missingReviewers ? " · " + Skin.t("Missing") + " · " + view.detail.missingReviewers : "")
                     Accessible.role: Accessible.StaticText
                     Accessible.name: text
                 }
                 Type {
                     id: usage; objectName: "workerContext"; anchors.right: parent.right; y: 15
                     font.pixelSize: 11; color: Skin.quiet
-                    text: view.row.size ? "Context   " + Number(view.row.used).toLocaleString(Qt.locale("en_US"),"f",0)
+                    text: view.row.size ? Skin.t("Context") + "   " + Number(view.row.used).toLocaleString(Qt.locale("en_US"),"f",0)
                         + " / " + Number(view.row.size).toLocaleString(Qt.locale("en_US"),"f",0) : "Context unavailable"
                 }
                 Row {
@@ -398,7 +398,7 @@ Item {
                         : queueNote.visible ? queueNote.y + queueNote.height + 8
                         : Math.max(60, workerProgress.y + workerProgress.height + 6)
                     font.pixelSize: 11; color: Skin.quiet
-                    text: "Tokens"
+                    text: Skin.t("Tokens")
                 }
                 Type {
                     id: tokensSummary
@@ -413,7 +413,7 @@ Item {
                     visible: view.showReviewMeta
                     y: tokensSummary.y + tokensSummary.height + 6
                     font.pixelSize: 11; color: Skin.quiet
-                    text: "Review"
+                    text: Skin.t("Review")
                 }
                 Type {
                     id: reviewMeta
@@ -436,7 +436,7 @@ Item {
                         required property string modelData
                         objectName: "tab-" + ["timeline","report","draft"][tab.index]
                         visible: index === 0 || (index === 1 ? view.detail.report !== undefined : !!view.detail.draft)
-                        text: modelData; plain: view.tab !== index
+                        text: Skin.t(modelData); plain: view.tab !== index
                         onClicked: {
                             view.tab = index
                             if (index === 1) view.inspectRevision += 1
@@ -458,7 +458,7 @@ Item {
                 clip: true; boundsBehavior: Flickable.StopAtBounds
                 activeFocusOnTab: true
                 Accessible.role: Accessible.Pane
-                Accessible.name: "Worker details"
+                Accessible.name: Skin.t("Worker details")
                 Keys.onPressed: event => {
                     if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
                         const step = event.key === Qt.Key_PageUp ? -scroll.height : scroll.height
@@ -484,7 +484,7 @@ Item {
                             visible: view.canShowRetryPreview
                             width: Math.min(implicitWidth, parent.width)
                             focusPolicy: Qt.StrongFocus
-                            text: view.showsRetryPreview ? "Hide retry preview" : "Retry worker"
+                            text: view.showsRetryPreview ? Skin.t("Hide retry preview") : Skin.t("Retry worker")
                             Accessible.description: view.showsRetryPreview ? "Hides the eligibility and scope preview."
                                 : "Shows the eligibility and scope preview without starting a retry."
                             onClicked: view.showsRetryPreview = !view.showsRetryPreview
@@ -504,7 +504,7 @@ Item {
                             objectName: "attemptSummary"
                             visible: !!view.detail.attemptSummary
                             width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
-                            text: view.detail.attemptSummary ? "Attempt details\n" + view.detail.attemptSummary : ""
+                            text: view.detail.attemptSummary ? Skin.t("Attempt details") + "\n" + view.detail.attemptSummary : ""
                             Accessible.role: Accessible.StaticText
                             Accessible.name: text
                         }
@@ -538,21 +538,22 @@ Item {
                                     id: outcome; anchors.right: parent.right; height: parent.height
                                     font.pixelSize: 11; color: tick.event.state === "failed" ? Skin.error : tick.index ? Skin.muted : Skin.accent
                                     text: ({completed:"Done", failed:"Failed", cancelled:"Cancelled", in_progress:"Started",
-                                           running:"Started", pending:"Queued"})[tick.event.state] || ""
+                                           running:"Started", pending:Skin.t("Queued")})[tick.event.state] || ""
                                 }
                             }
                         }
                         Type {
                             visible: view.detail.total > view.events.length
                             x: 24; height: 32; color: Skin.quiet; font.pixelSize: 12
-                            text: "Showing the latest " + view.events.length + " of " + view.detail.total + " events"
+                            text: Skin.language === "ru" ? "Последние события · " + view.events.length + " из " + view.detail.total
+                                : "Showing the latest " + view.events.length + " of " + view.detail.total + " events"
                         }
                         Item {
                             width: parent.width; height: 38
                             Rectangle { x: 6; width: 1; color: Skin.hair; height: 19; visible: view.events.length > 0 }
                             Rectangle { x: 2; y: 15; width: 9; height: 9; radius: 5; color: Skin.paper; border.color: Skin.muted }
                             Type { x: 24; height: parent.height; color: Skin.muted; mono: true; width: parent.width - 24
-                                text: (view.row.started_at ? "Worker started   " : "Run created   ") +
+                                text: (Skin.t(view.row.started_at ? "Worker started" : "Run created") + "   ") +
                                     Qt.locale("en_US").toString(new Date((view.row.started || 0)*1000), "MMM d, yyyy   HH:mm:ss") }
                         }
                     }
@@ -577,7 +578,7 @@ Item {
                         objectName: "review-findings"
                         visible: view.tab === 1 && view.row.phase === "review" && !view.progress.locked && view.findings.length > 0
                         width: parent.width; spacing: 8
-                        Type { caps: true; color: Skin.quiet; text: "Review findings" }
+                        Type { caps: true; color: Skin.quiet; text: Skin.t("Review findings") }
                         Repeater {
                             model: view.findings
                             delegate: Rectangle {
@@ -643,8 +644,8 @@ Item {
                 visible: view.tab === 2 && !!view.detail.draft
                 anchors.bottom: parent.bottom; anchors.bottomMargin: 15; anchors.right: parent.right
                 spacing: 10
-                Button { text: "Dismiss"; onClicked: view.run("reject") }
-                Button { text: "Save to Hermes"; primary: true; onClicked: view.run("accept") }
+                Button { text: Skin.t("Dismiss"); onClicked: view.run("reject") }
+                Button { text: Skin.t("Save to Hermes"); primary: true; onClicked: view.run("accept") }
             }
         }
     }

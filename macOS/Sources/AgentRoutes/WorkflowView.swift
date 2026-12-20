@@ -1,8 +1,13 @@
 import AppKit
+import Combine
 import SwiftUI
 
-struct WorkflowView: View {
-    @ObservedObject var store: Store
+@MainActor struct WorkflowView: View {
+    // Activity publishes every second. Only catalog and session changes matter here.
+    let store: Store
+    @State var session: UUID?
+    @State var catalog = Catalog()
+    @State var section = 0
     @Environment(\.dismiss) private var dismiss
     @State var document = WorkflowHistory()
     @State var project = ""
@@ -10,8 +15,8 @@ struct WorkflowView: View {
     @State var rename = ""
     @State var source = ""
     @State var replacing: String?
-    @State var pointer: CGPoint?
-    @State var zoom: CGFloat = 1
+    @State var opened = 0
+    @State var boardControls = BoardControls()
     @State var tab = "Graph"
     @State var output = ""
     @State var busy = false
@@ -38,23 +43,24 @@ struct WorkflowView: View {
     let levels = ["low", "medium", "high", "xhigh", "max", "default"]
     let phases = ["investigate", "implement", "review"]
     var nodes: [WorkflowStep] { document.value.graph.nodes }
-    var targets: [String] { store.catalog.targets.keys.sorted() }
+    var targets: [String] { catalog.targets.keys.sorted() }
     var step: WorkflowStep? { nodes.first { $0.id == selected } }
 
-    private func select(_ id: String) {
+    func select(_ id: String) {
+        if selected != id { source = ""; replacing = nil }
         selected = id
         rename = id
     }
 
     func routeModel(_ key: String) -> String {
-        let base = store.catalog.targets[key]?.model ?? "unbound"
-        let routes = policy.routes.compactMap { store.catalog.routes[$0] }.filter { $0.members.contains(key) }
+        let base = catalog.targets[key]?.model ?? ui("Unbound")
+        let routes = policy.routes.compactMap { catalog.routes[$0] }.filter { $0.members.contains(key) }
         let ids = routes.map { $0.member_models[key] ?? base }
         return ids.isEmpty ? base : Set(ids).sorted().joined(separator: " / ")
     }
 
     func label(_ key: String, node: WorkflowStep? = nil) -> String {
-        guard let t = store.catalog.targets[key] else { return "\(key) · unbound" }
+        guard let t = catalog.targets[key] else { return key + " · " + ui("Unbound") }
         let model = node?.models?[key] ?? policy.targets[key]?.model ?? routeModel(key)
         return "\(key) · \(model) / \(t.kind)"
     }
@@ -107,30 +113,32 @@ struct WorkflowView: View {
                     template = args["text"] as? String ?? ""
                     slots = info.slots
                     bindings = slots.map { _ in "" }
-                    output = "\(info.count) nodes · choose local integrations"
+                    output = "\(info.count) " + ui("nodes · choose local integrations")
                 case "load", "demo", "transfer":
                     let decoded = try decoder.decode(WorkflowDocument.self, from: data)
                     document.edit { $0 = decoded }
                     select(nodes.first?.id ?? "")
-                    zoom = 0.8
+                    section = 0
+                    source = ""; replacing = nil
+                    opened += 1
                     tab = "Graph"
                     accepted = []; choices = [:]
-                    output = action == "transfer" ? "Fill in outcomes, acceptance criteria and patch paths." : "Opened " + decoded.graph.id
+                    output = action == "transfer" ? ui("Fill in outcomes, acceptance criteria and patch paths.") : ui("Opened") + " " + decoded.graph.id
                 case "instructions":
                     let info = try decoder.decode([String: String].self, from: data)
                     instructions = (info["skill"] ?? "") + (info["fragment"] ?? "")
                 case "attach", "detach", "install", "uninstall":
-                    output = "Updated local Codex instructions. Restart Codex."
+                    output = ui("Updated local Codex instructions. Restart Codex.")
                 case "export":
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
-                    output = "Copied portable template."
+                    output = ui("Copied portable template.")
                 case "check", "structure":
                     simulation = try decoder.decode(WorkflowSimulation.self, from: data)
-                    output = simulation?.notice ?? "Valid against the approved policy · no workers started"
+                    output = ui(simulation?.notice ?? "Valid against the approved policy · no workers started")
                 case "delivery-panel":
                     delivery = try decoder.decode(DeliverySummary.self, from: data)
-                    output = "Checked locally"
+                    output = ui("Checked locally")
                 case "quota-refresh":
                     let result = try decoder.decode(WorkflowQuota.self, from: data)
                     try await loadOverview(reset: false)
@@ -147,7 +155,7 @@ struct WorkflowView: View {
                 default:
                     proposal = nil
                     try await loadOverview(reset: ["confirm-policy", "pause", "resume", "revoke"].contains(action))
-                    output = action == "save" ? "Saved locally" : "Updated locally"
+                    output = ui(action == "save" ? "Saved locally" : "Updated locally")
                 }
             } catch {
                 if action == "delivery-panel" { delivery = nil }
@@ -156,267 +164,69 @@ struct WorkflowView: View {
         }
     }
 
-    private func connect(_ id: String) {
-        guard !source.isEmpty && id != source else { return }
-        document.edit { $0.link(source, to: id, replacing: replacing) }
-        source = ""
-        replacing = nil
-        select(id)
-    }
-
-    private func card(_ node: WorkflowStep) -> some View {
-        let p = document.value.point(node.id)
-        return HStack {
-            Button { connect(node.id) } label: {
-                Circle().fill(Color.accentColor).frame(width: 14, height: 14)
-            }.buttonStyle(.plain).accessibilityLabel("Connect to " + node.id)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(node.id).bold().lineLimit(1)
-                Text(node.outcome).lineLimit(1)
-                Text(node.phase + " · " + node.owners.joined(separator: " / ")).lineLimit(1).foregroundStyle(.secondary)
-                if let models = node.models {
-                    Text(verbatim: node.alternatives.compactMap { models[$0] }.joined(separator: " / "))
-                        .font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture { select(node.id) }
-            .gesture(DragGesture(coordinateSpace: .named("workflow-board")).onEnded { v in
-                document.edit {
-                    $0.layout[node.id] = [max(8, Int(p.x + v.translation.width)),
-                                          max(8, Int(p.y + v.translation.height))]
-                }
-            })
-            Circle().fill(Color.accentColor).frame(width: 14, height: 14)
-                .accessibilityLabel("Connect from " + node.id)
-                .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("workflow-board"))
-                    .onChanged { event in
-                        if source != node.id { replacing = nil }
-                        source = node.id
-                        pointer = event.location
-                    }.onEnded { event in
-                        pointer = nil
-                        if let target = nodes.first(where: { n in
-                            let b = document.value.point(n.id)
-                            return abs(b.x + 7 - event.location.x) < 22 && abs(b.y + 42 - event.location.y) < 22
-                        }) { connect(target.id) }
-                    })
-        }
-        .frame(width: 198, height: 84)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected == node.id ? Color.accentColor : Color.secondary.opacity(0.35)).allowsHitTesting(false))
-        .position(x: p.x + 99, y: p.y + 42)
-    }
-
     private var board: some View {
-        let width = (nodes.map { document.value.point($0.id).x }.max() ?? 0) + 225
-        let height = (nodes.map { document.value.point($0.id).y }.max() ?? 0) + 108
-        return GeometryReader { frame in
-            VStack {
-                HStack {
-                    Button("+ Node") {
-                        let new = WorkflowStep(id: "task-" + UUID().uuidString.lowercased().prefix(8), outcome: "", acceptance: "")
-                        document.edit { $0.graph.nodes.append(new) }
-                        select(new.id)
-                    }
-                    Button("Undo") { document.undo(); select(nodes.first?.id ?? "") }.disabled(document.past.isEmpty)
-                    Button("Redo") { document.redo(); select(nodes.first?.id ?? "") }.disabled(document.future.isEmpty)
-                    Button("Reset") { document.edit { $0.layout = [:] } }
-                    Button("−") { zoom = max(0.05, zoom / 1.2) }
-                    Button("+") { zoom = min(3, zoom * 1.2) }
-                    Button("Fit") { zoom = min(frame.size.width / width, (frame.size.height - 70) / height, 1) }
-                }
-                Text(source.isEmpty ? "Connect right port to left port" : "Choose destination for " + source)
-                    .foregroundStyle(.secondary)
-                ScrollView([.horizontal, .vertical]) {
-                    ZStack(alignment: .topLeading) {
-                        Canvas { context, _ in
-                            var lines = Path()
-                            for n in nodes {
-                                for key in n.requires {
-                                    let a = document.value.point(key)
-                                    let b = document.value.point(n.id)
-                                    lines.move(to: CGPoint(x: a.x + 191, y: a.y + 42))
-                                    lines.addCurve(to: CGPoint(x: b.x + 7, y: b.y + 42),
-                                                   control1: CGPoint(x: a.x + 260, y: a.y + 42),
-                                                   control2: CGPoint(x: b.x - 60, y: b.y + 42))
-                                    lines.move(to: CGPoint(x: b.x - 9, y: b.y + 36))
-                                    lines.addLine(to: CGPoint(x: b.x, y: b.y + 42))
-                                    lines.addLine(to: CGPoint(x: b.x - 9, y: b.y + 48))
-                                }
-                            }
-                            if let pointer {
-                                let a = document.value.point(source)
-                                lines.move(to: CGPoint(x: a.x + 191, y: a.y + 42))
-                                lines.addLine(to: pointer)
-                            }
-                            context.stroke(lines, with: .color(.accentColor), lineWidth: 2)
-                        }
-                        ForEach(nodes) { node in card(node) }
-                    }
-                    .frame(width: width, height: height)
-                    .coordinateSpace(name: "workflow-board")
-                    .scaleEffect(zoom, anchor: .topLeading)
-                    .frame(width: width * zoom, height: height * zoom, alignment: .topLeading)
-                }
-            }
-        }
-    }
-
-    private func change(_ update: (inout WorkflowStep) -> Void) {
-        guard var node = step else { return }
-        update(&node)
-        node.reconcileAlternatives()
-        if node.phase != "review" || !node.requires.contains(node.reviews ?? "") { node.reviews = nil }
-        document.edit { $0.replace(selected, with: node) }
-    }
-
-    private func field<T>(_ path: WritableKeyPath<WorkflowStep, T>, _ fallback: T) -> Binding<T> {
-        Binding(get: { step?[keyPath: path] ?? fallback }, set: { v in change { $0[keyPath: path] = v } })
-    }
-
-    private func paths(_ path: WritableKeyPath<WorkflowStep, [String]>) -> Binding<String> {
-        Binding(get: { step?[keyPath: path].joined(separator: ",") ?? "" }, set: { v in
-            change { $0[keyPath: path] = v.isEmpty ? [] : v.components(separatedBy: ",") }
-        })
-    }
-
-    @ViewBuilder private func alternatives(_ node: WorkflowStep) -> some View {
-        Section("Integrations · pick a model to add an alternative") {
-            ForEach(Array(Set(targets + node.alternatives)).sorted(), id: \.self) { key in
-                let included = node.alternatives.contains(key)
-                let fallback = policy.targets[key]?.model.map { "Use policy · " + $0 } ?? "Use route · " + routeModel(key)
-                VStack(alignment: .leading) {
-                    Toggle((store.catalog.targets[key]?.name ?? "Unbound") + " · " + key,
-                           isOn: Binding(get: { included }, set: { on in
-                        change { n in
-                            if on { n.chooseModel("", for: key) }
-                            else { n.alternatives.removeAll { $0 == key } }
-                        }
-                    }))
-                    if store.catalog.targets[key] != nil {
-                        quotaLabel(key)
-                        InlineModels(choices: listings[key]?.choices ?? [], selected: node.models?[key] ?? "",
-                                     inheritLabel: fallback, included: included) { id in
-                            change { $0.chooseModel(id, for: key) }
-                        }
-                    }
-                }
-            }
-            if node.owners.contains("route") { effort(field(\.effort, "inherit"), field(\.levels, [])) }
-        }
-    }
-
-    private var side: some View {
-        Form {
-            TextField("Template ID", text: Binding(get: { document.value.graph.id }, set: { v in
-                document.edit { $0.graph.id = v }
-            }))
-            Picker("Node", selection: Binding(get: { selected }, set: select)) {
-                Text("Choose…").tag("")
-                ForEach(nodes) { Text($0.id).tag($0.id) }
-            }
-            if let node = step {
-                HStack {
-                    TextField("ID", text: $rename)
-                    Button("Rename") {
-                        guard !nodes.contains(where: { $0.id == rename }),
-                              rename.range(of: "^[a-z][a-z0-9-]{0,39}$", options: .regularExpression) != nil
-                        else { output = "Choose a unique lowercase ID."; return }
-                        change { $0.id = rename }
-                        select(rename)
-                    }.disabled(rename == selected)
-                    Button("Remove", role: .destructive) {
-                        document.edit { $0.replace(selected, with: nil) }
-                        select(nodes.first?.id ?? "")
-                    }
-                }
-                Picker("Phase", selection: field(\.phase, "investigate")) {
-                    ForEach(phases, id: \.self) { Text($0) }
-                }
-                TextField("Expected result", text: field(\.outcome, ""), axis: .vertical)
-                TextField("Acceptance criteria", text: field(\.acceptance, ""), axis: .vertical)
-                Toggle("Optional", isOn: field(\.optional, false))
-                Section("Allowed owners") {
-                    checks(["self", "native", "route"], field(\.owners, []))
-                }
-                alternatives(node)
-                Section("Requires accepted results") {
-                    checks(nodes.map(\.id).filter { $0 != selected }, field(\.requires, []))
-                    if node.phase == "review" {
-                        Picker("Review of", selection: Binding(get: { step?.reviews ?? "" }, set: { id in
-                            change { n in
-                                n.reviews = id
-                                if !id.isEmpty && !n.requires.contains(id) { n.requires.append(id) }
-                            }
-                        })) {
-                            Text("Choose…").tag("")
-                            ForEach(nodes.filter { $0.id != selected }) { Text($0.id).tag($0.id) }
-                        }
-                    }
-                    ForEach(node.requires, id: \.self) { key in
-                        HStack {
-                            Text(key + " → " + selected)
-                            Button("Reconnect") { source = key; replacing = selected }
-                            Button("Delete") { document.edit { $0.link(key, to: nil, replacing: selected) } }
-                        }
-                    }
-                }
-                Section("Relative paths separated by commas") {
-                    TextField("Read hints", text: paths(\.reads))
-                    if node.phase == "implement" || !node.writes.isEmpty {
-                        TextField("Patch paths", text: paths(\.writes))
-                    }
-                }
-            }
-        }.formStyle(.grouped).frame(width: 380)
+        WorkflowBoard(document: $document, selected: $selected, rename: $rename, source: $source,
+                      replacing: $replacing, section: $section, opened: opened, controls: boardControls)
     }
 
     var body: some View {
         VStack(alignment: .leading) {
             HStack {
-                Picker("Project", selection: $project) {
-                    Text("Choose a root").tag("")
-                    ForEach(store.catalog.projects.keys.sorted(), id: \.self) { Text($0) }
+                Picker(ui("Project"), selection: $project) {
+                    Text(ui("Choose a root")).tag("")
+                    ForEach(catalog.projects.keys.sorted(), id: \.self) { Text($0) }
                 }.onChange(of: project) { _, _ in
                     delivery = nil
                     document = WorkflowHistory()
+                    opened += 1
                     select("")
-                    tab = "Graph"; source = ""; replacing = nil; overview = nil; inspection = nil
+                    tab = "Graph"; section = 0; source = ""; replacing = nil; overview = nil; inspection = nil
                     proposal = nil; recipient = ""; template = ""; accepted = []; choices = [:]
                     first = ""; second = ""; confirm = ""; output = ""
                     if !project.isEmpty { request("overview") }
                 }
-                Button("Android demo") { request("demo") }
-                Button("Open") { request("load") }.disabled(project.isEmpty)
-                Button("Save") { request("save") }.disabled(project.isEmpty)
-                Button("Close") { dismiss() }
+                Text(ui("Template ID")).foregroundStyle(.secondary)
+                TextField(ui("Template ID"), text: Binding(get: { document.value.graph.id }, set: { v in
+                    document.edit { $0.graph.id = v }
+                })).frame(width: 128)
+                Button(ui("Android demo")) { request("demo") }
+                Button(ui("Open")) { request("load") }.disabled(project.isEmpty)
+                Button(ui("Save")) { request("save") }.disabled(project.isEmpty)
+                Button(ui("Close")) { dismiss() }
             }
-            Picker("Workflow", selection: $tab) {
-                ForEach(["Graph", "Check plan", "Policy", "Runs", "Recipes", "Transfer", "Host"], id: \.self) { Text($0) }
+            Picker(ui("Workflow"), selection: $tab) {
+                ForEach(["Graph", "Check plan", "Policy", "Runs", "Recipes", "Transfer", "Host"], id: \.self) { Text(ui($0)).tag($0) }
             }.pickerStyle(.segmented).labelsHidden()
-            Text("Workers read the full filtered tree including untracked files. Paths limit patches only. Shared ChatGPT quota for Codex login. Native by host instruction.")
+            Text(ui("Workers read the full filtered tree including untracked files. Paths limit patches only. Shared ChatGPT quota for Codex login. Native by host instruction."))
                 .foregroundStyle(.secondary)
             if tab == "Graph" {
-                HStack { board; side }
+                HStack(alignment: .top, spacing: 16) { board; Divider(); inspector }
             } else {
                 tools
             }
             Text(output).textSelection(.enabled).lineLimit(4)
         }
         .padding(20).frame(minWidth: 1000, minHeight: 680).disabled(busy)
-        .task(id: store.session) {
-            do { listings = try await store.engine.call("modelOptions", session: store.session) }
-            catch { output = error.localizedDescription }
+        .onReceive(store.$catalog.removeDuplicates()) { if catalog != $0 { catalog = $0 } }
+        .onReceive(store.$session.removeDuplicates()) { if session != $0 { session = $0 } }
+        .task(id: session) {
+            guard let session else { return }
+            do {
+                let rows: [String: ModelDiscovery] = try await store.engine.call("modelOptions", session: session)
+                if !Task.isCancelled { listings = rows }
+            } catch { if !Task.isCancelled { output = error.localizedDescription } }
         }
         .onChange(of: tab) { _, _ in delivery = nil }
+        .onChange(of: nodes.flatMap(\.alternatives), initial: true) { _, ids in
+            InterfaceSettings.shared.assignWorkflowColors(to: ids)
+        }
+        .onDisappear { InterfaceSettings.shared.assignWorkflowColors(to: []) }
         .onChange(of: policy) { _, _ in inspection = nil }
         .onChange(of: document.value.graph) { _, graph in
             simulation = nil; inspection = nil
-            let ids = graph.nodes.map(\.id)
+            let ids = Set(graph.nodes.map(\.id))
             accepted = accepted.filter(ids.contains)
-            choices = choices.filter { ids.contains($0.key) }
+            choices = document.value.validChoices(choices)
         }
     }
 }

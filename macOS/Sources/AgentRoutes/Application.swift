@@ -145,7 +145,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         setMenu()
         store.reveal = { [weak self] page in self?.show(page) }
         updates.canRestart = { [weak self] in self?.store.snapshot.active == 0 }
-        window = PanelGeometry.dashboardWindow(Dashboard(store: store, updates: updates))
+        window = PanelGeometry.dashboardWindow(
+            Dashboard(store: store, updates: updates, languageChanged: { [weak self] in self?.setMenu() })
+        )
         window.setFrameAutosaveName("AgentRoutes")
         window.delegate = self
         popover.delegate = self
@@ -301,26 +303,26 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             return sub
         }
         let app = menu("Agent Routes")
-        app.addItem(withTitle: "About Agent Routes", action: #selector(NSApp.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-        app.addItem(withTitle: "Check for Updates…", action: #selector(check), keyEquivalent: "").target = self
-        app.addItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",").target = self
+        app.addItem(withTitle: ui("About Agent Routes"), action: #selector(NSApp.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: ui("Check for Updates…"), action: #selector(check), keyEquivalent: "").target = self
+        app.addItem(withTitle: ui("Settings…"), action: #selector(settings), keyEquivalent: ",").target = self
         app.addItem(.separator())
-        app.addItem(withTitle: "Hide Agent Routes", action: #selector(NSApp.hide(_:)), keyEquivalent: "h")
-        app.addItem(withTitle: "Quit Agent Routes", action: #selector(NSApp.terminate(_:)), keyEquivalent: "q")
-        let edit = menu("Edit")
+        app.addItem(withTitle: ui("Hide Agent Routes"), action: #selector(NSApp.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: ui("Quit Agent Routes"), action: #selector(NSApp.terminate(_:)), keyEquivalent: "q")
+        let edit = menu(InterfaceSettings.shared.language == "ru" ? ui("Edit menu") : "Edit")
         for (title, action, key) in [("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
                                      ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
-            edit.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
+            edit.addItem(withTitle: ui(title), action: NSSelectorFromString(action), keyEquivalent: key)
         }
-        let view = menu("View")
+        let view = menu(ui("View"))
         for (index, page) in Page.allCases.enumerated() {
-            let entry = view.addItem(withTitle: page.rawValue, action: #selector(navigate(_:)), keyEquivalent: String(index+1))
+            let entry = view.addItem(withTitle: ui(page.rawValue), action: #selector(navigate(_:)), keyEquivalent: String(index+1))
             entry.tag = index
             entry.target = self
         }
-        let windows = menu("Window")
-        windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        windows.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let windows = menu(ui("Window"))
+        windows.addItem(withTitle: ui("Minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: ui("Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         NSApp.windowsMenu = windows
         NSApp.mainMenu = main
     }

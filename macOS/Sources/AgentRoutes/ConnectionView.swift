@@ -24,23 +24,23 @@ struct ConnectionView: View {
             Form {
                 if report != nil, let target = store.catalog.targets[key], target.kind == "agy" {
                     let login = target.antigravityLogin
-                    Section("Saved connection") {
-                        LabeledContent("Protocol", value: "ACP (agy acp)")
-                        LabeledContent("Saved login", value: login.rawValue)
-                        LabeledContent("Quota source", value: login.quotaSource)
+                    Section(ui("Saved connection")) {
+                        LabeledContent(ui("Protocol"), value: "ACP (agy acp)")
+                        LabeledContent(ui("Saved login"), value: login.rawValue)
+                        LabeledContent(ui("Quota source"), value: login.quotaSource)
                     }
                 }
-                Section("Local checks · desktop app environment") {
-                    Picker("Coordinating host", selection: $host) {
+                Section(ui("Local checks · desktop app environment")) {
+                    Picker(ui("Coordinating host"), selection: $host) {
                         ForEach(["codex", "agy", "opencode", "zcode"], id: \.self) {
                             Text(Integration.label($0)).tag($0)
                         }
                     }
-                    Picker("Project grants", selection: $project) {
-                        Text("Skip project checks").tag("")
+                    Picker(ui("Project grants"), selection: $project) {
+                        Text(ui("Skip project checks")).tag("")
                         ForEach(store.catalog.projects.keys.sorted(), id: \.self) { Text(verbatim: $0).tag($0) }
                     }
-                    Text("The MCP process can use a different environment. Run routes_diagnose in the host to compare.")
+                    Text(ui("The MCP process can use a different environment. Run routes_diagnose in the host to compare."))
                         .foregroundStyle(.secondary)
                     ForEach(report?.checks ?? []) { check in
                         VStack(alignment: .leading, spacing: 4) {
@@ -50,17 +50,17 @@ struct ConnectionView: View {
                     }
                 }
                 if report != nil, let target = store.catalog.targets[key], target.kind == "agy" {
-                    Section("Optional account check") {
-                        LabeledContent("Model", value: target.model)
-                        LabeledContent("Implementation effort", value: target.effectiveEffort(for: .implement))
-                        Text("Routes can override this effort. Verification may use quota or incur charges.")
+                    Section(ui("Optional account check")) {
+                        LabeledContent(ui("Model"), value: target.model)
+                        LabeledContent(ui("Implementation effort"), value: target.effectiveEffort(for: .implement))
+                        Text(ui("Routes can override this effort. Verification may use quota or incur charges."))
                             .foregroundStyle(.secondary)
-                        Button("Verify model with Google…") { confirm = true }
-                            .confirmationDialog("Contact Google using the saved login?", isPresented: $confirm) {
-                                Button("Verify model and effort") { Task { await checkAccount() } }
-                                Button("Cancel", role: .cancel) {}
+                        Button(ui("Verify model with Google…")) { confirm = true }
+                            .confirmationDialog(ui("Contact Google using the saved login?"), isPresented: $confirm) {
+                                Button(ui("Verify model and effort")) { Task { await checkAccount() } }
+                                Button(ui("Cancel"), role: .cancel) {}
                             } message: {
-                                Text("This may use quota or incur charges. The client opens an empty workspace and sends no project files or task prompt.")
+                                Text(ui("This may use quota or incur charges. The client opens an empty workspace and sends no project files or task prompt."))
                             }
                     }
                 }
@@ -69,7 +69,7 @@ struct ConnectionView: View {
             HStack {
                 if busy { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(ui("Done")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }.padding().frame(width: 520, height: 515)
         .task(id: [host, project, store.session?.uuidString ?? ""]) {

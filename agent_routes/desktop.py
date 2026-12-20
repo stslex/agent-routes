@@ -1,12 +1,13 @@
 """Native Qt Quick monitor and settings editor."""
 
 import fcntl
+import json
 import sys
 from pathlib import Path
 from threading import Thread
 
 from pydantic import ValidationError
-from PySide6.QtCore import Property, QRect, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QRect, QSettings, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtQuickWidgets import QQuickWidget
 from PySide6.QtWidgets import (
@@ -91,6 +92,7 @@ class Panel(QMainWindow):
     catalogChanged = Signal()
     historyChanged = Signal()
     colorsChanged = Signal()
+    appearanceChanged = Signal()
     hostsChanged = Signal()
     modelChoicesReady = Signal(int, "QVariantMap")
     _modelChoicesFound = Signal(int, "QVariantMap")
@@ -101,6 +103,8 @@ class Panel(QMainWindow):
     def __init__(self):
         super().__init__()
         self.settings = config.load()
+        self._interface = json.loads((Path(__file__).with_name("ui") / "interface.json").read_text("utf-8"))
+        self._appearance = QSettings(str(config.CONFIG.with_name("appearance.ini")), QSettings.IniFormat, self)
         self._grants = grants.Session()
         self._grants_busy = False
         self._grantsFinished.connect(self._publish_grants, Qt.ConnectionType.QueuedConnection)
@@ -115,8 +119,10 @@ class Panel(QMainWindow):
         self.tray = QSystemTrayIcon(self)
         self.tray.activated.connect(lambda _: self.reveal())
         self.menu = QMenu(self)
-        self.menu.addAction("Open panel", self.reveal)
-        self.menu.addAction("Quit indicator", QApplication.quit)
+        self.menu.addAction("", self.reveal)
+        self.menu.addAction("", QApplication.quit)
+        self.appearanceChanged.connect(self._translate_menu)
+        self._translate_menu()
         self.tray.setContextMenu(self.menu)
         self._modelChoicesFound.connect(
             self._publish_model_choices, Qt.ConnectionType.QueuedConnection
@@ -139,6 +145,42 @@ class Panel(QMainWindow):
     @Property("QVariantMap", notify=catalogChanged)
     def catalog(self):
         return self.settings.model_dump()
+
+    def _translate_menu(self):
+        labels = self._interface["ru"] if self.language == "ru" else {}
+        for action, text in zip(self.menu.actions(), ("Open panel", "Quit indicator")):
+            action.setText(labels.get(text, text))
+
+    @Property("QVariantMap", constant=True)
+    def interfaceData(self):
+        return self._interface
+
+    @Property(str, notify=appearanceChanged)
+    def language(self):
+        return "ru" if self._appearance.value("language") == "ru" else "en"
+
+    @Slot(str)
+    def setLanguage(self, value):
+        if value in ("en", "ru") and value != self.language:
+            self._appearance.setValue("language", value)
+            self.appearanceChanged.emit()
+
+    @Property("QVariantMap", notify=appearanceChanged)
+    def ownerColors(self):
+        colors = self._appearance.value("owners", {})
+        return colors if isinstance(colors, dict) else {}
+
+    @Slot(str, int)
+    def setOwnerColor(self, key, index):
+        colors = self.ownerColors
+        if index == -1:
+            colors.pop(key, None)
+        elif 0 <= index < len(self._interface["colors"]):
+            colors[key] = index
+        else:
+            return
+        self._appearance.setValue("owners", colors)
+        self.appearanceChanged.emit()
 
     @Slot(str, str, str, result="QVariantMap")
     def coordinate(self, project, operation, payload):

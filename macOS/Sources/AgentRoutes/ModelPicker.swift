@@ -23,8 +23,8 @@ struct ModelChoice: Decodable, Equatable {
 
     func label(savedLocally: Bool) -> String {
         let title = name.utf8.elementsEqual(id.utf8) || name.isEmpty ? id : "\(name) · \(id)"
-        let saved = savedLocally && source != .saved ? " · Saved locally" : ""
-        return "\(title) · \(source.label)\(saved)"
+        let saved = savedLocally && source != .saved ? " · " + ui("Saved locally") : ""
+        return "\(title) · \(ui(source.label))\(saved)"
     }
 }
 
@@ -183,42 +183,42 @@ struct ModelPicker: View {
 
     var body: some View {
         let selected = state.choice(for: model)
-        Section("Model") {
+        Section(ui("Model")) {
             if !state.choices.isEmpty {
                 InlineModels(choices: state.choices, selected: model) { model = $0 }
             }
-            TextField(["opencode", "zai"].contains(kind) ? "Provider/model" : "Model ID", text: $model,
-                      prompt: Text("Enter ID manually"))
+            TextField(ui(["opencode", "zai"].contains(kind) ? "Provider/model" : "Model ID"), text: $model,
+                      prompt: Text(ui("Enter ID manually")))
                 .autocorrectionDisabled()
-                .help("Enter an exact model ID manually or choose one from the list.")
+                .help(ui("Enter an exact model ID manually or choose one from the list."))
             if !model.isEmpty {
-                let origin = savedID?.utf8.elementsEqual(model.utf8) == true ? "Saved integration ID" : nil
-                let provenance = selected?.label(savedLocally: state.isSavedLocally(model)) ?? "Entered ID"
+                let origin = savedID?.utf8.elementsEqual(model.utf8) == true ? ui("Saved integration ID") : nil
+                let provenance = selected?.label(savedLocally: state.isSavedLocally(model)) ?? ui("Entered ID")
                 note([origin, provenance].compactMap { $0 }.joined(separator: " · "))
                 if savedID != model {
-                    note((savedID.map { $0 + " → " } ?? "New integration · ") + model +
-                         ". Review grants in Projects and renew any workflow policy after saving.")
+                    let origin = savedID.map { $0 + " → " } ?? ui("New integration") + " · "
+                    note(origin + model + ". " + ui("Review grants in Projects and renew any workflow policy after saving."))
                 }
-                if selected?.levels.isEmpty != false { note("Model-specific reasoning levels are unknown.") }
+                if selected?.levels.isEmpty != false { note(ui("Model-specific reasoning levels are unknown.")) }
             }
             if loading {
-                ProgressView(state.pending?.refresh == true ? "Refreshing models…" : "Reading local model choices…")
+                ProgressView(ui(state.pending?.refresh == true ? "Refreshing models…" : "Reading local model choices…"))
                     .controlSize(.small)
             } else if let error = state.error {
-                note("Could not load models: \(error) You can enter an ID manually.")
+                note(ui("Could not load models.") + " " + error + " " + ui("You can enter an ID manually."))
             } else if let reply = state.reply {
                 if reply.cache == "expired" {
-                    note("Cached IDs only · levels expired. Refresh to verify.")
+                    note(ui("Cached IDs only · levels expired. Refresh to verify."))
                 } else if reply.cache != nil && reply.reason.isEmpty {
-                    note("Listing cached for one hour.")
+                    note(ui("Listing cached for one hour."))
                 }
                 if !reply.reason.isEmpty { note(reply.reason) }
-                if state.choices.isEmpty { note("No model choices found. Enter an exact ID manually.") }
+                if state.choices.isEmpty { note(ui("No model choices found. Enter an exact ID manually.")) }
             }
-            note("Opening this editor or changing client settings reads local choices only. Refresh may contact your client or provider and use quota. No project files or prompts are sent.")
-            Button("Refresh models", action: refresh).disabled(!canRefresh)
-                .help("May contact your client or provider and use quota. No project files or prompts are sent.")
-            note("Choices do not verify that you are signed in, that a model will run, or how much quota remains.")
+            note(ui("Opening this editor or changing client settings reads local choices only. Refresh may contact your client or provider and use quota. No project files or prompts are sent."))
+            Button(ui("Refresh models"), action: refresh).disabled(!canRefresh)
+                .help(ui("May contact your client or provider and use quota. No project files or prompts are sent."))
+            note(ui("Choices do not verify that you are signed in, that a model will run, or how much quota remains."))
         }
     }
 
@@ -251,7 +251,7 @@ struct InlineModels: View {
         if id.isEmpty { return inheritLabel ?? "" }
         guard let item = choices.first(where: { $0.id.utf8.elementsEqual(id.utf8) }) else { return id }
         if inheritLabel == nil { return item.label(savedLocally: item.savedDefault == true) }
-        return (item.name == id ? id : id + " · " + item.name) + (item.source == .hint ? " · unverified" : "")
+        return (item.name == id ? id : id + " · " + item.name) + (item.source == .hint ? " · " + ui("unverified") : "")
     }
 
     private func row(_ id: String) -> some View {

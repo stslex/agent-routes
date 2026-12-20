@@ -134,14 +134,14 @@ FocusScope {
     function modelChoiceSource(choice) {
         const source = ({
             example: "Example",
-            hint: "Local hint · unverified",
+            hint: Skin.t("Local hint · unverified"),
             saved: "Saved default",
             listing: "Provider listing",
             confirmed: "Confirmed model"
         })[choice.source]
         const savedDefault = choice.source !== "saved" &&
             (choice.savedDefault || localChoices.some(row => row.id === choice.id && row.source === "saved"))
-        return source + (savedDefault ? " · Saved default" : "")
+        return Skin.t(source) + (savedDefault ? " · " + Skin.t("Saved default") : "")
     }
     function modelChoiceLabel(choice) {
         const name = choice.name && choice.name !== choice.id ? " · " + choice.name : ""
@@ -149,15 +149,15 @@ FocusScope {
     }
     function cacheNote(result) {
         if (result.cache === "expired")
-            return [result.reason, "Cached IDs only · levels expired. Refresh to verify."].filter(Boolean).join(" ")
-        return result.reason || (result.cache === "fresh" ? "Cached listing · valid for one hour" :
-            result.cache === "refreshed" ? "Listing updated · cached for one hour" : "")
+            return [result.reason, Skin.t("Cached IDs only · levels expired. Refresh to verify.")].filter(Boolean).join(" ")
+        return result.reason || (result.cache === "fresh" ? Skin.t("Cached listing · valid for one hour") :
+            result.cache === "refreshed" ? Skin.t("Listing updated · cached for one hour") : "")
     }
     function readLocalModels(prefill, changedContext) {
         invalidateModelRequest()
         const result = validModelProfile
             ? app.bridge.localModels(kind, modelProfile, usesCodexLogin, usesGoogleLogin, key)
-            : {choices: [], reason: "Enter a valid Hermes profile name to see its model choices."}
+            : {choices: [], reason: Skin.t("Enter a valid Hermes profile name to see its model choices.")}
         localChoices = result.choices
         modelChoices = localChoices
         modelReason = cacheNote(result)
@@ -409,7 +409,7 @@ FocusScope {
         issue = app.bridge.saveEntry(group, remove ? key : slug.text, operation, data, key)
         if (!issue) {
             shown = false
-            app.notify(remove ? "Removed" : "Changes saved")
+            app.notify(remove ? Skin.t("Removed") : Skin.t("Changes saved"))
         }
     }
     function clearPreview() {
@@ -566,7 +566,8 @@ FocusScope {
                 model: choose.options
                 delegate: Button {
                     required property string modelData
-                    text: choose.capitalize ? Skin.roleLabel(modelData) : modelData
+                    text: choose.capitalize ? Skin.roleLabel(modelData) : Skin.label(modelData)
+                    hint: text
                     padding: 2; primary: choose.value === modelData
                     focusPolicy: Qt.StrongFocus
                     objectName: choose.objectName + "-" + modelData
@@ -585,7 +586,7 @@ FocusScope {
             visible: !!choose.note
             width: parent.width; wrapMode: Text.Wrap
             color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
-            text: choose.note
+            text: Skin.t(choose.note)
         }
     }
     Rectangle {
@@ -599,8 +600,8 @@ FocusScope {
         Rectangle { width: 1; height: parent.height; color: Skin.hair }
         Type {
             x: 25; y: 23; font.weight: Font.DemiBold; font.pixelSize: 21
-            text: editor.prefs ? "Preferences" : (editor.adding ? "New " : "Edit ") +
-                ({projects:"project",routes:"route",targets:"integration"})[editor.group]
+            text: editor.prefs ? Skin.t("Preferences") : Skin.t((editor.adding ? "New " : "Edit ") +
+                ({projects:"Project",routes:"Route",targets:"Integration"})[editor.group])
         }
         Flickable {
             id: form
@@ -616,30 +617,30 @@ FocusScope {
                 width: form.width - 15; spacing: 15
                 Field {
                     id: slug; objectName: "slug"; hint: "lowercase-id"
-                    title: editor.routes ? "Route ID" : "Integration ID"
+                    title: Skin.t(editor.routes ? "Route ID" : "Integration ID")
                     visible: editor.routes || editor.targets
                 }
                 Type {
                     visible: !editor.adding && (editor.routes || editor.targets) && slug.text.trim() !== editor.key
-                    text: editor.targets ? "All routes using this integration will be updated."
-                        : enabledRoute.checked ? "The new command will be $" + slug.text.trim() + "."
-                        : "The route will remain disabled."
+                    text: editor.targets ? Skin.t("All routes using this integration will be updated.")
+                        : enabledRoute.checked ? Skin.t("The new command will be") + " $" + slug.text.trim() + "."
+                        : Skin.t("The route will remain disabled.")
                     width: parent.width; color: Skin.quiet; font.pixelSize: 12; wrapMode: Text.Wrap
                 }
                 Type {
                     visible: editor.project
                     text: slug.text; width: parent.width; mono: true; wrapMode: Text.Wrap
                 }
-                Field { id: label; objectName: "label"; title: "Display name"; visible: !editor.project }
+                Field { id: label; objectName: "label"; title: Skin.t("Display name"); visible: !editor.project }
                 Column {
                     visible: editor.routes; width: parent.width; spacing: 6
                     Field {
                         id: limit
                         objectName: "route-limit"
-                        title: "Max concurrent workers"
+                        title: Skin.t("Max concurrent workers")
                         inputHints: Qt.ImhDigitsOnly
                         readonly property int maximum: 2147483647
-                        readonly property string rangeIssue: "Enter a whole number from 1 to " + maximum + " for max concurrent workers."
+                        readonly property string rangeIssue: Skin.t("Enter a whole number from 1 to") + " " + maximum + "."
                         readonly property real numericValue: Number(text)
                         readonly property bool valid: !/[^0-9]/.test(text) && numericValue >= 1 && numericValue <= maximum
                         readonly property int value: valid ? numericValue : 0
@@ -648,35 +649,35 @@ FocusScope {
                     Type {
                         width: parent.width; wrapMode: Text.Wrap
                         color: Skin.quiet; font.pixelSize: 12
-                        text: "Extra tasks wait in a queue until a worker slot opens."
+                        text: Skin.t("Extra tasks wait in a queue until a worker slot opens.")
                     }
                 }
-                Toggle { id: enabledRoute; objectName: "route-enabled"; text: "Enable route in connected hosts"; visible: editor.routes }
+                Toggle { id: enabledRoute; objectName: "route-enabled"; text: Skin.t("Enable route in connected hosts"); visible: editor.routes }
                 Options {
-                    id: client; objectName: "client"; title: "Worker"; options: Object.keys(editor.clients)
+                    id: client; objectName: "client"; title: Skin.t("Worker"); options: Object.keys(editor.clients)
                     visible: editor.targets
                     onPicked: (name, previous) => editor.pick(name, previous)
                 }
                 Field {
-                    id: profile; objectName: "hermes-profile"; title: "Hermes profile"
-                    hint: "default for the main profile"
+                    id: profile; objectName: "hermes-profile"; title: Skin.t("Hermes profile")
+                    hint: Skin.t("default for the main profile")
                     visible: editor.targets && editor.kind === "hermes"
                 }
                 Toggle {
-                    objectName: "codex-login"; text: "Use Codex login"; focusPolicy: Qt.StrongFocus
+                    objectName: "codex-login"; text: Skin.t("Use Codex login"); focusPolicy: Qt.StrongFocus
                     visible: editor.targets && editor.kind === "hermes" && (Qt.platform.os === "osx" || editor.codexLogin)
                     checked: editor.codexLogin
                     onClicked: editor.codexLogin = checked
                 }
                 Toggle {
-                    objectName: "google-login"; text: "Use Google login"; focusPolicy: Qt.StrongFocus
+                    objectName: "google-login"; text: Skin.t("Use Google login"); focusPolicy: Qt.StrongFocus
                     visible: editor.targets && editor.kind === "agy" && (Qt.platform.os === "osx" || editor.googleLogin)
                     checked: editor.googleLogin
                     onClicked: editor.googleLogin = checked
                 }
                 Column {
                     visible: editor.targets; width: parent.width; spacing: 7
-                    Type { text: "Default model"; color: Skin.quiet; font.pixelSize: 12 }
+                    Type { text: Skin.t("Default model"); color: Skin.quiet; font.pixelSize: 12 }
                     ModelOptions {
                         id: modelPicker
                         KeyNavigation.tab: refreshModels
@@ -690,7 +691,7 @@ FocusScope {
                     Button {
                         id: refreshModels
                         objectName: "refresh-models"
-                        text: "Refresh models"
+                        text: Skin.t("Refresh models")
                         focusPolicy: Qt.StrongFocus
                         enabled: editor.validModelProfile && !editor.modelsLoading
                         onClicked: editor.requestModelRefresh()
@@ -698,22 +699,22 @@ FocusScope {
                     Type {
                         width: parent.width; wrapMode: Text.Wrap
                         color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
-                        text: "Refresh may contact the provider or use quota. It sends no project data or task prompt. Login and remaining quota are unverified."
+                        text: Skin.t("Refresh may contact the provider or use quota. It sends no project data or task prompt. Login and remaining quota are unverified.")
                     }
                     Type {
                         objectName: "model-status"
                         visible: !!text; width: parent.width; wrapMode: Text.Wrap
                         color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
-                        text: editor.modelsLoading ? "Refreshing models…" : editor.modelReason ||
-                            (editor.modelChoices.length ? "" : "No model choices available.")
+                        text: editor.modelsLoading ? Skin.t("Refreshing models…") : editor.modelReason ||
+                            (editor.modelChoices.length ? "" : Skin.t("No model choices available."))
                     }
                 }
                 Field {
                     id: modelField; objectName: "model"
                     title: ["opencode","zai"].includes(editor.kind)
-                        ? "Exact provider/model ID" : "Exact model ID"
+                        ? Skin.t("Exact provider/model ID") : Skin.t("Exact model ID")
                     hint: ["opencode","zai"].includes(editor.kind)
-                        ? "Enter provider/model manually" : "Enter an ID manually"
+                        ? Skin.t("Enter provider/model manually") : Skin.t("Enter an ID manually")
                     visible: editor.targets
                     onTextChanged: {
                         if (editor.updatingTarget || !editor.shown || !editor.targets) return
@@ -731,13 +732,13 @@ FocusScope {
                     visible: editor.targets; width: parent.width; wrapMode: Text.Wrap
                     color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
                     text: ({
-                        hermes: "The default profile is the main Hermes profile. Its configured model is model.default.",
-                        opencode: "Use provider/model from a global OpenAI-compatible provider in OpenCode 2. Default effort uses the provider’s settings.",
-                        zai: "Use zai-coding-plan/model for a Coding Plan subscription or zai/model for the Z.ai API. Sign in through OpenCode 2 or set ZAI_API_KEY. The model sets the effort.",
-                        codex: "Uses your local Codex login with the exact OpenAI model ID.",
+                        hermes: Skin.t("The default profile is the main Hermes profile. Its configured model is model.default."),
+                        opencode: Skin.t("Use provider/model from a global OpenAI-compatible provider in OpenCode 2. Default effort uses the provider’s settings."),
+                        zai: Skin.t("Use zai-coding-plan/model for a Coding Plan subscription or zai/model for the Z.ai API. Sign in through OpenCode 2 or set ZAI_API_KEY. The model sets the effort."),
+                        codex: Skin.t("Uses your local Codex login with the exact OpenAI model ID."),
                         agy: Qt.platform.os === "linux"
-                            ? "Use the exact model ID supported by Antigravity and sign in through the system keyring."
-                            : "Use the exact model ID supported by Antigravity."
+                            ? Skin.t("Use the exact model ID supported by Antigravity and sign in through the system keyring.")
+                            : Skin.t("Use the exact model ID supported by Antigravity.")
                     })[editor.kind]
                 }
                 Type {
@@ -745,13 +746,13 @@ FocusScope {
                     visible: editor.targets && modelField.text.length && (!previous || previous.model !== modelField.text || previous.kind !== editor.kind)
                     width: parent.width; wrapMode: Text.Wrap
                     color: Skin.quiet; font.pixelSize: 12
-                    text: (previous ? previous.kind+" / "+previous.model+" → " : "New integration · ")+editor.kind+" / "+modelField.text+
-                        ". Review grants in Projects and renew any workflow policy after saving."
+                    text: (previous ? previous.kind+" / "+previous.model+" → " : Skin.t("New integration") + " · ")+editor.kind+" / "+modelField.text+
+                        ". " + Skin.t("Review grants in Projects and renew any workflow policy after saving.")
                 }
                 Type {
                     visible: editor.targets && Qt.platform.os === "linux" && (editor.usesGoogleLogin || editor.usesCodexLogin)
                     width: parent.width; wrapMode: Text.Wrap
-                    text: "This saved login option requires macOS. Review the account and billing source before switching."
+                    text: Skin.t("This saved login option requires macOS. Review the account and billing source before switching.")
                 }
                 Type {
                     visible: !!editor.effortIssue
@@ -759,58 +760,58 @@ FocusScope {
                     text: editor.effortIssue
                 }
                 Options {
-                    id: build; objectName: "effort-implement"; title: "Implementation effort"
+                    id: build; objectName: "effort-implement"; title: Skin.t("Implementation effort")
                     options: editor.levels; visible: editor.targets && editor.kind !== "zai"
                     onPicked: editor.effortsTouched = true
                 }
                 Options {
-                    id: investigate; objectName: "effort-investigate"; title: "Investigation effort"
+                    id: investigate; objectName: "effort-investigate"; title: Skin.t("Investigation effort")
                     options: editor.levels; visible: editor.targets && editor.kind !== "zai"
                     onPicked: editor.effortsTouched = true
                 }
                 Options {
-                    id: review; objectName: "effort-review"; title: "Review effort"
+                    id: review; objectName: "effort-review"; title: Skin.t("Review effort")
                     options: editor.levels; visible: editor.targets && editor.kind !== "zai"
                     onPicked: editor.effortsTouched = true
                 }
                 Options {
-                    id: network; objectName: "relay-network"; title: "Model connection"
+                    id: network; objectName: "relay-network"; title: Skin.t("Model connection")
                     visible: editor.targets && editor.relayed
                     options: ["Default", "Direct", "Proxy"]
                 }
                 Field {
                     id: proxyAddress; objectName: "relay-proxy"
                     visible: network.visible && network.value === "Proxy"
-                    title: "Local HTTP CONNECT proxy or name"
-                    hint: "http://127.0.0.1:8080 or @work"
+                    title: Skin.t("Local HTTP CONNECT proxy or name")
+                    hint: Skin.t("http://127.0.0.1:8080 or @work")
                 }
                 Type {
                     visible: network.visible; width: parent.width; wrapMode: Text.Wrap
                     color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
                     text: network.value === "Proxy"
-                        ? "Use a local proxy without credentials. A failed connection stops the request. Recheck restricted projects after changes."
-                        : network.value === "Direct" ? "Connect to the configured API or company gateway directly, ignoring proxy variables."
+                        ? Skin.t("Use a local proxy without credentials. A failed connection stops the request. Recheck restricted projects after changes.")
+                        : network.value === "Direct" ? Skin.t("Connect to the configured API or company gateway directly, ignoring proxy variables.")
                         : editor.kind === "hermes" && !editor.usesCodexLogin
-                            ? "OpenAI API follows HTTPS_PROXY and NO_PROXY in the launcher. Custom gateways use a direct connection."
-                            : "The relay connects directly to the configured provider."
+                            ? Skin.t("OpenAI API follows HTTPS_PROXY and NO_PROXY in the launcher. Custom gateways use a direct connection.")
+                            : Skin.t("The relay connects directly to the configured provider.")
                 }
-                NumberField { id: timeout; title: "Timeout in minutes"; high: 180; visible: editor.prefs }
-                Toggle { id: tray; text: "Show tray indicator"; visible: editor.prefs }
+                NumberField { id: timeout; title: Skin.t("Timeout in minutes"); high: 180; visible: editor.prefs }
+                Toggle { id: tray; text: Skin.t("Show tray indicator"); visible: editor.prefs }
                 Column {
                     visible: editor.project; width: parent.width; spacing: 6
                     Type {
                         width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; lineHeight: 1.32
                         text: editor.strict
-                            ? "Only this Git root is registered. Strict policy denies all hosts and workers until explicitly approved below."
-                            : "Workers receive a filtered copy of this Git root and a diff for reviews. Codex can coordinate. Hermes with a custom provider can run by default."
+                            ? Skin.t("Only this Git root is registered. Strict policy denies all hosts and workers until explicitly approved below.")
+                            : Skin.t("Workers receive a filtered copy of this Git root and a diff for reviews. Codex can coordinate. Hermes with a custom provider can run by default.")
                     }
-                    Toggle { id: strictMode; objectName: "strict-policy"; text: "Strict recipient policy" }
+                    Toggle { id: strictMode; objectName: "strict-policy"; text: Skin.t("Strict recipient policy") }
                     Column {
                         visible: !editor.strict; width: parent.width; spacing: 5
                         Toggle { id: google; objectName: "google-access"; text: "Antigravity · Google"; onCheckedChanged: editor.clearPreview() }
                         Type {
                             width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; lineHeight: 1.3; font.pixelSize: 12
-                            text: "Allow Google to process files and review diffs, and allow Antigravity to start routes here. This only affects Agent Routes."
+                            text: Skin.t("Allow Google to process files and review diffs, and allow Antigravity to start routes here. This only affects Agent Routes.")
                         }
                         Repeater {
                             model: [
@@ -825,7 +826,7 @@ FocusScope {
                                 Type {
                                     visible: grant.index === 0 || grant.index === 3
                                     height: 32; color: Skin.accent; caps: true
-                                    text: grant.index === 0 ? "Additional workers" : "Start routes from"
+                                    text: grant.index === 0 ? Skin.t("Additional workers") : Skin.t("Start routes from")
                                 }
                                 Toggle {
                                     objectName: "grant-" + grant.modelData[0]; text: grant.modelData[1]
@@ -841,7 +842,7 @@ FocusScope {
                     }
                     Column {
                         visible: editor.strict; width: parent.width; spacing: 6
-                        Type { height: 32; color: Skin.accent; caps: true; text: "Coordinator hosts" }
+                        Type { height: 32; color: Skin.accent; caps: true; text: Skin.t("Coordinator hosts") }
                         Repeater {
                             model: editor.hostChoices
                             delegate: Toggle {
@@ -853,11 +854,11 @@ FocusScope {
                                 onClicked: editor.toggleHost(hostGrant.modelData[0])
                             }
                         }
-                        Type { height: 32; color: Skin.accent; caps: true; text: "Pinned workers" }
+                        Type { height: 32; color: Skin.accent; caps: true; text: Skin.t("Pinned workers") }
                         Type {
                             visible: !editor.workerIds.length; width: parent.width
                             color: Skin.quiet; font.pixelSize: 12
-                            text: "No integrations configured."
+                            text: Skin.t("No integrations configured.")
                         }
                         Repeater {
                             model: editor.workerIds
@@ -894,7 +895,7 @@ FocusScope {
                                 }
                                 Button {
                                     visible: workerGrant.changed
-                                    text: "Revoke previous grant"
+                                    text: Skin.t("Revoke previous grant")
                                     onClicked: editor.toggleWorker(workerGrant.modelData, true)
                                 }
                             }
@@ -902,22 +903,22 @@ FocusScope {
                     }
                     Type {
                         width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; font.pixelSize: 12
-                        text: "MCP installation connects a host. Project registration controls who may use this Git root. Workers read a filtered snapshot. Assigned paths limit which implementation changes can be accepted."
+                        text: Skin.t("MCP installation connects a host. Project registration controls who may use this Git root. Workers read a filtered snapshot. Assigned paths limit which implementation changes can be accepted.")
                     }
                     Column {
                         visible: !editor.adding; width: parent.width; spacing: 10; topPadding: 8
                         Rectangle { width: parent.width; height: 1; color: Skin.hair }
-                        Type { height: 26; color: Skin.accent; caps: true; text: "Route preview" }
+                        Type { height: 26; color: Skin.accent; caps: true; text: Skin.t("Route preview") }
                         Type {
                             width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
-                            text: "Uses saved settings for this repository without starting workers. Login and remaining quota are unverified."
+                            text: Skin.t("Uses saved settings for this repository without starting workers. Login and remaining quota are unverified.")
                         }
                         Column {
                             width: parent.width; spacing: 7
-                            Type { text: "Route"; font.pixelSize: 12; color: Skin.quiet }
+                            Type { text: Skin.t("Route"); font.pixelSize: 12; color: Skin.quiet }
                             Type {
                                 visible: !editor.routeIds.length; color: Skin.quiet; font.pixelSize: 12
-                                text: "No routes configured."
+                                text: Skin.t("No routes configured.")
                             }
                             Flow {
                                 width: parent.width; spacing: 5; visible: editor.routeIds.length > 0
@@ -937,7 +938,7 @@ FocusScope {
                         }
                         Column {
                             width: parent.width; spacing: 7
-                            Type { text: "Host"; font.pixelSize: 12; color: Skin.quiet }
+                            Type { text: Skin.t("Host"); font.pixelSize: 12; color: Skin.quiet }
                             Row {
                                 id: previewHostRow
                                 width: parent.width; spacing: 3
@@ -958,7 +959,7 @@ FocusScope {
                         }
                         Column {
                             width: parent.width; spacing: 7
-                            Type { text: "Phase"; font.pixelSize: 12; color: Skin.quiet }
+                            Type { text: Skin.t("Phase"); font.pixelSize: 12; color: Skin.quiet }
                             Row {
                                 id: previewPhaseRow
                                 width: parent.width; spacing: 3
@@ -979,7 +980,7 @@ FocusScope {
                         }
                         Button {
                             objectName: "check-route"
-                            text: "Check route"
+                            text: Skin.t("Check route")
                             enabled: !!editor.previewRoute
                             onClicked: editor.checkRoute()
                         }
@@ -996,7 +997,7 @@ FocusScope {
                                 x: 10; y: 10; width: parent.width - 20; spacing: 6
                                 Type {
                                     objectName: "preview-status"
-                                    text: editor.previewResult?.allowed ? "Local checks passed" : "Blocked"
+                                    text: Skin.t(editor.previewResult?.allowed ? "Local checks passed" : "Blocked")
                                     color: editor.previewResult?.allowed ? Skin.accent : Skin.error
                                     font.weight: Font.DemiBold; caps: true
                                 }
@@ -1015,17 +1016,17 @@ FocusScope {
                 }
                 Column {
                     visible: editor.routes; width: parent.width; spacing: 6
-                    Type { text: "Integration order · " + editor.members.length + " selected"; color: Skin.quiet; font.pixelSize: 12 }
+                    Type { text: Skin.t("Integration order") + " · " + editor.members.length + " " + Skin.t("selected"); color: Skin.quiet; font.pixelSize: 12 }
                     Field {
                         id: memberSearch
                         objectName: "route-member-search"
-                        title: "Filter integrations"
-                        hint: "Search by name, ID or model"
+                        title: Skin.t("Filter integrations")
+                        hint: Skin.t("Search by name, ID or model")
                         visible: editor.choices.length > 0
                     }
                     Type {
                         visible: !editor.visibleIntegrations.length
-                        text: editor.choices.length ? "No matching integrations." : "No integrations configured."
+                        text: Skin.t(editor.choices.length ? "No matching integrations." : "No integrations configured.")
                         color: Skin.quiet; font.pixelSize: 12
                     }
                     Repeater {
@@ -1046,12 +1047,12 @@ FocusScope {
                                     hint: member.modelData.key
                                     primary: member.chosen
                                     focusPolicy: Qt.StrongFocus
-                                    Accessible.description: member.chosen ? "Remove from route" : "Add to route"
+                                    Accessible.description: member.chosen ? Skin.t("Remove from route") : Skin.t("Add to route")
                                     onClicked: editor.toggle(member.modelData.key)
                                 }
                                 Button {
                                     objectName: "member-up-" + member.modelData.key
-                                    text: "↑"; hint: "Move up"; padding: 4; width: 30
+                                    text: "↑"; hint: Skin.t("Move up"); padding: 4; width: 30
                                     focusPolicy: Qt.StrongFocus
                                     Accessible.name: "Move " + member.modelData.key + " up"
                                     visible: member.chosen; enabled: member.position > 0
@@ -1059,7 +1060,7 @@ FocusScope {
                                 }
                                 Button {
                                     objectName: "member-down-" + member.modelData.key
-                                    text: "↓"; hint: "Move down"; padding: 4; width: 30
+                                    text: "↓"; hint: Skin.t("Move down"); padding: 4; width: 30
                                     focusPolicy: Qt.StrongFocus
                                     Accessible.name: "Move " + member.modelData.key + " down"
                                     visible: member.chosen; enabled: member.position + 1 < editor.members.length
@@ -1071,7 +1072,7 @@ FocusScope {
                                 objectName: "route-model-" + key
                                 width: parent.width
                                 choices: editor.listings[key]?.choices || []
-                                inheritLabel: "Use integration · " + (editor.cfg.targets[key]?.model || key)
+                                inheritLabel: Skin.t("Use integration") + " · " + (editor.cfg.targets[key]?.model || key)
                                 selectedId: editor.memberModels[key] || ""
                                 included: member.chosen
                                 onPicked: id => {
@@ -1097,14 +1098,18 @@ FocusScope {
                                             phaseRow.target?.kind, !!phaseRow.target?.codex_login)
                                         readonly property bool valid: available.includes(level || fallback)
                                         width: (phaseRow.width - 10) / 3; spacing: 3
-                                        Type { text: phaseEntry.modelData[1]; color: Skin.quiet; font.pixelSize: 11 }
+                                        Type { text: Skin.label(phaseEntry.phase); color: Skin.quiet; font.pixelSize: 11 }
                                         Select {
                                             objectName: "route-level-" + phaseRow.key + "-" + phaseEntry.phase
                                             width: parent.width
                                             model: [""].concat(phaseEntry.available)
                                             currentIndex: model.indexOf(phaseEntry.level)
-                                            label: value => value || "Use " + phaseEntry.fallback
-                                            displayText: phaseEntry.valid ? (phaseEntry.level || "Use " + phaseEntry.fallback) : "Choose effort"
+                                            id: phasePicker
+                                            label: value => {
+                                                if (Skin.language === "en") return value || "Use " + phaseEntry.fallback
+                                                return value ? Skin.label(value) : "Как в интеграции · " + Skin.label(phaseEntry.fallback)
+                                            }
+                                            displayText: phaseEntry.valid ? phasePicker.label(phaseEntry.level) : Skin.t("Choose effort")
                                             onActivated: i => editor.setMemberEffort(phaseRow.key, phaseEntry.phase, model[i])
                                         }
                                     }
@@ -1115,31 +1120,31 @@ FocusScope {
                 }
                 Options {
                     id: policyControl; objectName: "review-policy"
-                    title: "Review policy"
+                    title: Skin.t("Review policy")
                     capitalize: true; options: ["always", "manual"]
                     visible: editor.routes
                     note: editor.reviewPolicy === "manual"
-                        ? "Review runs only when requested explicitly."
-                        : "The host starts a separate review after implementation."
+                        ? "Review runs only when explicitly requested."
+                        : "The host launches a separate review after implementation."
                 }
                 Options {
                     id: modeControl; objectName: "review-mode"
-                    title: "Review mode"
+                    title: Skin.t("Review mode")
                     capitalize: true; options: ["independent", "specialized"]
                     visible: editor.routes
                     note: editor.reviewMode === "specialized"
-                        ? "Every reviewer inspects the full diff with an optional focus role."
-                        : "Every reviewer inspects the full diff with the same goal."
+                        ? "Everyone sees the same full diff. Roles add focus without filtering files."
+                        : "Everyone reviews the full diff against the same goal."
                 }
                 Column {
                     visible: editor.routes && editor.reviewMode === "specialized"
                     width: parent.width; spacing: 10
-                    Type { text: "Member review roles"; color: Skin.quiet; font.pixelSize: 12 }
+                    Type { text: Skin.t("Member review roles"); color: Skin.quiet; font.pixelSize: 12 }
                     Type {
                         visible: !editor.members.length
                         width: parent.width; wrapMode: Text.Wrap
                         color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
-                        text: "Choose at least one integration above to assign review roles."
+                        text: Skin.t("Choose at least one integration above to assign review roles.")
                     }
                     Repeater {
                         model: editor.members
@@ -1167,7 +1172,7 @@ FocusScope {
                                         width: (roleGrid.width - 8) / 3
                                         implicitHeight: 28
                                         padding: 4
-                                        text: Skin.roleLabel(roleButton.roleKey) || "General"
+                                        text: Skin.roleLabel(roleButton.roleKey) || (Skin.language === "ru" ? Skin.t("General review") : "General")
                                         primary: roleEntry.currentRole === roleButton.roleKey
                                         onClicked: editor.setRole(roleEntry.modelData, roleButton.roleKey)
                                     }
@@ -1180,11 +1185,11 @@ FocusScope {
                     objectName: "route-effort-overrides"
                     visible: editor.routes && editor.overrideMembers.length > 0
                     width: parent.width; spacing: 8
-                    Type { text: "Route effort overrides"; color: Skin.quiet; font.pixelSize: 12 }
+                    Type { text: Skin.t("Route effort overrides"); color: Skin.quiet; font.pixelSize: 12 }
                     Type {
                         width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
                         color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
-                        text: "These efforts override integration defaults in this route."
+                        text: Skin.t("These efforts override integration defaults in this route.")
                     }
                     Repeater {
                         model: editor.overrideMembers
@@ -1215,7 +1220,7 @@ FocusScope {
                                 }
                                 Button {
                                     objectName: "clear-effort-" + effortEntry.modelData
-                                    text: "Use integration efforts"
+                                    text: Skin.t("Use integration efforts")
                                     focusPolicy: Qt.StrongFocus
                                     onClicked: editor.clearMemberEffort(effortEntry.modelData)
                                 }
@@ -1227,7 +1232,7 @@ FocusScope {
                     objectName: "route-public-instructions"
                     visible: editor.routes && !!editor.publicInstructions
                     width: parent.width; spacing: 7
-                    Type { text: "Public instructions · informational only"; color: Skin.quiet; font.pixelSize: 12 }
+                    Type { text: Skin.t("Public instructions · informational only"); color: Skin.quiet; font.pixelSize: 12 }
                     Rectangle {
                         width: parent.width
                         height: instructionsText.implicitHeight + 16
@@ -1248,20 +1253,22 @@ FocusScope {
         }
         Type {
             id: warning
+            objectName: "editor-warning"
             x: 25; y: parent.height-height-77; width: parent.width-50; wrapMode: Text.Wrap
-            text: editor.issue || (editor.removing ? "Remove " + editor.key + " from your settings?" : "")
+            text: editor.issue || (editor.removing ? Skin.t("Remove %1 from your settings?").arg(editor.key) : "")
             color: Skin.error; font.pixelSize: 12
         }
         Button {
-            visible: !editor.adding && !editor.prefs; text: editor.removing ? "Confirm removal" : "Remove"
+            objectName: "editor-remove"
+            visible: !editor.adding && !editor.prefs; text: Skin.t(editor.removing ? "Confirm removal" : "Remove")
             plain: true; danger: true; x: 18; y: parent.height - 55
             onClicked: editor.commit(true)
         }
         Row {
             anchors.right: parent.right; anchors.rightMargin: 25; y: parent.height - 55; spacing: 8
-            Button { text: "Cancel"; onClicked: editor.shown = false }
+            Button { text: Skin.t("Cancel"); onClicked: editor.shown = false }
             Button {
-                objectName: "editor-save"; text: "Save"; primary: true
+                objectName: "editor-save"; text: Skin.t("Save"); primary: true
                 enabled: !editor.targets || !editor.modelsLoading
                 onClicked: editor.commit(false)
             }

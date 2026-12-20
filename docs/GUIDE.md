@@ -27,7 +27,7 @@ Existing routes keep their saved `limit` as the parallelism setting. Adding memb
 
 ## Run locally on Linux
 
-Target platform is Linux with Git, Bubblewrap, user namespaces, Bash, socat, xdg-dbus-proxy and a native client for each selected integration. The desktop uses Qt 6 and a StatusNotifierItem-compatible tray. The English Qt Quick interface follows the system palette and can use local Ryoku colors.
+Target platform is Linux with Git, Bubblewrap, user namespaces, Bash, socat, xdg-dbus-proxy and a native client for each selected integration. The desktop uses Qt 6 and a StatusNotifierItem-compatible tray. The Qt Quick interface supports English and Russian, follows the system palette and can use local Ryoku colors.
 
 On x86_64 Linux with flakes enabled, use the locked checkout.
 
@@ -167,7 +167,7 @@ One integration can use different models for different work. Pick a model direct
 | **Integrations** | The default model for this client and login. |
 | **Routes → Edit route** | This member in this route. Review the phase efforts below the model. **Use integration** follows the integration default. |
 | **Workflow → Policy** | This project's managed assignments for the integration across permitted routes. **Use route** follows the selected route. |
-| **Workflow → Graph** | This node's choice for the integration. **Use policy** or **Use route** restores the inherited setting. Save the graph, choose **Bind saved template**, review and approve locally before using it. |
+| **Workflow → Graph → Agents** | This node's choice for the integration. **Use policy** or **Use route** restores the inherited setting. Save the graph, choose **Bind saved template**, review and approve locally before using it. |
 
 For a managed run the most specific setting wins, starting with the node, then policy, route and integration. Ordinary explicit routes use only the last two. For instance, a quick investigation and a full review can share one integration and login while using distinct models. One member has one model in a given assignment. Separate integration IDs remain useful for parallel reviewers with different accounts, models or roles.
 

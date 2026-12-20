@@ -87,15 +87,15 @@ FocusScope {
         Row {
             anchors.right: parent.right; spacing: 8
             Button {
-                text: "Select everything"; objectName: "bulk-everything"; visible: !bulk.plan
-                hint: "All current projects, hosts and workers. Review exceptions before applying."
+                text: Skin.t("Select everything"); objectName: "bulk-everything"; visible: !bulk.plan
+                hint: Skin.t("All current projects, hosts and workers. Review exceptions before applying.")
                 onClicked: {
                     bulk.roots = bulk.available.slice(); bulk.hosts = bulk.hostIds.slice()
                     bulk.choose(Object.keys(bulk.cfg.targets))
                 }
             }
             Button {
-                text: "Close"; objectName: "bulk-close"
+                text: Skin.t("Close"); objectName: "bulk-close"
                 onClicked: bulk.shown = false
             }
         }
@@ -108,17 +108,17 @@ FocusScope {
             Row {
                 y: 24; spacing: 6
                 Button {
-                    text: "Scan folder…"; objectName: "bulk-scan"
+                    text: Skin.t("Scan folder…"); objectName: "bulk-scan"
                     onClicked: {
                         const path = bulk.app.bridge.chooseProject()
                         if (path) bulk.request("scanProjects", {folder: path})
                     }
                 }
                 Button {
-                    text: "All current projects"; objectName: "bulk-projects"
+                    text: Skin.t("All current projects"); objectName: "bulk-projects"
                     onClicked: bulk.roots = bulk.available.slice()
                 }
-                Button { text: "Clear"; onClicked: bulk.roots = [] }
+                Button { text: Skin.t("Clear"); onClicked: bulk.roots = [] }
             }
             ListView {
                 y: 66; width: form.split - 10; height: parent.height - y; clip: true
@@ -130,7 +130,7 @@ FocusScope {
                     checked: bulk.roots.includes(modelData)
                     onClicked: bulk.roots = bulk.flip(bulk.roots, modelData)
                 }
-                Type { visible: !bulk.available.length; text: "Scan a folder to find local projects."; color: Skin.quiet }
+                Type { visible: !bulk.available.length; text: Skin.t("Scan a folder to find local projects."); color: Skin.quiet }
             }
             Flickable {
                 id: options
@@ -140,11 +140,11 @@ FocusScope {
                 Column {
                     id: fields
                     width: options.width - 16; spacing: 7
-                    Type { text: "Coordinating hosts"; caps: true }
+                    Type { text: Skin.t("Coordinating hosts"); caps: true }
                     Flow {
                         width: parent.width; spacing: 4
                         Button {
-                            text: "All hosts"; objectName: "bulk-hosts"
+                            text: Skin.t("All hosts"); objectName: "bulk-hosts"
                             onClicked: { bulk.hosts = bulk.hostIds.slice(); bulk.group = "" }
                         }
                         Repeater {
@@ -161,10 +161,10 @@ FocusScope {
                     Flow {
                         width: parent.width; spacing: 5
                         Button {
-                            text: "All current destinations"; objectName: "bulk-destinations"
+                            text: Skin.t("All current destinations"); objectName: "bulk-destinations"
                             onClicked: bulk.choose(Object.keys(bulk.cfg.targets))
                         }
-                        Button { text: "Clear"; onClicked: bulk.choose([]) }
+                        Button { text: Skin.t("Clear"); onClicked: bulk.choose([]) }
                         Repeater {
                             model: Object.keys(bulk.cfg.grant_groups || {})
                             delegate: Button {
@@ -187,7 +187,7 @@ FocusScope {
                             onClicked: bulk.choose(bulk.flip(bulk.workers, modelData))
                         }
                     }
-                    Type { text: "Select a whole route including reviewers"; caps: true }
+                    Type { text: Skin.t("Select a whole route including reviewers"); caps: true }
                     Flow {
                         width: parent.width; spacing: 5
                         Repeater {
@@ -201,15 +201,15 @@ FocusScope {
                     }
                     Check {
                         id: restricted; width: parent.width; visible: !revoke.checked
-                        text: "Also grant on existing restricted projects"
+                        text: Skin.t("Also grant on existing restricted projects")
                     }
                     Check {
                         id: unverified; width: parent.width; visible: !revoke.checked
-                        text: "Allow destination pins with unverified account IDs"
+                        text: Skin.t("Allow destination pins with unverified account IDs")
                     }
                     Row {
                         visible: !revoke.checked; spacing: 6
-                        Type { text: "Save selection"; height: 31 }
+                        Type { text: Skin.t("Save selection"); height: 31 }
                         Repeater {
                             model: ["work", "personal"]
                             delegate: Button {
@@ -240,23 +240,23 @@ FocusScope {
         }
         Check {
             id: revoke; anchors.bottom: parent.bottom; visible: !bulk.plan
-            text: "Revoke selected access, including restricted projects"; objectName: "bulk-revoke"
+            text: Skin.t("Revoke selected access, including restricted projects"); objectName: "bulk-revoke"
         }
         Row {
             anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: 8
             Button {
-                visible: !bulk.plan && !!bulk.undoToken; text: "Undo last batch"; objectName: "bulk-undo"
+                visible: !bulk.plan && !!bulk.undoToken; text: Skin.t("Undo last batch"); objectName: "bulk-undo"
                 onClicked: bulk.request("undoGrants", {token: bulk.undoToken})
             }
             Button {
-                visible: !bulk.plan; text: "Review changes"; objectName: "bulk-preview"; primary: true
+                visible: !bulk.plan; text: Skin.t("Review changes"); objectName: "bulk-preview"; primary: true
                 enabled: bulk.roots.length && (bulk.hosts.length || bulk.workers.length)
                 onClicked: bulk.review()
             }
-            Button { visible: !!bulk.plan; text: "Back"; onClicked: bulk.plan = null }
+            Button { visible: !!bulk.plan; text: Skin.t("Back"); onClicked: bulk.plan = null }
             Button {
                 visible: !!bulk.plan; enabled: !!bulk.plan?.token
-                text: "Apply batch"; objectName: "bulk-apply"; primary: true
+                text: Skin.t("Apply batch"); objectName: "bulk-apply"; primary: true
                 onClicked: bulk.request("applyGrants", {token: bulk.plan.token})
             }
         }

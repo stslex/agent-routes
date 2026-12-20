@@ -5,14 +5,14 @@ import QtQuick.Controls.Basic as C
 C.ComboBox {
     id: control
     property var label: value => String(value)
-    property string emptyText: "Choose…"
+    property string emptyText: Skin.t("Choose…")
     implicitWidth: 154
     implicitHeight: 32
     leftPadding: 10
     rightPadding: 29
     focusPolicy: Qt.StrongFocus
     opacity: enabled ? 1 : .65
-    displayText: currentIndex < 0 ? emptyText : currentText
+    displayText: currentIndex < 0 ? emptyText : label(model[currentIndex])
     contentItem: Type {
         text: control.displayText
         color: control.currentIndex < 0 ? Skin.quiet : Skin.ink

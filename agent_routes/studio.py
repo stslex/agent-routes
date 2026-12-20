@@ -26,9 +26,17 @@ def _inspect(project, data):
     info = coordinator.local(project, "inspect", data["policy"])
     if policy.graph and process.Graph.model_validate(data["graph"]) != process.load(project):
         raise ValueError("Save the edited template before approving this policy.")
-    previous = _describe(coordination.Policy.model_validate(info["current"])) if info["current"] else "Off"
+    current = coordination.Policy.model_validate(info["current"]) if info["current"] else None
+    previous = _describe(current) if current else "Off"
     recipients = "\n".join(f"{key} · {label}" for key, label in info["recipients"].items())
     return {
+        # Keep the original text for older clients. Native editors render the
+        # exact inspected values, translating only headings and enum labels.
+        "project": str(project),
+        "current": current.model_dump() if current else None,
+        "proposed": info["policy"],
+        "recipients": info["recipients"],
+        "scope": info["scope"],
         "stamp": info["stamp"],
         "text": f"{project}\nCurrently saved\n{previous}\n\nProposed\n{_describe(policy)}\n{recipients}\n{info['scope']}",
     }

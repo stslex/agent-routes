@@ -60,7 +60,8 @@ class PanelTest(unittest.TestCase):
             "surface": "#16191f", "surfaceContainerLowest": "#101215", "onSurface": "#eceef1",
             "primary": "#a2c6fc", "onPrimary": "#0a2850",
         })
-        self.panel.refresh_colors()
+        with patch("agent_routes.desktop.sys.platform", "linux"):
+            self.panel.refresh_colors()
         self.panel.settings.targets["tester"] = config.Target(name="Saved", kind="codex", model="two")
         config.save(self.panel.settings)
         self.panel.catalogChanged.emit()
@@ -204,6 +205,226 @@ class PanelTest(unittest.TestCase):
         self.assertFalse(history.RUNS.exists())
         editor.close()
 
+    def test_default_colors_resolve_collisions_and_respect_overrides(self):
+        names = ["opencode", "claude", "hermes", "gemini"]
+        self.panel.settings.targets = {
+            key: config.Target(name=key, kind="codex", model="model") for key in names
+        }
+        self.panel.catalogChanged.emit()
+        self.root.setProperty("page", 4)
+        self.app.processEvents()
+
+        def index(key):
+            return self.find_item("color-target:" + key, self.root).property("index")
+
+        self.assertEqual(index("claude"), 3)
+        self.assertEqual(index("opencode"), 4)
+        self.assertEqual(len({index(key) for key in names}), len(names))
+        self.panel.setOwnerColor("target:gemini", 3)
+        self.assertNotEqual(index("claude"), 3)
+        self.panel.setOwnerColor("target:gemini", -1)
+        self.assertEqual(index("claude"), 3)
+        self.assertEqual(self.panel.ownerColors, {})
+
+    def test_appearance_is_local_and_preserves_template_values(self):
+        from PySide6.QtCore import QObject, QPointF, Qt
+        from PySide6.QtTest import QTest
+
+        from agent_routes.desktop import Panel
+
+        self.root.setProperty("page", 4)
+        self.click("settings-language-ru")
+        self.assertEqual(self.panel.language, "ru")
+        self.assertEqual(self.qml_value(self.root, "pages")[1], "Маршруты")
+        self.click("color-self")
+        QTest.qWait(120)
+        swatch = self.find_item("color-self-13", self.panel.view.quickWindow().contentItem())
+        self.assertTrue(swatch.isVisible())
+        point = swatch.mapToScene(QPointF(swatch.width() / 2, swatch.height() / 2))
+        QTest.mouseClick(self.panel.view, Qt.LeftButton, Qt.NoModifier, point.toPoint())
+        QTest.qWait(40)
+        self.assertEqual(self.panel.ownerColors, {"self": 13})
+        other = Panel()
+        try:
+            self.assertEqual(other.language, "ru")
+            self.assertEqual(other.ownerColors, {"self": 13})
+        finally:
+            other.close()
+            other.deleteLater()
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        editor.request("demo", "{}")
+        editor.select(1)
+        QTest.qWait(80)
+
+        def item(key):
+            return self.find_item("workflow-" + key, editor.property("contentItem"))
+
+        self.assertEqual(item("phase").property("displayText"), "Реализация")
+        self.assertEqual(item("section-1").property("text"), "Исполнители")
+        self.panel.setLanguage("en")
+        self.panel.setOwnerColor("self", -1)
+        self.app.processEvents()
+        self.assertEqual(item("phase").property("displayText"), "Implementation")
+        self.assertEqual(self.panel.ownerColors, {})
+        fixture = json.loads((Path(__file__).parent / "fixtures/workflow.json").read_text())
+        self.assertEqual(self.qml_value(editor, "document"), fixture)
+        editor.close()
+
+    def test_removal_confirmation_follows_language_and_preserves_id(self):
+        self.root.setProperty("page", 2)
+        self.root.edit("glm")
+        self.panel.setLanguage("ru")
+        self.app.processEvents()
+        button = self.find_item("editor-remove")
+        self.assertEqual(button.property("text"), "Удалить")
+        self.click("editor-remove")
+        warning = self.find_item("editor-warning")
+        self.assertEqual(warning.property("text"), "Удалить glm из настроек?")
+        self.assertEqual(button.property("text"), "Подтвердить удаление")
+        self.panel.setLanguage("en")
+        self.app.processEvents()
+        self.assertEqual(warning.property("text"), "Remove glm from your settings?")
+        self.assertEqual(button.property("text"), "Confirm removal")
+
+    def test_unbound_workflow_candidates_share_the_palette_without_collisions(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+
+        self.panel.settings.targets = {"claude": config.Target(name="Saved", kind="codex", model="one")}
+        self.panel.catalogChanged.emit()
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        editor.addNode()
+        editor.pinModel("claude", "")
+        editor.pinModel("opencode", "")
+        content = editor.property("contentItem")
+        self.find_item("workflow-node-panel", content).setProperty("section", 1)
+        QTest.qWait(120)
+        self.assertEqual(self.find_item("color-target:claude", content).property("index"), 3)
+        self.assertEqual(self.find_item("color-target:opencode", content).property("index"), 4)
+        self.assertEqual(self.panel.ownerColors, {})
+        self.panel.setOwnerColor("target:opencode", 3)
+        self.app.processEvents()
+        self.assertEqual(self.find_item("color-target:claude", content).property("index"), 3)
+        editor.close()
+
+    def test_workflow_viewport_and_layout_do_not_rewrite_steps(self):
+        from PySide6.QtCore import QObject, QPointF, Qt
+        from PySide6.QtTest import QTest
+
+        self.panel.resize(1160, 770)
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        editor.request("demo", "{}")
+        QTest.qWait(120)
+
+        def item(key):
+            return self.find_item("workflow-" + key, editor.property("contentItem"))
+
+        def center(key):
+            obj = item(key)
+            return obj.mapToScene(QPointF(obj.width() / 2, obj.height() / 2)).toPoint()
+
+        def drag(origin, dx, dy):
+            end = origin + QPointF(dx, dy).toPoint()
+            QTest.mousePress(self.panel.view, Qt.LeftButton, Qt.NoModifier, origin)
+            QTest.mouseMove(self.panel.view, end, 30)
+            QTest.mouseRelease(self.panel.view, Qt.LeftButton, Qt.NoModifier, end)
+            QTest.qWait(40)
+
+        board = item("board")
+        before = self.qml_value(editor, "document")
+        self.assertFalse(board.property("horizontal"))
+        self.assertEqual(item("agents-implementation").property("text"), "1 agent")
+        self.assertEqual(item("agents-contract").property("text"), "")
+        self.assertGreater(center("node-tests").y(), center("node-contract").y())
+        initial = center("node-contract")
+        drag(item("viewport").mapToScene(QPointF(28, 48)).toPoint(), 24, 16)
+        self.assertAlmostEqual(center("node-contract").x() - initial.x(), 24, delta=1)
+        self.assertAlmostEqual(center("node-contract").y() - initial.y(), 16, delta=1)
+        zoom = editor.property("zoom")
+        anchor = QPointF(60, 90)
+        world = (anchor - board.property("camera")) / zoom
+        board.zoomAt(zoom * 1.2, anchor, world)
+        self.assertAlmostEqual(editor.property("zoom"), zoom * 1.2)
+        self.assertLess((board.property("camera") + world * editor.property("zoom") - anchor).manhattanLength(), .1)
+        board.setProperty("horizontal", True)
+        editor.fit()
+        QTest.qWait(40)
+        self.assertGreater(center("node-tests").x(), center("node-contract").x())
+        self.assertEqual(self.qml_value(editor, "document"), before)
+        drag(center("node-implementation"), 10, 20)
+        moved = self.qml_value(editor, "document")
+        self.assertIn("implementation", moved["layout"])
+        self.assertEqual(moved["graph"], before["graph"])
+        board.arrange()
+        self.assertEqual(self.qml_value(editor, "document"), before)
+        editor.undo()
+        self.assertEqual(self.qml_value(editor, "document"), moved)
+        editor.undo()
+        self.assertEqual(self.qml_value(editor, "document"), before)
+        # The inspector can select a step far outside a panned viewport.
+        board.setProperty("camera", QPointF(-2400, -1800))
+        scale = editor.property("zoom")
+        editor.select(2)
+        QTest.qWait(40)
+        viewport = item("viewport")
+        self.assertTrue(viewport.contains(viewport.mapFromScene(center("node-tests"))))
+        self.assertEqual(editor.property("zoom"), scale)
+        self.assertEqual(self.qml_value(editor, "document"), before)
+        editor.close()
+
+    def test_clicking_a_port_only_arms_a_connection(self):
+        from PySide6.QtCore import QObject, QPointF, Qt
+        from PySide6.QtTest import QTest
+
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        editor.addNode()
+        editor.addNode()
+        d = self.qml_value(editor, "document")
+        d["layout"] = {"task-1": [100, 100], "task-2": [100, 216]}
+        editor.setProperty("document", self.panel.view.engine().toScriptValue(d))
+        editor.select(0)
+        QTest.qWait(120)
+        output = self.find_item("workflow-out-task-1", editor.property("contentItem"))
+        where = output.mapToScene(QPointF(output.width() / 2, output.height() / 2))
+        QTest.mouseClick(self.panel.view, Qt.LeftButton, Qt.NoModifier, where.toPoint())
+        QTest.qWait(40)
+        self.assertEqual(editor.property("source"), "task-1")
+        self.assertEqual(self.qml_value(editor, "document"), d)
+        editor.close()
+
+    def test_wire_drop_prefers_the_visible_card_at_coincident_inputs(self):
+        from PySide6.QtCore import QObject, QPointF, Qt
+        from PySide6.QtTest import QTest
+
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        for _ in range(3):
+            editor.addNode()
+        doc = self.qml_value(editor, "document")
+        doc["layout"] = {"task-1": [32, 32], "task-2": [32, 210], "task-3": [32, 210]}
+        editor.setProperty("document", self.panel.view.engine().toScriptValue(doc))
+
+        def port(name):
+            item = self.find_item("workflow-" + name, editor.property("contentItem"))
+            return item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint()
+
+        for selected, expected in ((2, 2), (1, 1), (0, 2)):
+            editor.select(selected)
+            QTest.qWait(70)
+            origin, end = port("out-task-1"), port("in-task-3")
+            QTest.mousePress(self.panel.view, Qt.LeftButton, Qt.NoModifier, origin)
+            QTest.mouseMove(self.panel.view, end, 30)
+            QTest.mouseRelease(self.panel.view, Qt.LeftButton, Qt.NoModifier, end)
+            nodes = self.qml_value(editor, "document")["graph"]["nodes"]
+            self.assertEqual(nodes[expected]["requires"], ["task-1"])
+            self.assertEqual(nodes[3 - expected]["requires"], [])
+            editor.undo()
+        editor.close()
+
     def test_workflow_editor_connections(self):
         from PySide6.QtCore import QObject
 
@@ -273,9 +494,11 @@ class PanelTest(unittest.TestCase):
         def graph():
             return self.qml_value(editor, "document")["graph"]
 
-        a = item("node-implementation").mapToScene(QPointF(180, 42)).toPoint()
-        b = item("node-tests").mapToScene(QPointF(0, 42)).toPoint()
-        drag(a, b)
+        def center(key):
+            control = item(key)
+            return control.mapToScene(QPointF(control.width() / 2, control.height() / 2)).toPoint()
+
+        drag(center("out-implementation"), center("in-tests"))
         self.assertIn("implementation", graph()["nodes"][2]["requires"])
         editor.undo()
         press("node-contract")
@@ -308,6 +531,14 @@ class PanelTest(unittest.TestCase):
         press("include")
         press("inspect")
         self.assertTrue(self.qml_value(editor, "inspection"), editor.property("feedback"))
+        self.panel.setLanguage("ru")
+        self.app.processEvents()
+        preview = self.find_item("workflow-policy-preview", editor.property("contentItem")).property("text")
+        self.assertIn("Сохранено сейчас", preview)
+        self.assertIn("Предлагаемые правила", preview)
+        self.assertIn("весь отфильтрованный проект", preview)
+        self.assertIn(str(self.home), preview)
+        self.panel.setLanguage("en")
         self.assertFalse(coordination.path(str(self.home)).exists())
         press("approve")
         self.assertEqual(coordination.access(str(self.home), "codex")[1].mode, "manual")
@@ -315,6 +546,7 @@ class PanelTest(unittest.TestCase):
             press("tab-" + str(index))
         press("add")
         self.assertEqual(graph()["nodes"][-1]["owners"], ["self"])
+        press("section-1")
         press("node-model-glm-GLM")
         self.assertEqual(graph()["nodes"][-1]["models"], {"glm": "GLM"})
         self.assertEqual(graph()["nodes"][-1]["alternatives"], ["glm"])

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-routes"
-version = "0.5.0"
+version = "0.5.1"
 description = "Local ACP and CLI workers and independent reviews for MCP hosts"
 requires-python = ">=3.12"
 dependencies = ["mcp>=2.3,<3", "pydantic>=2.10,<3", "PyYAML>=6", "python-dotenv>=1"]
@@ -19,4 +19,4 @@ agent-routes = "agent_routes.__main__:main"
 packages = ["agent_routes"]
 
 [tool.setuptools.package-data]
-agent_routes = ["ui/*.qml", "ui/qmldir"]
+agent_routes = ["ui/*.qml", "ui/*.json", "ui/*.js", "ui/qmldir"]

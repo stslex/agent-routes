@@ -61,11 +61,11 @@ ColumnLayout {
         }
     }
     RowLayout {
-        Type { text:"Delivery"; font.weight:Font.DemiBold }
+        Type { text:Skin.t("Delivery"); font.weight:Font.DemiBold }
         WorkInput {
             id:name
             objectName:"delivery-workflow"
-            placeholderText:"Workflow ID"
+            placeholderText:Skin.t("Workflow ID")
             text:delivery.view.policy?.workflow || delivery.workflows[0] || ""
             onTextChanged:{ delivery.result=null; delivery.editing=false }
         }
@@ -76,7 +76,7 @@ ColumnLayout {
             onActivated:i=>name.text=model[i]
         }
         Button {
-            text:delivery.view.working ? "Checking…" : "Open delivery"
+            text:Skin.t(delivery.view.working ? "Checking…" : "Open delivery")
             objectName:"delivery-open"
             primary:true
             enabled:!!name.text && !delivery.view.working
@@ -95,7 +95,7 @@ ColumnLayout {
             delegate:Button {
                 required property var modelData
                 objectName:"delivery-preview-replacement"
-                text:"Preview replacement · "+modelData.task+" · #"+modelData.generation
+                text:Skin.t("Preview replacement")+" · "+modelData.task+" · #"+modelData.generation
                 onClicked:delivery.submit("preview-replacement", modelData)
             }
         }
@@ -105,7 +105,7 @@ ColumnLayout {
             WorkNote { text:delivery.result?.replacement?.detail || ""; mono:true; color:Skin.ink }
             RowLayout {
                 Button {
-                    text:"Accept this manual replacement"
+                    text:Skin.t("Accept this manual replacement")
                     objectName:"delivery-accept-replacement"
                     onClicked:{
                         const plan=delivery.result.replacement
@@ -113,14 +113,14 @@ ColumnLayout {
                             task:plan.task,replacementProof:plan.proof})
                     }
                 }
-                Button { text:"Cancel"; onClicked:delivery.submit("open") }
+                Button { text:Skin.t("Cancel"); onClicked:delivery.submit("open") }
             }
         }
         Repeater {
             model:delivery.result?.renew || []
             delegate:Button {
                 required property var modelData
-                text:"Allow new review · "+modelData.task+" · after #"+modelData.generation
+                text:Skin.t("Allow new review")+" · "+modelData.task+" · "+Skin.t("after")+" #"+modelData.generation
                 onClicked:delivery.submit("renew", modelData)
             }
         }
@@ -142,20 +142,20 @@ ColumnLayout {
                     WorkNote { text:criterion.modelData.detail; color:Skin.ink }
                     RowLayout {
                         Button {
-                            text:criterion.modelData.removed ? "Restore" : "Edit"
+                            text:Skin.t(criterion.modelData.removed ? "Restore" : "Edit")
                             onClicked:delivery.edit(criterion.modelData)
                         }
                         Button {
-                            text:"Mark removed"; visible:!criterion.modelData.removed
+                            text:Skin.t("Mark removed"); visible:!criterion.modelData.removed
                             onClicked:delivery.submit("remove",{id:criterion.modelData.id,intent:delivery.result.intent})
                         }
                         Button {
-                            visible:criterion.modelData.canAccept; text:"Confirm"; primary:true
+                            visible:criterion.modelData.canAccept; text:Skin.t("Confirm"); primary:true
                             onClicked:delivery.submit("accept",{id:criterion.modelData.id})
                         }
-                        WorkInput { id:reason; placeholderText:"Exception reason" }
+                        WorkInput { id:reason; placeholderText:Skin.t("Exception reason") }
                         Button {
-                            text:"Record exception"; enabled:!!reason.text.trim()
+                            text:Skin.t("Record exception"); enabled:!!reason.text.trim()
                             onClicked:delivery.submit("except",{id:criterion.modelData.id,reason:reason.text})
                         }
                     }
@@ -164,16 +164,16 @@ ColumnLayout {
         }
         Button {
             objectName:"delivery-add"; visible:!delivery.editing
-            text:"+ Criterion"; onClicked:delivery.edit(null)
+            text:Skin.t("+ Criterion"); onClicked:delivery.edit(null)
         }
         ColumnLayout {
             visible:delivery.editing; Layout.fillWidth:true
-            WorkInput { id:intent; objectName:"delivery-intent"; placeholderText:"Original intent" }
+            WorkInput { id:intent; objectName:"delivery-intent"; placeholderText:Skin.t("Original intent") }
             RowLayout {
-                WorkInput { id:key; readOnly:delivery.existing; objectName:"delivery-id"; placeholderText:"Stable ID" }
-                WorkInput { id:description; objectName:"delivery-text"; placeholderText:"Requirement"; Layout.preferredWidth:390 }
+                WorkInput { id:key; readOnly:delivery.existing; objectName:"delivery-id"; placeholderText:Skin.t("Stable ID") }
+                WorkInput { id:description; objectName:"delivery-text"; placeholderText:Skin.t("Requirement"); Layout.preferredWidth:390 }
             }
-            WorkInput { id:tasks; placeholderText:"Result task IDs, comma separated" }
+            WorkInput { id:tasks; placeholderText:Skin.t("Result task IDs, comma separated") }
             Repeater {
                 id: checks
                 model: delivery.selectors
@@ -187,51 +187,51 @@ ColumnLayout {
                             test:test.text || null,environment:environment.text || null}
                     }
                     RowLayout {
-                        WorkInput { id:check; placeholderText:"Check"; text:selector.modelData.check }
-                        WorkInput { id:variant; placeholderText:"Variant"; text:selector.modelData.variant }
+                        WorkInput { id:check; placeholderText:Skin.t("Check"); text:selector.modelData.check }
+                        WorkInput { id:variant; placeholderText:Skin.t("Variant"); text:selector.modelData.variant }
                         WorkInput {
                             id:test; objectName:"delivery-test-"+selector.index
-                            placeholderText:"Whole check"; text:selector.modelData.test || ""
+                            placeholderText:Skin.t("Whole check"); text:selector.modelData.test || ""
                         }
                         WorkInput {
                             id:environment; objectName:"delivery-environment-"+selector.index
-                            placeholderText:"Any environment"; text:selector.modelData.environment || ""
+                            placeholderText:Skin.t("Any environment"); text:selector.modelData.environment || ""
                         }
-                        Button { text:"Up"; enabled:selector.index>0; onClicked:delivery.moveUp(selector.index) }
-                        Button { text:"Remove"; onClicked:delivery.removeCheck(selector.index) }
+                        Button { text:Skin.t("Up"); enabled:selector.index>0; onClicked:delivery.moveUp(selector.index) }
+                        Button { text:Skin.t("Remove"); onClicked:delivery.removeCheck(selector.index) }
                     }
                     WorkNote {
                         visible:!environment.text
-                        text:"Any environment can satisfy this check."
+                        text:Skin.t("Any environment can satisfy this check.")
                     }
                 }
             }
             Button {
-                text:"+ Check"; objectName:"delivery-add-check"
+                text:Skin.t("+ Check"); objectName:"delivery-add-check"
                 onClicked:delivery.selectors=delivery.values().concat([{
                     id:"new-"+(++delivery.nextSelector),check:"",variant:"default",test:null,environment:null
                 }])
             }
             WorkNote {
                 visible:delivery.removedSelectors.length>0
-                text:"Saving removes "+delivery.removedSelectors.length+" check(s) and invalidates previous confirmation."
+                text:Skin.t("Saving removes %1 check(s) and invalidates previous confirmation.").replace("%1",delivery.removedSelectors.length)
             }
-            WorkInput { id:reviews; placeholderText:"Review task IDs, comma separated" }
+            WorkInput { id:reviews; placeholderText:Skin.t("Review task IDs, comma separated") }
             RowLayout {
-                Button { text:delivery.mandatory ? "Required" : "Optional"; onClicked:delivery.mandatory=!delivery.mandatory }
-                Button { text:delivery.manual ? "Host inspection" : "All checks"; onClicked:delivery.manual=!delivery.manual }
+                Button { text:Skin.t(delivery.mandatory ? "Required" : "Optional"); onClicked:delivery.mandatory=!delivery.mandatory }
+                Button { text:Skin.t(delivery.manual ? "Host inspection" : "All checks"); onClicked:delivery.manual=!delivery.manual }
                 Button {
-                    text:"Save criterion"; primary:true; objectName:"delivery-save"
+                    text:Skin.t("Save criterion"); primary:true; objectName:"delivery-save"
                     onClicked:delivery.submit("save",{id:key.text,intent:intent.text,text:description.text,tasks:tasks.text,
                         selectors:delivery.values(),removedSelectors:delivery.removedSelectors,
                         reviews:reviews.text,manual:delivery.manual,required:delivery.mandatory})
                 }
-                Button { text:"Cancel"; onClicked:delivery.editing=false }
+                Button { text:Skin.t("Cancel"); onClicked:delivery.editing=false }
             }
         }
         WorkNote {
-            text:"Run checks locally with agent-routes coordinate verify --workflow "+name.text+
-                " --check unit --variant debug --environment local -- <command>. Reopen Delivery to refresh."
+            text:Skin.t("Run checks locally with")+" agent-routes coordinate verify --workflow "+name.text+
+                " --check unit --variant debug --environment local -- <command>. "+Skin.t("Reopen Delivery to refresh.")
         }
         Rectangle { Layout.fillWidth:true; height:1; color:Skin.hair }
     }

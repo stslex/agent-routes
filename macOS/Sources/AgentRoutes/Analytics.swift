@@ -25,12 +25,12 @@ struct Analytics: View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Analytics").font(.title2.bold())
-                    Text("All recorded history · Worker usage, duration and review quality")
+                    Text(ui("Analytics")).font(.title2.bold())
+                    Text(ui("All recorded history · Worker usage, duration and review quality"))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Refresh", systemImage: "arrow.clockwise") {
+                Button(ui("Refresh"), systemImage: "arrow.clockwise") {
                     report = nil
                     issue = nil
                     refreshID += 1
@@ -42,7 +42,7 @@ struct Analytics: View {
             Divider()
             HStack {
                 Spacer()
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(ui("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(20)
         }
         .frame(width: 640, height: 520)
@@ -52,20 +52,20 @@ struct Analytics: View {
     @ViewBuilder private var content: some View {
         if let issue {
             ContentUnavailableView {
-                Label("Analytics unavailable", systemImage: "exclamationmark.triangle")
+                Label(ui("Analytics unavailable"), systemImage: "exclamationmark.triangle")
             } description: {
                 plain(issue)
             }
             .padding(20)
         } else if let report {
             if report.overview.isEmpty && report.sections.isEmpty {
-                ContentUnavailableView("No analytics recorded", systemImage: "chart.bar.xaxis")
+                ContentUnavailableView(ui("No analytics recorded"), systemImage: "chart.bar.xaxis")
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
                         if !report.overview.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("Overview").font(.headline).accessibilityAddTraits(.isHeader)
+                                Text(ui("Overview")).font(.headline).accessibilityAddTraits(.isHeader)
                                 plain(report.overview)
                             }
                         }
@@ -76,7 +76,7 @@ struct Analytics: View {
                 }
             }
         } else {
-            ProgressView("Loading analytics…").controlSize(.small)
+            ProgressView(ui("Loading analytics…")).controlSize(.small)
         }
     }
 
@@ -84,7 +84,7 @@ struct Analytics: View {
         VStack(alignment: .leading, spacing: 10) {
             plain(section.title).font(.headline).accessibilityAddTraits(.isHeader)
             if section.rows.isEmpty {
-                Text("No data recorded.").foregroundStyle(.secondary)
+                Text(ui("No data recorded.")).foregroundStyle(.secondary)
             }
             ForEach(section.rows.indices, id: \.self) { index in
                 let row = section.rows[index]
