@@ -225,6 +225,40 @@ if again: p.with_name("a.json").write_text({passed!r})
                 with self.assertRaises(ValueError):
                     self.accept()
 
+    def test_panel_preserves_distinct_environments(self):
+        self.define([{"environment": v} for v in ("jdk17", "jdk21")])
+
+        def request(**data):
+            return json.loads(
+                panel.Session().handle(
+                    {
+                        "action": "coordinate",
+                        "operation": "delivery-panel",
+                        "project": self.project,
+                        "payload": json.dumps({"workflow": "first", **data}),
+                    }
+                )
+            )
+
+        current = request()
+        row = current["rows"][0]
+        self.assertIn("jdk17", row["detail"])
+        self.assertIn("jdk21", row["detail"])
+        saved = request(
+            mode="save", revision=current["revision"], intent=current["intent"], **row
+        )
+        self.assertEqual(current["revision"], saved["revision"])
+        self.verify("pass", "jdk21")
+        with self.assertRaises(ValueError):
+            self.accept()
+        row["checks"] = "unit@debug"
+        with self.assertRaisesRegex(ValueError, "environment"):
+            request(
+                mode="save", revision=saved["revision"], intent=saved["intent"], **row
+            )
+        self.verify("pass", "jdk17")
+        self.assertEqual(self.accept(), "confirmed")
+
     def test_runtime_environment_is_still_checked(self):
         with patch.dict(os.environ, JAVA_HOME="fixture-jdk", ANDROID_HOME="fixture-sdk"):
             self.verify("pass")

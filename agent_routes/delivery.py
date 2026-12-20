@@ -383,6 +383,27 @@ def summary(project, db, graph, view):
     }
 
 
+def _restore_environments(checks, saved):
+    # Both desktop editors expose name@variant#test. Preserve hidden environment
+    # bindings by occurrence, refusing edits that cannot identify the intended one.
+    def key(check):
+        return check["name"], check["variant"], check["test"]
+
+    bindings = {}
+    for selector in saved:
+        bindings.setdefault(key(selector), []).append(selector["environment"])
+    for identity, environments in bindings.items():
+        matches = [check for check in checks if key(check) == identity]
+        if len(set(environments)) > 1 and len(matches) != len(environments):
+            raise PlanError(
+                "Use coordinate define to change these environment bindings."
+            )
+        for i, check in enumerate(matches):
+            check["environment"] = (
+                environments[i] if i < len(environments) else environments[0]
+            )
+
+
 def local(project, action, data, *, host="codex"):
     workflow = data["workflow"]
     with ownership.locked(project):
@@ -407,12 +428,7 @@ def local(project, action, data, *, host="codex"):
             if not data.get("remove"):
                 old = previous.get(data["id"], {})
                 item = data["item"]
-                for check in item["checks"]:
-                    for bound in old.get("checks", []):
-                        if all(
-                            check[k] == bound[k] for k in ("name", "variant", "test")
-                        ):
-                            check["environment"] = bound["environment"]
+                _restore_environments(item["checks"], old.get("checks", []))
                 items.append(
                     {
                         **item,

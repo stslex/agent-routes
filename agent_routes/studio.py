@@ -185,13 +185,14 @@ def _criterion(row):
     for check in row["evidence"]:
         lines.append(
             f"{check['name']} · {check['variant']} · {check['test'] or 'whole check'} · "
+            f"{check.get('environment') or 'any environment'} · "
             f"{check.get('outcome', 'missing')} · {check['source']} · {check['reason']}"
         )
         if counts := check.get("counts"):
             lines.append("Suite · " + ", ".join(f"{n} {state}" for state, n in sorted(counts.items())))
         if check.get("time"):
             lines.append(
-                f"{_time(check['time'])} · {check['environment']} · tree {(check['revision'] or 'unknown')[:12]}"
+                f"{_time(check['time'])} · tree {(check['revision'] or 'unknown')[:12]}"
             )
             lines.append(
                 f"Exit {check['exit_code']} · command SHA256 {check['command_digest']}"
