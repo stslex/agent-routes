@@ -134,6 +134,21 @@ struct DeliverySection: View {
                 Text(summary.title).font(.headline)
                 Text(summary.detail).textSelection(.enabled)
                 Text(summary.intent)
+                ForEach(summary.replacements, id: \.handle) { item in
+                    Button("Preview replacement · \(item.task) · #\(item.generation)") {
+                        send("preview-replacement", ["handle": item.handle, "task": item.task,
+                                                     "generation": item.generation])
+                    }
+                }
+                if let plan = summary.replacement {
+                    Text(plan.detail).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    HStack {
+                        Button("Accept this manual replacement") {
+                            send("accept-replacement", plan.acceptance)
+                        }
+                        Button("Cancel") { send("open") }
+                    }
+                }
                 ForEach(summary.renew, id: \.handle) { item in
                     Button("Allow new review · \(item.task) · after #\(item.generation)") {
                         send("renew", ["handle": item.handle, "generation": item.generation])

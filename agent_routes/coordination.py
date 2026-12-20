@@ -1007,8 +1007,10 @@ def review_action(project, workflow, handle, generation, *, finding=None, reason
                 or row["state"] != "accepted"
                 or status["current"]
                 or impl["state"] != "accepted"
-                or impl["created"] >= row["created"]
-                or row.get("implementation", reviews.reference(impl)) != reviews.reference(impl)
+                or impl.get("origin") != "manual" and (
+                    impl["created"] >= row["created"]
+                    or row.get("implementation", reviews.reference(impl)) != reviews.reference(impl)
+                )
             ):
                 raise Error("Choose the latest stale mandatory review.")
             spent = sum(len(r["workers"]) for r in journal["attempts"] if r["workflow"] == workflow)

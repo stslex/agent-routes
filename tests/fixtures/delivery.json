@@ -13,5 +13,6 @@
     "selectors": [{"id":"example","check":"unit","variant":"debug","test":"Suite.test","environment":"jdk17"}],
     "required": true, "manual": false, "canAccept": false, "removed": false
   }],
+  "replacements": [], "replacement": null,
   "renew": [{"task": "review", "handle": "1234567890abcdef", "generation": 1}]
 }

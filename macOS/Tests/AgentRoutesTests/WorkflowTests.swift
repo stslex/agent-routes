@@ -34,6 +34,11 @@ final class WorkflowTests: XCTestCase {
         XCTAssertEqual(result.rows.first?.canAccept, false)
         XCTAssertEqual(result.rows.first?.next, "Run unit (debug)")
         XCTAssertEqual(result.renew.first?.task, "review")
+        let proposal = #"{"task":"api","handle":"old","generation":1,"proof":"exact","detail":"Review"}"#
+        let plan = try JSONDecoder().decode(DeliverySummary.Replacement.self, from: Data(proposal.utf8))
+        XCTAssertEqual(plan.acceptance["replacementProof"] as? String, "exact")
+        XCTAssertEqual(plan.acceptance["handle"] as? String, "old")
+        XCTAssertEqual(plan.acceptance["generation"] as? Int, 1)
         var selector = try XCTUnwrap(result.rows.first?.selectors.first)
         selector.test = "Suite.renamed"
         let data = try JSONSerialization.data(withJSONObject: selector.payload)

@@ -19,6 +19,7 @@ from . import (
     process,
     quota,
     recipes,
+    replacement,
 )
 
 NAME = "route-coordinator-v1"
@@ -160,6 +161,8 @@ def local(project, action, data):
         return instructions(action)
     if action in ("define", "spec", "delivery", "decision", "history"):
         return delivery.local(project, action, data)
+    if action in ("preview-replacement", "accept-replacement"):
+        return replacement.local(project, data, accept=action == "accept-replacement")
     if action == "renew-review":
         return coordination.review_action(project, data["workflow"], data["handle"], data["generation"])
     if action == "resolve-finding":
@@ -364,6 +367,8 @@ def cli(parser):
             "history",
             "decision",
             "renew-review",
+            "preview-replacement",
+            "accept-replacement",
             "resolve-finding",
             "verify",
             "import-report",

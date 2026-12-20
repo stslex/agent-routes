@@ -150,11 +150,15 @@ def summary(project, db, graph, view):
             )
     rows, cache, issues = [], {}, []
     obligations = []
+    replacements = []
     for impl in latest.values():
         if impl["state"] != "accepted":
             continue
-        if not view.present(impl):
+        recovery = view.recovery(impl)
+        if recovery:
             issues.append("integration_required")
+            if recovery == "preview-replacement":
+                replacements.append({"task": impl["task"], **reviews.reference(impl)})
         if view.due(impl):
             review = view.review(impl)
             issues.append("mandatory_review")
@@ -168,11 +172,12 @@ def summary(project, db, graph, view):
                     "reasons": view.status(review)["reasons"]
                     if review
                     else ["not_started"],
-                    "next": "reintegrate_patch"
-                    if not view.present(impl)
-                    else "renew-review"
-                    if review and review["state"] == "accepted"
-                    else "inspect_or_preview",
+                    "next": recovery
+                    or (
+                        "renew-review"
+                        if review and review["state"] == "accepted"
+                        else "inspect_or_preview"
+                    ),
                 }
             )
     group_status = []
@@ -206,7 +211,7 @@ def summary(project, db, graph, view):
                     "review": reviews.reference(r),
                     "base": r["inputs"]["base"],
                     "reasons": detail["reasons"],
-                    "next": "reintegrate_patch"
+                    "next": view.recovery(latest[r["reviews"]])
                     if "integration_required" in detail["reasons"]
                     else "renew-review",
                 }
@@ -311,7 +316,13 @@ def summary(project, db, graph, view):
             state, reason, action = (
                 "stale",
                 "integration_required",
-                "Inspect and reintegrate the accepted patch",
+                "Restore the accepted patch or preview a manual replacement in Delivery"
+                if any(
+                    v["task"] in c["tasks"]
+                    or any(r["reviews"] == v["task"] for r in tasks)
+                    for v in replacements
+                )
+                else "Restore intact evidence or start a fresh authorized workflow",
             )
         elif any(t["status"] != "passed" for t in tests):
             t = min(
@@ -412,6 +423,7 @@ def summary(project, db, graph, view):
         "scope": SCOPE,
         "reasons": sorted(set(issues)),
         "obligations": obligations,
+        "replacements": replacements,
         "groups": group_status,
         "criteria": rows,
         "exceptions": exceptions,
@@ -588,6 +600,7 @@ def local(project, action, data, *, host="codex"):
 def compact(project, host, workflow, criterion=None):
     info = local(project, "delivery", {"workflow": workflow}, host=host)
     rows = info.pop("criteria")
+    info.pop("replacements")
     for group in info["groups"]:
         group.pop("artifacts", None)
         group.pop("blockers", None)

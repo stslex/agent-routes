@@ -226,5 +226,15 @@ struct DeliverySummary: Decodable {
     let workflow, title, detail, intent, proof: String
     let revision: String?
     let rows: [Criterion]
+    struct Replacement: Decodable {
+        let handle, task, detail, proof: String
+        let generation: Int
+
+        var acceptance: [String: Any] {
+            ["handle": handle, "task": task, "generation": generation, "replacementProof": proof]
+        }
+    }
+    let replacements: [Renewal]
+    let replacement: Replacement?
     let renew: [Renewal]
 }

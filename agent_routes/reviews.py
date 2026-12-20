@@ -6,7 +6,7 @@ from functools import cached_property
 from pathlib import Path
 
 from . import analytics, history, identity, ownership, reports, test_reports, workspace
-from .integration import integrated
+from .integration import MissingEvidence, integrated
 from .permissions import PlanError, digest
 
 
@@ -171,7 +171,9 @@ class View:
         self.integrations = {}
 
     def present(self, row):
-        if row["phase"] != "implement" or row["owner"] != "route":
+        if row["phase"] != "implement" or (
+            row["owner"] != "route" and row.get("origin") != "manual"
+        ):
             return True
         key = row["handle"]
         if key not in self.integrations:
@@ -179,12 +181,19 @@ class View:
                 integrated(self.project, row)
                 self.integrations[key] = None
             except PlanError as exc:
-                self.integrations[key] = str(exc)
+                self.integrations[key] = exc
         return self.integrations[key] is None
+
+    def recovery(self, row):
+        if self.present(row):
+            return None
+        if isinstance(self.integrations[row["handle"]], MissingEvidence):
+            return "restore_evidence_or_start_new_workflow"
+        return "preview-replacement"
 
     def require_integration(self, row):
         if not self.present(row):
-            raise PlanError(self.integrations[row["handle"]])
+            raise self.integrations[row["handle"]]
 
     @cached_property
     def tree(self):

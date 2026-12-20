@@ -241,6 +241,7 @@ def _criterion(row):
 def _delivery(project, data):
     name = data["workflow"]
     op = data.get("mode", "open")
+    replacement = None
     if op == "remove":
         info = delivery.local(project, "edit-criterion", {**data, "remove": True})
     elif op == "save":
@@ -274,6 +275,10 @@ def _delivery(project, data):
     else:
         if op == "renew":
             coordinator.local(project, "renew-review", data)
+        if op == "preview-replacement":
+            replacement = coordinator.local(project, op, data)
+        if op == "accept-replacement":
+            coordinator.local(project, op, {**data, "proof": data["replacementProof"]})
         info = delivery.local(project, "delivery", {"workflow": name})
     lines = [
         f"HEAD {info['tree']['head'][:12]} · tree {info['tree']['source_sha256'][:16]} · {_time(info['checked_at'])}",
@@ -294,6 +299,8 @@ def _delivery(project, data):
         )
     for o in info["obligations"]:
         lines.append(f"Review {o['task']} against {o['base'][:12]} · {o['next']}")
+    if op == "accept-replacement":
+        lines.append("Manual generation accepted. Run fresh checks and repeat the required reviews.")
     if op == "renew":
         lines.append("Authorized. Preview the full review with a new request ID.")
     return {
@@ -304,6 +311,8 @@ def _delivery(project, data):
         "title": "Delivery · " + info["status"],
         "detail": "\n".join(lines),
         "rows": [_criterion(r) for r in info["criteria"]],
+        "replacements": info["replacements"],
+        "replacement": replacement,
         "renew": [
             {**o["review"], "task": o["review_task"] or o["task"]}
             for o in info["obligations"]

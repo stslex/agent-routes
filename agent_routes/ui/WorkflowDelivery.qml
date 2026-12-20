@@ -91,6 +91,32 @@ ColumnLayout {
         WorkNote { text:delivery.result?.detail || "" }
         WorkNote { text:delivery.result?.intent || "" ; color:Skin.ink }
         Repeater {
+            model:delivery.result?.replacements || []
+            delegate:Button {
+                required property var modelData
+                objectName:"delivery-preview-replacement"
+                text:"Preview replacement · "+modelData.task+" · #"+modelData.generation
+                onClicked:delivery.submit("preview-replacement", modelData)
+            }
+        }
+        ColumnLayout {
+            visible:!!delivery.result?.replacement
+            Layout.fillWidth:true
+            WorkNote { text:delivery.result?.replacement?.detail || ""; mono:true; color:Skin.ink }
+            RowLayout {
+                Button {
+                    text:"Accept this manual replacement"
+                    objectName:"delivery-accept-replacement"
+                    onClicked:{
+                        const plan=delivery.result.replacement
+                        delivery.submit("accept-replacement",{handle:plan.handle,generation:plan.generation,
+                            task:plan.task,replacementProof:plan.proof})
+                    }
+                }
+                Button { text:"Cancel"; onClicked:delivery.submit("open") }
+            }
+        }
+        Repeater {
             model:delivery.result?.renew || []
             delegate:Button {
                 required property var modelData

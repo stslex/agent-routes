@@ -20,6 +20,10 @@ RETENTION = 30 * 86400
 FILE_LIMIT = 128
 
 
+class MissingEvidence(PlanError):
+    """The original result cannot be reconstructed from authenticated inputs."""
+
+
 def image(root, name):
     """Only absence or a single regular file with a Git mode is admissible."""
     if not workspace.safe(name):
@@ -41,8 +45,10 @@ def content(item):
 def _identity(row):
     return digest(
         [
-            row[k]
+            row.get(k)
             for k in (
+                "origin",
+                "previous",
                 "workflow",
                 "task",
                 "handle",
@@ -151,7 +157,7 @@ def load(project, row):
                 raise ValueError
         return pairs
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
-        raise PlanError(
+        raise MissingEvidence(
             "integration_required. Cannot verify the saved patch and images. Restore intact "
             "evidence or use a fresh authorized workflow for legacy or expired results."
         ) from exc
@@ -168,7 +174,7 @@ def _preserved(before, after, live):
     lines = []
     for item in (before, after, live):
         raw = content(item)
-        if b"\0" in raw or raw.count(b"\n") > 100_000:
+        if b"\0" in raw or raw.count(b"\n") + raw.count(b"\r") > 100_000:
             return False
         lines.append(raw.splitlines(keepends=True))
     original, delivered, current = lines
@@ -181,6 +187,10 @@ def _preserved(before, after, live):
     positions = [{s: i for i, s in enumerate(seq) if s in anchors} for seq in lines]
     left, right, found = positions
     if list(left) != list(right):
+        return False
+    # Moving an entire anchored block past another surviving landmark is
+    # not a line offset. Keep the relative order of every surviving anchor.
+    if [k for k in left if k in found] != list(found):
         return False
     a = b = -1
     previous = None
@@ -220,9 +230,12 @@ def current(project, pairs):
             )
         )
         files = {}
+        size = 0
         for path in pairs:
             live = image(project, path)
-            if live and path not in names:
+            if live:
+                size += len(live["data"])
+            if size > ENCODED_LIMIT or (live and path not in names):
                 raise PlanError(ERROR)
             files[path] = live
         return files
@@ -230,10 +243,15 @@ def current(project, pairs):
         raise PlanError(ERROR) from exc
 
 
+def preserved(pairs, files):
+    return all(
+        _preserved(before, after, files[path])
+        for path, (before, after) in pairs.items()
+    )
+
+
 def integrated(project, row):
     pairs = load(project, row)
-    files = current(project, pairs)
-    for path, (before, after) in pairs.items():
-        if not _preserved(before, after, files[path]):
-            raise PlanError(ERROR)
+    if not preserved(pairs, current(project, pairs)):
+        raise PlanError(ERROR)
     return row["patch_sha256"]
