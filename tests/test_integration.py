@@ -470,6 +470,29 @@ class IntegrationTest(SettingsFixture):
             self.r.start(preview, "next")
         self.assertEqual(len(self.r.started), 4)
 
+    def test_duplicate_points_to_current_review_generation(self):
+        self.initial()
+        self.path.write_text(CASES["C"])
+        self.authorize(False)
+        r = self.r
+        preview = r.preview()
+        second = r.start(preview, "next")
+        with (
+            self.subTest("active"),
+            self.assertRaisesRegex(server.ToolError, "Join " + second["id"]),
+        ):
+            r.start(preview, "concurrent")
+        self.assertEqual(r.start(preview, "next"), second)
+        self.assertEqual(r.work(second)["state"], "done")
+        self.decide(second)
+        with (
+            self.subTest("accepted"),
+            self.assertRaisesRegex(server.ToolError, "Reuse " + second["id"]),
+        ):
+            r.start(preview, "late")
+        self.assertEqual(len(r.started), 7)
+        self.assertEqual(len(ownership.load(r.project)["attempts"]), 3)
+
 
 CASES["other"] = src("true", "false")
 CASES["alternate"] = src("isAllowed()", "false")

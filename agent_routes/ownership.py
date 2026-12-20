@@ -140,10 +140,12 @@ def check(project, journal, node, key, words, version, *, renew=False):
             other = set(row["words"])
             if words and len(other & set(words)) >= 0.7 * len(other | set(words)) and not node.separation:
                 raise Error("Possible duplicate. Join " + row["handle"] + " or explain separation.")
-        elif row["state"] == "accepted" and (same or (row["logical"] == key and row["inputs"] == version)):
-            if same and renew:
-                continue
+        elif not same and row["state"] == "accepted" and row["logical"] == key and row["inputs"] == version:
             raise Error("Already accepted. Reuse " + row["handle"])
+    # An earlier acceptance must not hide a newer reservation or point a
+    # concurrent start at a superseded generation.
+    if same_task and same_task["state"] == "accepted" and not renew:
+        raise Error("Already accepted. Reuse " + same_task["handle"])
     previous = same_task or previous
     if previous and previous["state"] != "accepted" and not previous.get("retry_approved"):
         raise Error("Review the last attempt locally and approve a retry before previewing again.")
