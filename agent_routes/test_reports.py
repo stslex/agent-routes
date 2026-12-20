@@ -226,8 +226,12 @@ def parse(kind, raw):
         raise ValueError("Invalid, empty or contradictory test report.") from exc
 
 
+class AmbiguousReports(ValueError):
+    """The runner may have produced identical output or left an old result behind."""
+
+
 def collect(root, paths, before=None):
-    """A directory may contain unrelated results from previous Gradle invocations."""
+    """Require a complete, unambiguous set for every requested location."""
     files, cases, artifacts = {}, {}, []
     size = 0
     for kind, name in paths:
@@ -261,8 +265,10 @@ def collect(root, paths, before=None):
                 _reject()
             sha = hashlib.sha256(raw).hexdigest()
             files[path] = sha
-            if before is None or sha == before.get(path):
+            if before is None:
                 continue
+            if sha == before.get(path):
+                raise AmbiguousReports("Use an empty output directory for this check.")
             for key, status in parse(kind, raw).items():
                 _case(cases, key, status)
             artifacts.append({"format": kind, "sha256": sha})

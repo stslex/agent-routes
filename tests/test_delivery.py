@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from test_coordination import CoordinationFixture
 
@@ -255,7 +256,10 @@ class DeliveryTest(CoordinationFixture):
         history.RUNS = self.home / "agent-routes/runs"
         config.save(self.settings)
         co.approve(self.project, self.policy)
+        toolchain = {"JAVA_HOME": str(self.home / "jdk"), "ANDROID_HOME": str(self.home / "sdk")}
+        self.enterContext(patch.dict(os.environ, toolchain))
         env = {
+            **toolchain,
             "HOME": str(self.home),
             "CODEX_HOME": str(self.home),
             "XDG_CONFIG_HOME": str(self.home),

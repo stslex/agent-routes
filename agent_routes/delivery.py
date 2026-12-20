@@ -96,7 +96,10 @@ def _check(project, tree, c, selector, row, attempts, cache):
     test = selector["test"]
     result["outcome"] = row["tests"].get(test, "missing") if test else row["state"]
     reason = None
-    if row["criteria"].get(c["id"]) != c["version"]:
+    if row["state"] == "passed" and row["artifacts"] and row.get("report_version") != 2:
+        # Legacy records cannot establish that all reports belonged to this run.
+        reason = "report_completeness_unknown"
+    elif row["criteria"].get(c["id"]) != c["version"]:
         reason = "criterion_changed"
     elif selector["environment"] and row["environment"] != selector["environment"]:
         reason = "environment_changed"
@@ -122,11 +125,12 @@ def _check(project, tree, c, selector, row, attempts, cache):
         return dict(result, status="passed", reason="verified")
     if state == "pending":
         return dict(result, status="pending", reason="check_unfinished")
-    return dict(
-        result,
-        status="failed",
-        reason=result["outcome"] if state in ("passed", "incomplete") else state,
-    )
+    reason = state
+    if state == "invalid_report" and row.get("report_error") == "ambiguous_reports":
+        reason = "ambiguous_reports"
+    elif state in ("passed", "incomplete") and result["outcome"] != "passed":
+        reason = result["outcome"]
+    return dict(result, status="failed", reason=reason, counts=row.get("counts", {}))
 
 
 def summary(project, db, graph, view):
@@ -134,11 +138,12 @@ def summary(project, db, graph, view):
     latest = view.latest
     criteria = evidence.criteria(db)
     revision = db["revisions"][-1] if db["revisions"] else {}
-    checks = {
-        (r["name"], r["variant"]): r
-        for r in db["checks"]
-        if r["source"] == "host_command"
-    }
+    checks = {}
+    for check in db["checks"]:
+        if check["source"] == "host_command":
+            key = check["name"], check["variant"]
+            checks[*key, check["environment"]] = check
+            checks[*key, None] = check  # An unqualified selector follows the latest run.
     rows, cache, issues = [], {}, []
     obligations = []
     for impl in latest.values():
@@ -218,7 +223,7 @@ def summary(project, db, graph, view):
                 tree,
                 c,
                 sel,
-                checks.get((sel["name"], sel["variant"])),
+                checks.get((sel["name"], sel["variant"], sel["environment"])),
                 attempts,
                 cache,
             )
@@ -283,7 +288,9 @@ def summary(project, db, graph, view):
             state, reason, action = (
                 t["status"],
                 t["reason"],
-                f"Run {t['name']} ({t['variant']})",
+                f"Run {t['name']} ({t['variant']})"
+                + (f" in {t['environment']}" if t.get("environment") else "")
+                + (" with an empty report directory" if t["reason"] == "ambiguous_reports" else ""),
             )
         elif any(view.due(r) for r in tasks) or any(not r["current"] for r in team):
             state, reason, action = (

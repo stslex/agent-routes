@@ -53,9 +53,12 @@ def criteria(db):
 def extra(project, files, env):
     return {
         "files": {
-            p: hashlib.sha256(test_reports.read(project, p, 16 * 1024**2)).hexdigest() for p in files
+            p: hashlib.sha256(test_reports.read(project, p, 16 * 1024**2)).hexdigest()
+            for p in files
         },
-        "environment": digest({k: os.environ.get(k) for k in set(env) | {"JAVA_HOME", "ANDROID_HOME"}}),
+        "environment": digest(
+            {k: os.environ.get(k) for k in set(env) | {"JAVA_HOME", "ANDROID_HOME"}}
+        ),
     }
 
 
@@ -144,11 +147,22 @@ def execute(project, spec, argv, *, imported=False):
         if paths:
             try:
                 _, cases, artifacts = test_reports.collect(project, paths, before)
-                row.update(tests=cases, artifacts=artifacts, counts=dict(Counter(cases.values())))
+                row.update(
+                    report_version=2,
+                    tests=cases,
+                    artifacts=artifacts,
+                    counts=dict(Counter(cases.values())),
+                )
                 if row["state"] == "passed" and any(v != "passed" for v in cases.values()):
-                    row["state"] = "failed" if {"failed", "error"} & set(cases.values()) else "incomplete"
-            except (OSError, ValueError):
-                row["report_error"] = "missing_unchanged_or_invalid"
+                    row["state"] = (
+                        "failed" if {"failed", "error"} & set(cases.values()) else "incomplete"
+                    )
+            except (OSError, ValueError) as exc:
+                row["report_error"] = (
+                    "ambiguous_reports"
+                    if isinstance(exc, test_reports.AmbiguousReports)
+                    else "missing_or_invalid"
+                )
                 if row["state"] == "passed":
                     row["state"] = "invalid_report"
     except BlockingIOError:
