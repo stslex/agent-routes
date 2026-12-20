@@ -13,6 +13,7 @@ from . import (
     clients,
     config,
     diagnostics,
+    grants,
     history,
     hosts,
     jobs,
@@ -23,7 +24,7 @@ from . import (
 )
 
 
-def preview(project, route, host, phase, *, catalog=None):
+def preview(project, route, host, phase, *, catalog=None, members=None):
     """Illustrate a standard assignment from the saved catalog, without user prompts."""
     try:
         settings = config.load()
@@ -34,12 +35,12 @@ def preview(project, route, host, phase, *, catalog=None):
     selected = settings.routes.get(route)
     if not selected or phase not in jobs.TASK_LABELS:
         return {"allowed": False, "summary": "Choose a saved route and phase."}
-    count = 1 if phase == "review" else len(selected.members)
+    count = 1 if phase == "review" else len(selected.members if members is None else members)
     tasks = [
         jobs.Task(goal="Preview", paths=[f"assignment-{i}"] if phase == "implement" else [])
         for i in range(count)
     ]
-    result = jobs.preview(route, project, phase, tasks, host=host, catalog=settings)
+    result = jobs.preview(route, project, phase, tasks, host=host, catalog=settings, members=members)
     count = result["count"]
     lines = [f"{host} · {phase} · {count} {'worker' if count == 1 else 'workers'}"]
     lines.append(f"Up to {selected.limit} at once across this route. Extra workers wait in order.")
@@ -51,10 +52,25 @@ def preview(project, route, host, phase, *, catalog=None):
             label += " · " + row["profile"]
         if row["destination"]:
             label += " · " + row["destination"]
+        if row["network"]:
+            label += " · " + row["network"]
         lines.extend(["", label, f"{row['auth']} · Source {row['budget']}"])
     lines.extend(["", result["read_scope"], result["write_scope"], result["review"]])
-    for reviewer in result.get("reviewers", []):
-        lines.append(f"{reviewer['integration']} · {reviewer['review_role'] or 'general'} · {reviewer['effort']}")
+    follow_up = result.get("follow_up", {})
+    if follow_up.get("required"):
+        lines.append(f"Required review · {follow_up['count']} additional workers · "
+                     f"Sources {', '.join(follow_up['budgets'])}")
+        for row in follow_up["reviewers"]:
+            lines.append(f"{row['integration']} · {row['model']} · {row['review_role'] or 'general'} · "
+                         f"{row['effort']} · {row['auth']} · {row['budget']} · "
+                         f"recipient {row['recipient_id'] or 'unverified'}"
+                         + (f" · {row['network']}" if row["network"] else ""))
+        lines.extend("Review blocked · " + issue for issue in follow_up["blockers"])
+        lines.append("Unchecked · " + ", ".join(follow_up["unchecked"]))
+        lines.append(follow_up["next"])
+    else:
+        for reviewer in result.get("reviewers", []):
+            lines.append(f"{reviewer['integration']} · {reviewer['review_role'] or 'general'} · {reviewer['effort']}")
     lines.append("Remaining quota unknown")
     lines.extend("Blocked · " + problem for problem in result["blockers"])
     return {"allowed": result["allowed"], "summary": "\n".join(lines)}
@@ -147,7 +163,7 @@ def update_entry(values, group, key, operation, data):
             values["policies"].pop(key, None)
         elif group == "targets":
             for policy in values["policies"].values():
-                policy["workers"].pop(key, None)
+                config.remove_grants(policy, key)
     elif group == "projects":
         if not (Path(key) / ".git").exists() or str(Path(key).resolve()) != key:
             raise ValueError("Choose the root of a Git repository.")
@@ -177,6 +193,10 @@ def inspect(run_id, number):
     data["tokenSummary"] = token_summary(worker.get("tokens"))
     data["retrySummary"] = retry.describe(run, number)
     data["attemptSummary"] = analytics.attempt_summary(run, worker, data["tokenSummary"])
+    if decision := worker.get("decision"):
+        details = (f"Group {decision['group']} · requested {decision['requested']} · effective {decision['computed']}"
+                   f" · sent {decision['sent']} · provider confirmed {decision['confirmed']}")
+        data["attemptSummary"] = "\n".join(filter(None, (data["attemptSummary"], details)))
     if run.get("review_incomplete"):
         data["missingReviewers"] = ", ".join(
             f"{w['name']} ({w['state']})" for w in run["workers"] if w["state"] != "done"
@@ -223,6 +243,7 @@ class Session:
 
     def __init__(self):
         self.catalog = None
+        self.grants = grants.Session()
         self.runs = []
         self.refresh = 0
         self.stamp = None
@@ -272,8 +293,25 @@ class Session:
 
     def handle(self, request):
         action = request["action"]
+        if action == "coordinate":
+            from .studio import editor
+
+            return json.dumps(editor(request["project"], request["operation"], json.loads(request["payload"])),
+                              indent=2, ensure_ascii=False)
         if action == "load":
             self.catalog = config.load()
+            self.grants = grants.Session()
+            return self.catalog.model_dump()
+        if action == "scanProjects":
+            return grants.scan(request["folder"])
+        if action in ("previewGrants", "applyGrants", "undoGrants"):
+            if self.catalog is None:
+                raise ValueError("Reload settings before using project access.")
+            if action == "previewGrants":
+                return self.grants.preview(self.catalog, request["selection"])
+            self.catalog = self.grants.commit(
+                self.catalog, request["token"], undo=action == "undoGrants"
+            )
             return self.catalog.model_dump()
         if action in ("exportPreset", "previewPreset", "importPreset"):
             if self.catalog is None:
@@ -296,13 +334,18 @@ class Session:
             if action == "install":
                 hosts.install(request["host"], hosts.launcher())
             return hosts.detect(hosts.launcher())
-        if action == "models":
-            from .models import discover
+        if action == "modelOptions":
+            from .models import catalog
 
-            return discover(request["kind"], profile=request.get("profile", "default"),
-                            codex_login=request.get("codex_login") is True,
-                            google_login=request.get("google_login") is True,
-                            refresh=request.get("refresh") is True)
+            return catalog(self.catalog or config.load())
+        if action == "models":
+            from .models import discover, editor_choices
+
+            kind, profile = request["kind"], request.get("profile", "default")
+            codex, google = request.get("codex_login") is True, request.get("google_login") is True
+            listing = discover(kind, profile=profile, codex_login=codex, google_login=google,
+                               refresh=request.get("refresh") is True)
+            return editor_choices(self.catalog, listing, kind, profile, codex, google, request.get("editing"))
         if action == "confirm_connection":
             from .agy_probe import probe
 

@@ -3,10 +3,11 @@ import SwiftUI
 
 struct ModelChoice: Decodable, Equatable {
     enum Source: String, Decodable {
-        case example, saved, listing, confirmed
+        case example, saved, listing, confirmed, hint
 
         var label: String {
             switch self {
+            case .hint: return "Local hint · unverified"
             case .example: return "Example"
             case .saved: return "Saved locally"
             case .listing: return "Listed by client or provider"
@@ -18,6 +19,7 @@ struct ModelChoice: Decodable, Equatable {
     let id, name: String
     let source: Source
     let levels: [String]
+    var savedDefault: Bool? = nil
 
     func label(savedLocally: Bool) -> String {
         let title = name.utf8.elementsEqual(id.utf8) || name.isEmpty ? id : "\(name) · \(id)"
@@ -29,6 +31,7 @@ struct ModelChoice: Decodable, Equatable {
 struct ModelDiscovery: Decodable, Equatable {
     let choices: [ModelChoice]
     let reason: String
+    var cache: String? = nil
 }
 
 struct ModelLookup: Equatable {
@@ -71,7 +74,7 @@ struct ModelPickerState {
     }
 
     func isSavedLocally(_ id: String) -> Bool {
-        localChoices.contains { $0.source == .saved && $0.id.utf8.elementsEqual(id.utf8) }
+        localChoices.contains { ($0.source == .saved || $0.savedDefault == true) && $0.id.utf8.elementsEqual(id.utf8) }
     }
 
     func choice(for id: String) -> ModelChoice? {
@@ -92,7 +95,7 @@ struct ModelPickerState {
         pending = nil
         switch result {
         case .success(let discovery):
-            if !request.refresh { localChoices = discovery.choices }
+            if !request.refresh || discovery.cache != nil { localChoices = discovery.choices }
             reply = discovery
         case .failure(let failure): error = failure.localizedDescription
         }
@@ -131,6 +134,14 @@ enum ModelRules {
         return target.levels.filter { $0 == "default" || choice.levels.contains($0) }
     }
 
+    static func routeLevels(_ route: Route, member: String, integration: Integration,
+                            choices: [ModelChoice]) -> [String] {
+        var scoped = integration
+        scoped.model = route.member_models[member] ?? integration.model
+        let choice = choices.first { $0.id.utf8.elementsEqual(scoped.model.utf8) }
+        return allowedLevels(for: scoped, choice: choice)
+    }
+
     static func unsupportedPhases(for target: Integration, levels: [String]) -> [Integration.Phase] {
         Integration.Phase.allCases.filter { !levels.contains(target.effectiveEffort(for: $0)) }
     }
@@ -138,7 +149,8 @@ enum ModelRules {
     static func unsupportedRouteEfforts(in routes: [String: Route], member: String?, levels: [String]) -> [String] {
         guard let member else { return [] }
         return routes.keys.sorted().flatMap { id -> [String] in
-            guard let route = routes[id], route.members.contains(member), let overrides = route.member_effort[member] else {
+            guard let route = routes[id], route.members.contains(member), route.member_models[member] == nil,
+                  let overrides = route.member_effort[member] else {
                 return []
             }
             return Integration.Phase.allCases.compactMap { phase in
@@ -173,15 +185,7 @@ struct ModelPicker: View {
         let selected = state.choice(for: model)
         Section("Model") {
             if !state.choices.isEmpty {
-                Menu("Choose model") {
-                    ForEach(Array(state.choices.enumerated()), id: \.offset) { _, choice in
-                        Button {
-                            model = choice.id
-                        } label: {
-                            Text(verbatim: choice.label(savedLocally: state.isSavedLocally(choice.id)))
-                        }
-                    }
-                }
+                InlineModels(choices: state.choices, selected: model) { model = $0 }
             }
             TextField(["opencode", "zai"].contains(kind) ? "Provider/model" : "Model ID", text: $model,
                       prompt: Text("Enter ID manually"))
@@ -191,6 +195,10 @@ struct ModelPicker: View {
                 let origin = savedID?.utf8.elementsEqual(model.utf8) == true ? "Saved integration ID" : nil
                 let provenance = selected?.label(savedLocally: state.isSavedLocally(model)) ?? "Entered ID"
                 note([origin, provenance].compactMap { $0 }.joined(separator: " · "))
+                if savedID != model {
+                    note((savedID.map { $0 + " → " } ?? "New integration · ") + model +
+                         ". Review grants in Projects and renew any workflow policy after saving.")
+                }
                 if selected?.levels.isEmpty != false { note("Model-specific reasoning levels are unknown.") }
             }
             if loading {
@@ -199,6 +207,11 @@ struct ModelPicker: View {
             } else if let error = state.error {
                 note("Could not load models: \(error) You can enter an ID manually.")
             } else if let reply = state.reply {
+                if reply.cache == "expired" {
+                    note("Cached IDs only · levels expired. Refresh to verify.")
+                } else if reply.cache != nil && reply.reason.isEmpty {
+                    note("Listing cached for one hour.")
+                }
                 if !reply.reason.isEmpty { note(reply.reason) }
                 if state.choices.isEmpty { note("No model choices found. Enter an exact ID manually.") }
             }
@@ -212,5 +225,68 @@ struct ModelPicker: View {
     private func note(_ text: String) -> some View {
         Text(verbatim: text).font(.callout).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+@MainActor
+struct InlineModels: View {
+    let choices: [ModelChoice]
+    let selected: String
+    var inheritLabel: String? = nil
+    var included = true
+    let pick: (String) -> Void
+
+    private var ids: [String] {
+        var values = choices.map(\.id)
+        if inheritLabel != nil {
+            if !selected.isEmpty && !values.contains(where: { $0.utf8.elementsEqual(selected.utf8) }) {
+                values.insert(selected, at: 0)
+            }
+            values.insert("", at: 0)
+        }
+        return values
+    }
+
+    private func title(_ id: String) -> String {
+        if id.isEmpty { return inheritLabel ?? "" }
+        guard let item = choices.first(where: { $0.id.utf8.elementsEqual(id.utf8) }) else { return id }
+        if inheritLabel == nil { return item.label(savedLocally: item.savedDefault == true) }
+        return (item.name == id ? id : id + " · " + item.name) + (item.source == .hint ? " · unverified" : "")
+    }
+
+    private func row(_ id: String) -> some View {
+        let active = included && selected.utf8.elementsEqual(id.utf8)
+        return Button { pick(id) } label: {
+            HStack {
+                Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                Text(verbatim: title(id)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 7).frame(height: 27)
+            .background(active ? Color.accentColor.opacity(0.14) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(title(id)).accessibilityValue(active ? "Selected" : "")
+    }
+
+    var body: some View {
+        let values = ids
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    ForEach(Array(values.enumerated()), id: \.offset) { index, id in
+                        row(id).id(index)
+                    }
+                }
+            }
+            .frame(height: CGFloat(min(values.count, 5) * 28))
+            .onChange(of: values, initial: true) { _, rows in
+                if included, let index = rows.firstIndex(where: { $0.utf8.elementsEqual(selected.utf8) }) {
+                    reader.scrollTo(index)
+                }
+            }
+        }
     }
 }

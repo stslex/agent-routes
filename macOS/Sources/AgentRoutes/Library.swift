@@ -45,6 +45,15 @@ struct Library: View {
     @State private var install: Host?
     @State private var connection: Edit?
     @State private var preset: PresetFlow?
+    @State private var bulkAccess = false
+    @State private var workflow = false
+    @State private var modelLists = [String: ModelDiscovery]()
+
+    private func loadModelLists() async {
+        guard store.page == .targets, let session = store.session else { return }
+        let rows: [String: ModelDiscovery]? = try? await store.engine.call("modelOptions", session: session)
+        if store.session == session { modelLists = rows ?? [:] }
+    }
 
     var body: some View {
         Form {
@@ -55,10 +64,11 @@ struct Library: View {
                         if let route = store.catalog.routes[key] {
                             let members = route.members.map { id in
                                 let name = store.catalog.targets[id]?.name ?? id
+                                let model = route.member_models[id] ?? store.catalog.targets[id]?.model ?? ""
                                 if route.review_mode == "specialized", let role = route.review_roles[id] {
-                                    return "\(name) (\(role.capitalized))"
+                                    return "\(name) (\(role.capitalized)) · \(model)"
                                 }
-                                return name
+                                return name + " · " + model
                             }.joined(separator: "  →  ")
                             let review = "Review: \(route.review_policy.capitalized)  ·  \(route.review_mode.capitalized)"
                             let limit = "Concurrent worker limit · \(route.limit.formatted())"
@@ -67,6 +77,7 @@ struct Library: View {
                         }
                     }
                     Button("Sync Route Skills") { store.perform("sync") }
+                    Button("Workflow…") { workflow = true }
                 }
                 Text("Enabled routes create explicit commands in ~/.agents/skills. Refresh your host session after changing a command.").foregroundStyle(.secondary)
                 Section("Portable presets") {
@@ -79,7 +90,7 @@ struct Library: View {
                 Section("Worker clients") {
                     ForEach(store.catalog.targets.keys.sorted(), id: \.self) { key in
                         if let target = store.catalog.targets[key] {
-                            let label = target.clientDescription
+                            let label = target.clientDescription + target.networkLabel
                             let effort = Integration.Phase.allCases.map { phase in
                                 "\(phase.label): \(target.effectiveEffort(for: phase))"
                             }.joined(separator: "  ·  ")
@@ -91,6 +102,7 @@ struct Library: View {
                     .foregroundStyle(.secondary)
             case .projects:
                 Section("Permitted repositories") {
+                    Button("Bulk Access…") { bulkAccess = true }
                     if store.catalog.projects.isEmpty {
                         ContentUnavailableView("No projects yet", systemImage: "folder.badge.plus",
                                                description: Text("Choose the exact root of a Git repository."))
@@ -140,9 +152,13 @@ struct Library: View {
                 ConnectionView(store: store, key: key)
             }
         }
-        .sheet(item: $edit) { entry in
+        .task(id: store.page) { await loadModelLists() }
+        .onChange(of: store.session) { _, _ in Task { await loadModelLists() } }
+        .sheet(item: $edit, onDismiss: { Task { await loadModelLists() } }) { entry in
             Editor(store: store, original: entry.original, label: singular)
         }
+        .sheet(isPresented: $bulkAccess) { BulkGrants(store: store) }
+        .sheet(isPresented: $workflow) { WorkflowView(store: store) }
         .sheet(item: $preset) { flow in
             switch flow {
             case .importing: PresetImport(store: store)
@@ -175,6 +191,13 @@ struct Library: View {
                 }
                 Text(detail).foregroundStyle(.secondary).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: store.page == .routes)
+                if store.page == .targets, let rows = modelLists[key]?.choices {
+                    let ids = rows.map(\.id).filter { $0 != store.catalog.targets[key]?.model }
+                    if !ids.isEmpty {
+                        Text(verbatim: ids.joined(separator: "  ·  ")).font(.caption.monospaced())
+                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
             Spacer()
             if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
@@ -263,7 +286,9 @@ private struct Editor: View {
     @State private var route = Route()
     @State private var workerLimitText = String(Route.defaultWorkerLimit)
     @State private var target = Integration()
+    @State private var customProxy = ""
     @State private var models = ModelPickerState()
+    @State private var listings = [String: ModelDiscovery]()
     @State private var modelRevision = UUID()
     @State private var project = Grants()
     @State private var recipients = [String: Recipient]()
@@ -318,6 +343,7 @@ private struct Editor: View {
             route = store.catalog.routes[key] ?? Route()
             workerLimitText = String(route.limit)
             target = store.catalog.targets[key] ?? Integration()
+            if target.proxyMode == "custom" { customProxy = target.proxy }
             project = Grants(allow: store.catalog.projects[key] ?? false, access: store.catalog.access[key] ?? [],
                              policy: store.catalog.policies[key])
         }
@@ -328,6 +354,10 @@ private struct Editor: View {
             await readModels(request)
         }
         .task {
+            if store.page == .routes {
+                do { listings = try await store.engine.call("modelOptions", session: store.session) }
+                catch { issue = error.localizedDescription }
+            }
             guard store.page == .projects else { return }
             do {
                 recipients = try await store.engine.call("recipients", ["project": original ?? ""])
@@ -381,11 +411,6 @@ private struct Editor: View {
         let added = Set(route.members)
         let available = store.catalog.targets.keys.filter { !added.contains($0) }.sorted()
         return Section("Integrations in assignment order") {
-            Menu("Add Integration") {
-                ForEach(available, id: \.self) { id in
-                    Button("\(store.catalog.targets[id]?.name ?? id) (\(id))") { route.addMember(id) }
-                }
-            }.disabled(available.isEmpty)
             ForEach(Array(route.members.enumerated()), id: \.element) { index, id in
                 let name = store.catalog.targets[id]?.name ?? id
                 VStack(alignment: .leading, spacing: 6) {
@@ -402,6 +427,7 @@ private struct Editor: View {
                         Button("Remove", systemImage: "minus.circle") { route.removeMember(id) }
                             .help("Remove \(name)").accessibilityLabel("Remove \(name)")
                     }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                    modelRows(for: id, included: true)
                     if route.review_mode == "specialized" {
                         Picker("Review focus", selection: Binding(
                             get: { route.review_roles[id] ?? "" },
@@ -413,15 +439,47 @@ private struct Editor: View {
                             }
                         }.accessibilityLabel("Review focus for \(name)")
                     }
-                    if let integration = store.catalog.targets[id], route.member_effort[id]?.isEmpty == false {
+                    if let integration = store.catalog.targets[id], route.member_models[id] != nil || route.member_effort[id]?.isEmpty == false {
                         routeEffortOverrides(for: id, integration: integration)
                     }
+                }
+            }
+            ForEach(available, id: \.self) { id in
+                VStack(alignment: .leading, spacing: 6) {
+                    Button("+  \(store.catalog.targets[id]?.name ?? id) (\(id))") { route.addMember(id) }
+                    modelRows(for: id, included: false)
                 }
             }
         }
     }
 
-    private func routeEffortOverrides(for id: String, integration: Integration) -> some View {
+    private func modelRows(for id: String, included: Bool) -> some View {
+        InlineModels(choices: listings[id]?.choices ?? [], selected: route.member_models[id] ?? "",
+                     inheritLabel: "Use integration · " + (store.catalog.targets[id]?.model ?? id),
+                     included: included) { model in
+            route.addMember(id)
+            route.member_models[id] = model.isEmpty ? nil : model
+        }
+    }
+
+    private func routeLevels(_ id: String, _ integration: Integration) -> [String] {
+        ModelRules.routeLevels(route, member: id, integration: integration, choices: listings[id]?.choices ?? [])
+    }
+
+    private func invalidLevels(_ id: String, _ integration: Integration) -> Bool {
+        guard route.member_models[id] != nil else { return false }
+        let levels = routeLevels(id, integration)
+        return Integration.Phase.allCases.contains { phase in
+            !levels.contains(route.member_effort[id]?[phase.rawValue] ?? integration.effectiveEffort(for: phase))
+        }
+    }
+
+    @ViewBuilder private func routeEffortOverrides(for id: String, integration: Integration) -> some View {
+        let levels = routeLevels(id, integration)
+        if invalidLevels(id, integration) {
+            Text("Check phase efforts for this model. Supported levels · " + levels.joined(separator: ", "))
+                .foregroundStyle(.secondary)
+        }
         DisclosureGroup("Route effort overrides") {
             ForEach(Integration.Phase.allCases, id: \.self) { phase in
                 let current = route.member_effort[id]?[phase.rawValue]
@@ -434,8 +492,8 @@ private struct Editor: View {
                     }
                 )) {
                     Text("Use integration effort (\(integration.effectiveEffort(for: phase)))").tag("")
-                    if let current, !integration.levels.contains(current) { Text(verbatim: current).tag(current) }
-                    ForEach(integration.levels, id: \.self) { Text($0).tag($0) }
+                    if let current, !levels.contains(current) { Text(verbatim: current).tag(current) }
+                    ForEach(levels, id: \.self) { Text($0).tag($0) }
                 }
             }
         }
@@ -450,6 +508,8 @@ private struct Editor: View {
                 Picker("Client", selection: Binding(get: { target.kind }, set: { kind in
                     guard target.kind != kind else { return }
                     target.kind = kind
+                    target.proxy = "default"
+                    customProxy = ""
                     target.codex_login = false
                     target.google_login = false
                     resetModelForClientChange()
@@ -506,9 +566,33 @@ private struct Editor: View {
                         refresh: refreshModels)
             if let problem = ModelRules.modelIssue(target) { editorNote(problem) }
             reasoningFields(levels: levels)
+            if target.supportsProxy { proxyFields }
             if target.kind == "codex" { Text("Codex needs a file-backed login. The worker shell is disabled on Mac.") }
             if target.codex_login == true {
                 Text("Hermes uses a temporary profile. Agent Routes sends model requests to OpenAI using your Codex CLI login. Enable Codex workers in Projects.")
+            }
+        }
+    }
+
+    private var proxyFields: some View {
+        Section("Model connection") {
+            Picker("Network", selection: Binding(get: { target.proxyMode }, set: { mode in
+                if mode != target.proxyMode { target.proxy = mode == "custom" ? "" : mode }
+            })) {
+                Text("Default").tag("default")
+                Text("Direct").tag("direct")
+                Text("Proxy").tag("custom")
+            }.pickerStyle(.segmented)
+            if target.proxyMode == "custom" {
+                TextField("Local HTTP CONNECT proxy or name", text: $customProxy,
+                          prompt: Text("http://127.0.0.1:8080 or @work")).autocorrectionDisabled()
+                editorNote("Use a local proxy without credentials. A failed connection stops the request. Recheck restricted projects after changes.")
+            } else if target.proxyMode == "direct" {
+                editorNote("Connect to the configured API or company gateway directly, ignoring proxy variables.")
+            } else if target.kind == "hermes" && !target.usesCodex {
+                editorNote("OpenAI API follows HTTPS_PROXY and NO_PROXY in the launcher. Custom gateways use a direct connection.")
+            } else {
+                editorNote("The relay connects directly to the configured provider.")
             }
         }
     }
@@ -611,7 +695,9 @@ private struct Editor: View {
         guard models.pending == request, modelLookup == request.lookup, !Task.isCancelled else { return }
         let result: Result<ModelDiscovery, Error>
         do {
-            result = .success(try await store.probe("models", request.args, session: request.lookup.session))
+            var fields = request.args
+            fields["editing"] = original
+            result = .success(try await store.probe("models", fields, session: request.lookup.session))
         } catch { result = .failure(error) }
         guard modelLookup == request.lookup, !Task.isCancelled else { return }
         models.finish(request, result: result)
@@ -623,8 +709,14 @@ private struct Editor: View {
         guard store.loaded, !key.isEmpty else { return false }
         switch store.page {
         case .projects: return loadedRecipients
-        case .routes: return workerLimit != nil
+        case .routes:
+            return workerLimit != nil && route.members.allSatisfy { id in
+                guard let integration = store.catalog.targets[id] else { return false }
+                return !invalidLevels(id, integration)
+            }
         case .targets:
+            let address = customProxy.trimmingCharacters(in: .whitespacesAndNewlines)
+            if target.proxyMode == "custom" && ["", "direct", "default"].contains(address) { return false }
             return !modelsLoading && ModelRules.canSave(target, choice: currentModels.choice(for: target.model),
                                                         routes: store.catalog.routes, member: original)
         default: return true
@@ -720,7 +812,12 @@ private struct Editor: View {
                     var draft = route
                     if let workerLimit { draft.limit = workerLimit }
                     try await store.save("routes", original: original, key: key, value: draft, remove: remove)
-                case .targets: try await store.save("targets", original: original, key: key, value: target, remove: remove)
+                case .targets:
+                    var draft = target
+                    if draft.proxyMode == "custom" {
+                        draft.proxy = customProxy.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    try await store.save("targets", original: original, key: key, value: draft, remove: remove)
                 default: try await store.save("projects", original: original, key: key, value: project, remove: remove)
                 }
                 dismiss()

@@ -16,7 +16,7 @@ from agent_routes import clients, config, models, panel, relay
 class ModelDiscoveryTest(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.enterContext(patch.object(config, "HOME", self.home))
+        self.enterContext(patch.multiple(config, HOME=self.home, CONFIG=self.home / "config.json"))
         self.enterContext(patch.dict(os.environ, {"CODEX_HOME": str(self.home / ".codex")}))
         clients.codex_home().mkdir()
         (clients.codex_home() / "config.toml").write_text('model = "saved-id"\n')
@@ -30,6 +30,31 @@ class ModelDiscoveryTest(unittest.TestCase):
             app.assert_not_called()
             agy.assert_not_called()
 
+    def test_codex_local_hints_before_first_refresh_are_not_evidence(self):
+        root = clients.codex_home()
+        auth = root / "auth.json"
+        config.write_json(auth, {"OPENAI_API_KEY": "fixture"})
+        source = root / "models_cache.json"
+        config.write_json(source, {"models": [
+            {"slug": "one", "display_name": "Fast", "visibility": "list", "levels": ["high"]},
+            {"slug": "two", "visibility": "hide"}, {"slug": "bad id", "visibility": "list"},
+            {"slug": "saved-id", "visibility": "list"}, None,
+        ]})
+        with patch.object(models, "_codex") as app:
+            rows = models.discover("codex")["choices"]
+            self.assertEqual([r["id"] for r in rows], ["saved-id", "one"])
+            self.assertEqual(rows[1], models._choice("one", "hint", "Fast"))
+            target = config.Target(kind="codex", name="One", model="one")
+            self.assertEqual(models.evidence("one", target)[0], {})
+            settings = config.Settings(routes={}, targets={"one": target})
+            self.assertEqual(models.catalog(settings)["one"]["choices"][0]["id"], "one")
+            (root / "config.toml").write_text('model_provider = "private"')
+            self.assertFalse(models.discover("codex")["choices"])
+            (root / "config.toml").write_text("")
+            os.utime(auth, (source.stat().st_mtime + 2,) * 2)
+            self.assertFalse(models.discover("codex")["choices"])
+            app.assert_not_called()
+
     def fake(self, code):
         path = self.home / "fake"
         path.write_text(f"#!{sys.executable}\nimport sys, json, os, time\n" + code)
@@ -37,8 +62,11 @@ class ModelDiscoveryTest(unittest.TestCase):
         return patch.object(models.discovery, "command", return_value=str(path))
 
     def test_paged_codex_and_duplicate_names_only_send_metadata(self):
+        (clients.codex_home() / "auth.json").write_text('{"OPENAI_API_KEY":"fixture"}')
         with self.fake("""
 assert not os.path.exists(".git")
+assert not os.path.exists(os.path.join(os.environ["CODEX_HOME"], "config.toml"))
+assert os.path.exists(os.path.join(os.environ["CODEX_HOME"], "auth.json"))
 for line in sys.stdin:
     call = json.loads(line)
     assert call["method"] in ("initialize", "initialized", "model/list")
@@ -85,6 +113,47 @@ for line in sys.stdin:
         for profile, expected in (("default", ["exact"]), ("custom", ["primary", "another", "nested/id"]),
                                   ("absent", []), ("../default", [])):
             self.assertEqual([x["id"] for x in models.discover("hermes", profile=profile)["choices"]], expected)
+
+    def test_picker_cache_survives_sessions_and_invalidates_by_login(self):
+        auth = clients.codex_home() / "auth.json"
+        auth.write_text('{"OPENAI_API_KEY":"private-fixture"}')
+        row = models._choice("listed", "listing", levels=["low"])
+        with patch.object(models, "_codex", return_value=[row]) as app:
+            models.discover("codex", refresh=True)
+            result = panel.Session().handle({"action": "models", "kind": "codex"})
+            self.assertEqual(result["cache"], "fresh")
+            self.assertEqual(result["choices"][-1], row)
+            target = config.Target(name="Saved", kind="codex", model="listed")
+            self.assertEqual(models.evidence("saved", target), (row, "fresh", "listed"))
+            self.assertNotIn("cache", models.discover("hermes", codex_login=True))
+            with patch("time.time", return_value=1):
+                expired = models.discover("codex")
+                self.assertEqual(expired["cache"], "expired")
+                self.assertFalse(expired["choices"][-1]["levels"])
+                self.assertEqual(models.evidence("saved", target)[-1], "unknown")
+            auth.write_text('{"OPENAI_API_KEY":"other"}')
+            self.assertNotIn("cache", models.discover("codex"))
+            app.assert_awaited_once()
+        for path in (self.home / "model-cache-v1").iterdir():
+            self.assertNotIn("private-fixture", path.read_text())
+
+    def test_failed_refresh_retains_ids_only_and_success_replaces_them(self):
+        row = models._choice("first", "listing", levels=["medium"])
+        with patch.object(models.agy_probe, "discover", return_value={"choices": [row], "reason": ""}):
+            models.discover("agy", refresh=True)
+        with patch.object(models.agy_probe, "discover", return_value={"choices": [], "reason": "Timeout"}):
+            result = models.discover("agy", refresh=True)
+        self.assertIn("Timeout", result["reason"])
+        self.assertEqual(result["cache"], "expired")
+        self.assertEqual(models.discover("agy")["choices"], [{**row, "levels": []}])
+        self.assertNotIn("cache", models.discover("agy", google_login=True))
+        other = models._choice("second", "listing")
+        with patch.object(models.agy_probe, "discover", return_value={"choices": [other], "reason": ""}):
+            models.discover("agy", refresh=True)
+        self.assertEqual(models.discover("agy")["choices"], [other])
+        for path in (self.home / "model-cache-v1").iterdir():
+            path.write_text('{"time":0,"rows":[{}]}')
+        self.assertNotIn("cache", models.discover("agy"))
 
     def test_literal_ids_and_catalog_compatibility(self):
         with self.assertRaises(ValueError):

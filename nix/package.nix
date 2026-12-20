@@ -13,8 +13,27 @@
   xdg-dbus-proxy,
   qt6,
   openCodeCA ? null,
+  proxyPorts ? { },
 }:
 let
+  # Make local endpoints available by name. No integration uses them until selected.
+  proxyArgs = lib.concatStringsSep " " (
+    lib.mapAttrsToList (
+      name: port:
+      let
+        key = lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] name);
+      in
+      if
+        builtins.match "[a-z][a-z0-9-]{0,39}" name == null
+        || !builtins.isInt port
+        || port < 1
+        || port > 65535
+      then
+        throw "agent-routes proxyPorts needs lowercase integration-style names and ports from 1 to 65535"
+      else
+        "--set AGENT_ROUTES_PROXY_${key} http://127.0.0.1:${toString port}"
+    ) proxyPorts
+  );
   pyproject = builtins.fromTOML (builtins.readFile ../pyproject.toml);
   pname = pyproject.project.name;
   version = pyproject.project.version;
@@ -71,6 +90,7 @@ runCommand "${pname}-${version}"
     cp -r ${modules} "$out/lib/agent_routes"
     makeWrapper ${python}/bin/python3 "$out/bin/agent-routes" \
       --add-flags "-P -m agent_routes" \
+      ${proxyArgs} \
       ${
         lib.optionalString (
           openCodeCA != null

@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from decimal import Decimal
 
-from . import accounting, activity, config, history, reports
+from . import accounting, activity, config, history, reports, request_costs
 from .cli_events import TOKEN_SUBSETS
 
 DECISIONS = ("unchecked", "confirmed", "duplicate", "false_positive")
@@ -119,6 +119,7 @@ class Summary:
         self.cost = Decimal(0)
         self.review_cost = Decimal(0)
         self.dates = set()
+        self.requests = request_costs.Subtotal()
 
     def add_run(self, run, duration):
         self.count["runs"] += 1
@@ -129,7 +130,8 @@ class Summary:
             self.count["reviews"] += 1
             self.count["incomplete_reviews"] += int(run["review_incomplete"])
 
-    def add_worker(self, worker, quality, readings, cost, rate, *, review):
+    def add_worker(self, worker, quality, readings, cost, rate, requests, *, review):
+        self.requests.add(requests)
         self.count["workers"] += 1
         self.count["successful"] += int(worker["state"] == "done")
         self.count.update(quality)
@@ -182,6 +184,7 @@ class Summary:
             if c["timed_runs"]
             else None,
             "estimated_api_usd": format(self.cost, "f") if c["priced"] else None,
+            "requests": self.requests.result(),
             "review_api_usd_per_confirmed": per_finding,
             "rate_dates": sorted(self.dates),
         }
@@ -239,9 +242,9 @@ def _group_label(label):
 def snapshot():
     """Count each finished run once per represented group, including parallel workers."""
     if not history.RUNS.exists():
-        return _snapshot(())
+        return {**_snapshot(()), "accepted_results": list(coordinated_results())}
     with _decision_lock(fcntl.LOCK_SH):
-        return _snapshot(history.scan())
+        return {**_snapshot(history.scan()), "accepted_results": list(coordinated_results())}
 
 
 def _snapshot(runs):
@@ -252,6 +255,7 @@ def _snapshot(runs):
     hosts = {}
     active = 0
     skipped = 0
+    incomplete_journals = 0
     for run in runs:
         if run is None:
             skipped += 1
@@ -274,7 +278,9 @@ def _snapshot(runs):
         hosts[run["id"]] = run.get("host", "codex")
         duration = _seconds(run)
         represented = {totals}
-        for worker in run["workers"]:
+        attempts, incomplete = request_costs.for_run(run, book)
+        incomplete_journals += int(incomplete)
+        for worker, requests in zip(run["workers"], attempts, strict=True):
             quality = _quality(run, worker)
             readings = _usage(worker)
             rate = (
@@ -301,6 +307,7 @@ def _snapshot(runs):
                     readings,
                     cost,
                     rate,
+                    requests,
                     review=run["phase"] == "review",
                 )
         for summary in represented:
@@ -310,6 +317,8 @@ def _snapshot(runs):
         warnings.append(
             f"History incomplete. Unreadable or invalid runs skipped · {skipped}."
         )
+    if incomplete_journals:
+        warnings.append(f"Unreadable request data skipped in {incomplete_journals} journals.")
     measurements = []
     for item in book.measurements:
         scope = {hosts.get(key) for key in item.runs}
@@ -360,8 +369,18 @@ def _detail(row):
             f"{reading('input_tokens', 'in')} · {reading('output_tokens', 'out')} · "
             f"{reading('cached_input_tokens', 'cached')} · {reading('reasoning_output_tokens', 'reasoning')}"
         ),
-        f"Estimated API subtotal · {cost}",
+        f"Estimated API subtotal · complete workers · {cost}",
     ]
+    requests = row["requests"]
+    subtotal = requests["estimated_api_usd"]
+    lines.append(
+        "Observed requests · " + (f"${subtotal}" if subtotal is not None else "Unavailable")
+        + f" · {requests['priced']}/{requests['observed']} priced"
+        + f" · {requests['unpriced']} unpriced · {requests['missing_ordinals']} gaps"
+        + f" · {requests['workers_without_events']} workers without readings"
+    )
+    if reasons := requests["unpriced_reasons"]:
+        lines.append("Unpriced · " + " · ".join(f"{n} {reason}" for reason, n in sorted(reasons.items())))
     if row["reviews"]:
         unit = row["review_api_usd_per_confirmed"]
         lines += [
@@ -381,7 +400,7 @@ def _detail(row):
 
 def display():
     data = snapshot()
-    if not data["totals"]["runs"] and not data["active"] and not data["warnings"]:
+    if not data.get("accepted_results") and not data["totals"]["runs"] and not data["active"] and not data["warnings"]:
         return {"overview": "", "sections": []}
     sections = [
         {
@@ -394,6 +413,14 @@ def display():
         for group in GROUPS
         if data[group]
     ]
+    if data.get("accepted_results"):
+        sections.append({"title": "Accepted results", "rows": [
+            {"label": r["handle"] + " · " + r["owner"],
+             "detail": f"Launches {r['launches_by_group']} · wait {_number(r['queue_seconds'])}s · elapsed {r['elapsed_seconds']}s"
+                       f" · retries {r['retries']} · rework {r['rework']} · reviews {r['accepted_reviews']}"
+                       f" · useful {_number(r['useful_reviews'])} · prevented duplicates {r['duplicates_prevented']}"
+                       f" · client turns {_number(r['observed_client_turns'])} · telemetry {r['coverage']}"}
+            for r in data["accepted_results"]]})
     external = []
     for row in data["measurements"]:
         detail = (
@@ -420,8 +447,65 @@ def display():
     overview = "\n".join(
         [
             _detail(data["totals"]),
+            ("Request estimates include partial attempts and overlap complete workers. "
+             "Do not add them. Actual charges and credits are unknown."),
             f"Active runs excluded · {data['active']}. Fractions show worker coverage. Totals include partial readings.",
             *data["warnings"],
         ]
     )
     return {"overview": overview, "sections": sections}
+
+
+def coordinated_results():
+    """Aggregate only observed launches. Never equate a client turn with a task."""
+    root = history.RUNS.parent / "coordination-v1"
+    for path in sorted(root.glob("*/journal.json")):
+        try:
+            journal = history.read_json(path)
+        except (OSError, ValueError):
+            continue
+        duplicates = Counter()
+        for receipt in journal["receipts"].values():
+            duplicates[receipt["response"]["id"]] += receipt["duplicates"]
+        attempts = journal["attempts"]
+        for row in attempts:
+            if row["state"] != "accepted":
+                continue
+            related = [a for a in attempts if a["logical"] == row["logical"]
+                       and a["workflow"] == row["workflow"] and a["generation"] <= row["generation"]]
+            groups = Counter()
+            waits, turns, missing = [], [], 0
+            for attempt in related:
+                if attempt["owner"] != "route":
+                    continue
+                try:
+                    workers = history.status(attempt["handle"])["workers"]
+                except (OSError, ValueError):
+                    missing += 1
+                    continue
+                for worker in workers:
+                    if not worker.get("launched_at"):
+                        if worker.get("state") == "interrupted":
+                            missing += 1
+                        continue
+                    groups[worker["decision"]["group"]] += 1
+                    waits.append(max(0, worker["started_at"] - attempt["created"]))
+                    tokens = worker.get("tokens", {})
+                    if not tokens.get("turns") or tokens.get("partial"):
+                        missing += 1
+                    if tokens.get("turns"):
+                        turns.append(tokens["turns"])
+            checks = [a for a in attempts if a["workflow"] == row["workflow"] and
+                      a["reviews"] == row["task"] and a["state"] == "accepted"]
+            yield {
+                "handle": row["handle"], "owner": row["owner"], "launches_by_group": dict(groups),
+                "accepted_reviews": len(checks),
+                "useful_reviews": sum(a["useful"] for a in checks) if all("useful" in a for a in checks) else None,
+                "retries": len(related) - 1,
+                "rework": sum(a["state"] == "rejected" for a in related),
+                "duplicates_prevented": sum(duplicates[a["handle"]] + a.get("conflicts", 0) for a in related),
+                "elapsed_seconds": round(row["updated"] - related[0]["created"], 3),
+                "queue_seconds": round(sum(waits), 3) if waits else None,
+                "observed_client_turns": sum(turns) if turns else None,
+                "coverage": "partial" if missing else "observed" if turns else "unknown",
+            }

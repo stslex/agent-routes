@@ -1,5 +1,7 @@
 # Agent Routes for macOS
 
+**Routes → Workflow** opens the optional [Codex v1 editor](COORDINATION.md). Codex and Hermes using the same login share ChatGPT quota. Keep coordination off until you verify the local bindings.
+
 The native SwiftUI and AppKit application runs on macOS 14 or newer. It includes the same Python routing engine, stdio MCP server and history reader as Linux. Git and the selected client CLIs must be installed separately. The app does not require Qt, a Python installation or Nix.
 
 <img src="macos-menu.png" alt="Menu bar activity for a simulated review in the Atlas project" width="376">
@@ -37,7 +39,7 @@ The app and CLI use the same XDG settings and state as [Linux](GUIDE.md#boundari
 
 ## Model IDs and local checks
 
-In **Integrations** choose the account first, then select **Choose model** or paste the ID into **Model ID**. For Codex and Hermes with Codex login, copy the exact ID from **Refresh models**. For a Hermes profile, use its `model.default` value (`default` is the main profile). For Antigravity copy an ACP selector ID for the selected login. For OpenCode keep the entire `provider/model` string. Z.ai uses `zai-coding-plan/<id>` for plan quota or `zai/<id>` for API billing. [Model sources and retry steps](GUIDE.md#choose-a-model) also cover manual entry and offline use.
+In **Integrations** choose the account first, then pick a visible model row or paste the ID into **Model ID**. Routes, Workflow Policy and the node inspector also list the choices inline. Use **Refresh models** to update a Codex or Hermes Codex login listing when needed. For a Hermes profile, use its `model.default` value (`default` is the main profile). For Antigravity copy an ACP selector ID for the selected login. For OpenCode keep the entire `provider/model` string. Z.ai uses `zai-coding-plan/<id>` for plan quota or `zai/<id>` for API billing. [Model sources and retry steps](GUIDE.md#choose-a-model) also cover manual entry and offline use.
 
 Choose **Test connection** beside a saved Antigravity integration. Select a host and project to see separate registration, CLI, isolation, credential presence and grant checks. Compare with `agent-routes doctor --host codex --integration neon --project "$PWD"` in Terminal and `routes_diagnose` in the coordinating host. Substitute the host ID and saved integration ID you selected. Different environments can disagree. A customized MCP command needs manual review against the stable launcher in **MCP Hosts**. Preserve custom arguments and keep keys out of the registration file. Restart the host after fixing its environment.
 
@@ -46,7 +48,7 @@ Choose **Test connection** beside a saved Antigravity integration. Select a host
 ## Run Codex and Hermes together
 
 1. Install the standalone Codex CLI with its matching `codex-code-mode-host`. Sign in to ChatGPT through Codex CLI and check `codex login status`. Update a standard Hermes source installation with `hermes update --backup`.
-2. In **Integrations** add a Codex worker and a Hermes worker. For the latter, select **Use Codex CLI login**. Use **Choose model** or enter an available model ID. Both use the same account quota. This setting applies only to this integration. The app leaves your regular Hermes login, model and gateway alone.
+2. In **Integrations** add a Codex worker and a Hermes worker. For the latter, select **Use Codex CLI login**. Select a model row or enter an available ID. Both use the same account quota. This setting applies only to this integration. The app leaves your regular Hermes login, model and gateway alone.
 3. In **Projects** grant Codex worker access to the selected Git root. In **Routes** create a route containing both integrations. Set **Concurrent worker limit** to 1 to run them in sequence or 2 to allow both to run together. Give each worker a separate assignment for implementation. A review shares one assignment with both.
 
 The login relay reads the current access token and account ID in the supervisor at job start. It never writes to the login file or copies the login to Hermes. Only a temporary per-job key reaches the client. The relay accepts the selected model at one loopback endpoint, pins reasoning effort and forwards Responses requests to ChatGPT over HTTPS. Refresh expired credentials in Codex CLI before retrying. This mode uses no named profile, saved skills or skill drafts.
@@ -118,3 +120,15 @@ TEST_APP="$PWD/dist/Agent Routes.app" swift test --package-path macOS
 The optional desktop extra enables Qt regression tests. PyInstaller excludes Qt from the shipped app. The build script accepts an explicit three-part version and otherwise uses the project version. Outputs are under `dist/`. The GitHub workflow builds both architectures, extracts each archive and checks the bundled MCP server, worker isolation, cancellation, report and patch handling. PRs and manual runs only build and test. Each successful push to `main` publishes a separate `macos-v0.5.<workflow run number>` release at the tested commit. Numbers may skip. The Nix workflow remains tag-driven.
 
 By default the build uses an ad hoc signature. For [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution/) set repository secrets `MACOS_CERTIFICATE` (base64 Developer ID Application P12), `MACOS_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_KEY` (base64 App Store Connect team API P8), `MACOS_KEY_ID` and `MACOS_ISSUER`. Signing credentials are only passed to the push build. Once the certificate is configured, a signing or notarization failure stops publication.
+
+### Coordination verification on a second Mac
+
+Use a disposable home and local Git fixture with no account credentials. Run the build, Swift tests and packaged smoke commands above on macOS, including `WorkflowTests`. The Linux Swift parser cannot test SwiftUI or Seatbelt.
+
+- [ ] Open **Routes → Workflow** and load the Android example. Move a card, reconnect a dependency, delete it, undo, redo, save and reopen. Compare the reopened fields and dependency order with the shared fixture.
+- [ ] Select an alternate model directly in a route, set a different policy model and override it in a node. Check the inspector and graph card, save, reopen, restore inheritance and remove the member. Verify that changing the route leaves the integration default intact. On a restricted fixture project check each model grant independently.
+- [ ] Use a fake model listing, close and reopen Integrations, and check that the cached ID remains selected. Inspect both appearances and use a failed refresh to verify the expired label.
+- [ ] Review a manual self-only policy in the native form. Change a field and verify that approval requires a new inspection. Check the Host preview without installing anything.
+- [ ] Check that cycles fail, coordinates preserve the revision and the simulation starts no worker. Import a portable graph and confirm it requires local mappings and project access.
+- [ ] Run the synthetic Hermes Codex login isolation tests. Verify the temporary home, relay-only bearer, absence of shared skills and memory, and the approved recipe hash. Check that the Linux login path remains disabled.
+- [ ] Use a fake worker for cancellation and queue recovery. Reopen Activity and check the same receipt and generation. Pause and revoke the test grant and remove any test instruction fragment.

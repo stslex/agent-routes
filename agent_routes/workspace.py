@@ -103,7 +103,7 @@ def snapshot(project: Path, dest: Path):
         if not safe(name):
             continue
         src = project / name
-        if not src.is_file() or src.resolve() != src or src.stat().st_size > MAX_FILE:
+        if not _included(src):
             continue
         out = dest / name
         out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -134,12 +134,7 @@ def index(root: Path, tree: Path, *, raw_digest=None):
     if raw_digest is not None:
         # Git may normalize line endings via .gitattributes. Bind the actual
         # worker bytes independently, with unambiguous per-path framing.
-        for name in sorted(names):
-            path = tree / os.fsdecode(name)
-            raw_digest.update(name + b"\0")
-            raw_digest.update(b"x" if path.stat().st_mode & 0o111 else b"-")
-            with path.open("rb") as stream:
-                raw_digest.update(hashlib.file_digest(stream, "sha256").digest())
+        _raw(tree, names, raw_digest)
     git(root, "read-tree", "--empty", env=env)
     if names:
         git(root, "update-index", "--add", "-z", "--stdin", env=env, data=b"\0".join(names) + b"\0")
@@ -215,3 +210,61 @@ def finish(batch, job, start, paths):
     diff = git(batch, "diff", "--no-renames", "--binary", start, end, env=env)
     (job / "changes.patch").write_bytes(diff)
     return files, hashlib.sha256(diff).hexdigest()
+
+
+def _raw(tree, names, digest=None):
+    if digest is None:
+        digest = hashlib.sha256()
+    for name in sorted(names):
+        path = tree / os.fsdecode(name)
+        digest.update(name + b"\0")
+        digest.update(b"x" if path.stat().st_mode & 0o111 else b"-")
+        with path.open("rb") as stream:
+            digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return digest.hexdigest()
+
+
+def inputs(project, base="HEAD", review=False):
+    """Fingerprint exactly what snapshot can copy, without staging or running filters."""
+    if Path(os.fsdecode(git(project, "rev-parse", "--show-toplevel")).strip()).resolve() != project:
+        raise ValueError("Select the Git repository root")
+    commit = git(project, "rev-parse", "--verify", "--end-of-options", base + "^{commit}").decode().strip()
+    head = git(project, "rev-parse", "--verify", "HEAD").decode().strip()
+    names = set(split(git(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z")))
+    if review:
+        # A symlink replacing a deleted base file also changes diff inclusion.
+        names.update(split(git(project, "ls-tree", "-r", "--name-only", "-z", commit)))
+    files = []
+    skipped = hashlib.sha256()
+    for name in sorted(names):
+        if not safe(name):
+            continue
+        path = project / name
+        if _included(path):
+            files.append(name.encode())
+        else:
+            kind = ("link" if path.is_symlink() or path.resolve() != path else
+                    "directory" if path.is_dir() else "other" if path.exists() else "missing")
+            skipped.update(name.encode() + b"\0" + kind.encode() + b"\0")
+    return {"head": head, "base": commit, "source_sha256": _raw(project, files), "exclusions": skipped.hexdigest()}
+
+
+def _included(path):
+    return path.is_file() and path.resolve() == path and path.stat().st_size <= MAX_FILE
+
+
+def verify_copy(tree, expected, diff=None):
+    names = []
+    for path in tree.rglob("*"):
+        name = str(path.relative_to(tree))
+        if path.is_symlink():
+            raise ValueError("Unexpected link in worker copy")
+        if path.is_dir():
+            continue
+        if name == ".agent-routes.diff" and diff is not None and path.stat().st_size == 0:
+            continue
+        if not safe(name) or not path.is_file():
+            raise ValueError("Unexpected worker input")
+        names.append(name.encode())
+    if _raw(tree, names) != expected:
+        raise ValueError("Worker copy differs from preview")

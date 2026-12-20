@@ -1,5 +1,7 @@
 # Nix package and releases
 
+The same package includes the optional [Codex v1 workflow editor](COORDINATION.md). Building it does not install a coordinator skill, authorize any project or register a hook.
+
 The root [flake](../flake.nix) targets `x86_64-linux`. The package uses the `nixpkgs` revision in [flake.lock](../flake.lock). The desktop files, Python environment, Qt paths, Git and isolation helpers are assembled in [nix/package.nix](../nix/package.nix). The selected model clients must be installed separately.
 
 ## Check a checkout
@@ -61,3 +63,15 @@ import source {
 The release checksum covers the compressed file. For a `fetchTarball` pin, compute the unpacked content hash from a verified archive with `nix-prefetch-url --unpack`. Keep private keys, provider credentials, local history and project grants outside the Nix store. An MCP host that records a direct store path stays on that generation. Use a stable launcher or `register --command /absolute/path/to/agent-routes` for upgrades. See [the porting guide](PORTING.md) for runtime behavior.
 
 See the [Nix flake check manual](https://nix.dev/manual/nix/stable/command-ref/new-cli/nix3-flake-check.html) and the [GitHub CLI release options](https://cli.github.com/manual/gh_release_create) for the commands used by CI.
+
+### Verify untracked sources without changing the index
+
+Use a fresh temporary source directory with the package inputs only. The explicit path reference includes new Python, QML and fixture files. This also avoids copying local credentials and unrelated checkout contents.
+
+```sh
+stage=$(mktemp -d)
+git ls-files -co --exclude-standard -z -- agent_routes tests macOS/scripts nix flake.lock flake.nix pyproject.toml default.nix |
+  tar --null -T - -cf - | tar -xf - -C "$stage"
+nix flake check --no-update-lock-file --print-build-logs "path:$stage"
+nix build --no-update-lock-file --no-link --print-out-paths "path:$stage#agent-routes"
+```

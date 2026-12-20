@@ -26,6 +26,8 @@ def _saved(folder):
 
 
 def eligibility(run, worker, saved):
+    if "managed" in run:
+        return "Review this attempt locally and preview a fresh managed node."
     if not run["finished"]:
         return "Wait for all workers in the run to finish."
     if worker["state"] != "failed":
@@ -56,8 +58,9 @@ def describe(run, number):
             return "Retry creation is pending. Reuse the same confirmation in the original host if interrupted."
         return "A retry was already requested. Check Activity for the separate attempt."
     scope = "filtered snapshot and full review diff" if run["phase"] == "review" else "filtered snapshot"
+    diagnostic = f"{worker['error']}\n" if worker.get("provider_diagnostic") and worker.get("error") else ""
     return (
-        f"{worker['name']} · {saved['integration']} · {saved['model']} · {saved['effort']}\n"
+        f"{diagnostic}{worker['name']} · {saved['integration']} · {saved['model']} · {saved['effort']}\n"
         f"{saved['auth']} · {saved['budget']} · recipient {saved['recipient_fingerprint'][:12]}\n"
         f"{scope} · {saved['review_role'] or run['phase']}. {NOTICE}\n"
         f"Return to {run['host']} with the original task, title and paths. Request routes_retry_preview "
@@ -83,7 +86,7 @@ def _parent(run_id, worker, task, host):
 def _check(run, saved, task, batch, *, prepare=False):
     # Compare against the original scheduling limit in all three stages.
     # Admission still reads the current live limit.
-    settings = config.load()
+    settings = config.load().for_route(run["route"])
     project, key = run["project"], saved["integration"]
     route = settings.routes.get(run["route"])
     if not settings.host_allowed(project, run["host"]) or not route or not route.enabled or key not in route.members:
@@ -91,7 +94,7 @@ def _check(run, saved, task, batch, *, prepare=False):
     target = settings.targets[key]
     phase = run["phase"]
     spec = {
-        "integration": key, "task": task.model_dump(), "target": target.model_dump(),
+        "integration": key, "task": task.model_dump(), "target": target.worker_settings(),
         "level": route.level(key, target, phase),
         "review_role": route.role(key) if phase == "review" else None,
     }
@@ -174,16 +177,19 @@ def preview(run_id, worker, task, *, host="codex"):
         with _lock(folder):
             if child := _existing_child(folder):
                 raise permissions.PlanError(f"Retry already requested. Check attempt {child}.")
-            _rebuild(run, saved, task)
+            _, _, recipients, _ = _rebuild(run, saved, task)
             preview_id = secrets.token_hex(32)
             config.write_json(folder / "retry-preview.json", {
                 "token": permissions.digest(preview_id), "identity": permissions.digest(saved),
                 "expires": time.time() + 600,
             })
+        previous = run["workers"][worker - 1]
         return {
             "allowed": True, "reason": "", "preview_id": preview_id, "warning": NOTICE,
+            "previous_diagnostic": previous.get("error") if previous.get("provider_diagnostic") is True else None,
             "parent_run": run_id, "parent_worker": worker, "name": run["workers"][worker - 1]["name"],
             "recipient_id": saved["recipient_fingerprint"][:12], "quota": "Unknown",
+            "network": recipients[saved["integration"]].network,
             "read_scope": "Filtered repository snapshot" + (" and full diff" if run["phase"] == "review" else ""),
             "paths": task.paths,
             **{k: saved[k] for k in ("project", "host", "phase", "integration", "auth", "budget",

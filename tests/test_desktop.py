@@ -50,6 +50,248 @@ class PanelTest(unittest.TestCase):
         self.label = self.editor.findChild(QObject, "label")
         self.app.processEvents()
 
+    def test_model_picker_reuses_listing_and_tracks_palette(self):
+        from PySide6.QtCore import QObject, Qt
+        from PySide6.QtTest import QTest
+
+        from agent_routes import models
+
+        config.write_json(self.home / "cache/ryoku/colors.json", {
+            "surface": "#16191f", "surfaceContainerLowest": "#101215", "onSurface": "#eceef1",
+            "primary": "#a2c6fc", "onPrimary": "#0a2850",
+        })
+        self.panel.refresh_colors()
+        self.panel.settings.targets["tester"] = config.Target(name="Saved", kind="codex", model="two")
+        config.save(self.panel.settings)
+        self.panel.catalogChanged.emit()
+        self.root.setProperty("page", 2)
+        self.root.edit("tester")
+        rows = [models._choice(key, "listing") for key in ("one", "two")]
+        with patch.object(models, "_codex", return_value=rows) as probe:
+            self.editor.requestModelRefresh()
+            for _ in range(100):
+                if not self.editor.property("modelsLoading"):
+                    break
+                QTest.qWait(20)
+            self.root.edit("tester")
+            QTest.qWait(300)
+            picker = self.editor.findChild(QObject, "model-picker")
+            self.assertEqual(picker.property("selectedId"), "two")
+            self.assertEqual(picker.property("count"), 2)
+            self.assertIn("Cached", self.editor.property("modelReason"))
+            self.assertEqual(self.find_item("model-picker-two", picker).property("contentItem").property("color").name(), "#eceef1")
+            self.assertEqual(picker.property("background").property("color").name(), "#101215")
+            picker.forceActiveFocus()
+            QTest.keyClick(self.panel.view, Qt.Key_Home)
+            self.assertEqual(picker.property("selectedId"), "one")
+            probe.assert_awaited_once()
+
+    def test_route_model_rows_visible_add_inherit_and_persist(self):
+        from PySide6.QtTest import QTest
+
+        from agent_routes import models
+
+        self.panel.resize(1020, 795)
+        for key in ("alpha", "beta"):
+            self.panel.settings.targets[key] = config.Target(name=key, kind="codex", model="model-" + key)
+        config.save(self.panel.settings)
+        self.panel.catalogChanged.emit()
+        with patch.object(models, "_codex", side_effect=AssertionError("unexpected network probe")):
+            self.root.setProperty("page", 2)
+            QTest.qWait(70)
+            self.assertIn("model-beta", self.find_item("library-models-alpha").property("text"))
+            self.root.edit("alpha")
+            self.click_in_form("model-picker-model-beta")
+            self.assertEqual(self.find_item("model-picker").property("selectedId"), "model-beta")
+            self.editor.setProperty("shown", False)
+            QTest.qWait(260)
+            self.click("nav-routes")
+            self.root.edit("work-mixed")
+            QTest.qWait(100)
+            self.click_in_form("route-model-alpha-model-beta")
+            self.assertEqual(self.qml_value(self.editor, "memberModels"), {"alpha": "model-beta"})
+            self.assertEqual(self.qml_value(self.editor, "members")[-1], "alpha")
+            level = self.find_item("route-level-alpha-review", self.editor)
+            self.assertEqual(level.property("displayText"), "Use xhigh")
+            self.editor.commit(False)
+            self.assertEqual(self.editor.property("issue"), "")
+            saved = config.load()
+            self.assertEqual(saved.routes["work-mixed"].member_models, {"alpha": "model-beta"})
+            self.assertEqual(saved.targets["alpha"].model, "model-alpha")
+            self.root.edit("work-mixed")
+            self.click_in_form("route-model-alpha-inherit")
+            self.assertEqual(self.qml_value(self.editor, "memberModels"), {})
+            self.click_in_form("route-model-alpha-model-beta")
+            self.click_in_form("member-toggle-alpha")
+            self.assertEqual(self.qml_value(self.editor, "memberModels"), {})
+            self.editor.commit(False)
+            self.assertEqual(config.load().routes["work-mixed"].member_models, {})
+
+    def test_workflow_editor_connections(self):
+        from PySide6.QtCore import QObject
+
+        settings = config.load()
+        settings.projects[str(self.home)] = False
+        config.save(settings)
+        self.panel.settings = settings
+        self.panel.catalogChanged.emit()
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        editor.request("demo", "{}")
+        self.app.processEvents()
+
+        def value():
+            return editor.property("document").toVariant()
+
+        fixture = json.loads((Path(__file__).parent / "fixtures/workflow.json").read_text())
+        self.assertEqual(value(), fixture)
+        editor.link("implementation", "tests", "")
+        self.assertIn("implementation", value()["graph"]["nodes"][2]["requires"])
+        editor.link("implementation", "race", "tests")
+        self.assertEqual(value()["graph"]["nodes"][2]["requires"], ["contract"])
+        editor.unlink("implementation", "race")
+        self.assertEqual(value(), fixture)
+        editor.undo()
+        self.assertNotEqual(value(), fixture)
+        editor.redo()
+        editor.request("save", json.dumps(value()))
+        self.assertEqual(editor.property("feedback"), "Saved locally")
+        editor.unlink("contract", "tests")
+        editor.request("load", "{}")
+        self.assertEqual(value()["graph"], fixture["graph"])
+        editor.close()
+
+    def test_workflow_native_fields_ports_and_policy(self):
+        from PySide6.QtCore import QObject, QPointF, Qt
+        from PySide6.QtTest import QTest
+
+        from agent_routes import coordination
+
+        self.panel.resize(1160, 770)
+        self.panel.settings.projects[str(self.home)] = False
+        config.save(self.panel.settings)
+        self.panel.catalogChanged.emit()
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        editor.request("demo", "{}")
+        QTest.qWait(120)
+        self.assertGreater(editor.property("zoom"), .5)
+
+        def item(key):
+            return self.find_item("workflow-" + key, editor.property("contentItem"))
+
+        def press(key):
+            control = item(key)
+            self.assertTrue(control.isVisible(), key)
+            point = control.mapToScene(QPointF(control.width() / 2, control.height() / 2))
+            QTest.mouseClick(self.panel.view, Qt.LeftButton, Qt.NoModifier, point.toPoint())
+            QTest.qWait(45)
+
+        def drag(start, end):
+            QTest.mousePress(self.panel.view, Qt.LeftButton, Qt.NoModifier, start)
+            QTest.mouseMove(self.panel.view, end, 30)
+            QTest.mouseRelease(self.panel.view, Qt.LeftButton, Qt.NoModifier, end)
+            QTest.qWait(35)
+
+        def graph():
+            return self.qml_value(editor, "document")["graph"]
+
+        a = item("node-implementation").mapToScene(QPointF(180, 42)).toPoint()
+        b = item("node-tests").mapToScene(QPointF(0, 42)).toPoint()
+        drag(a, b)
+        self.assertIn("implementation", graph()["nodes"][2]["requires"])
+        editor.undo()
+        press("node-contract")
+        press("outcome")
+        QTest.keyClick(self.panel.view, Qt.Key_A, Qt.ControlModifier)
+        QTest.keyClicks(self.panel.view, "Check public contract")
+        self.assertEqual(graph()["nodes"][0]["outcome"], "Check public contract")
+        press("node-id")
+        QTest.keyClick(self.panel.view, Qt.Key_A, Qt.ControlModifier)
+        QTest.keyClicks(self.panel.view, "api")
+        QTest.keyClick(self.panel.view, Qt.Key_Return)
+        self.assertEqual(graph()["nodes"][1]["requires"], ["api"])
+        self.assertEqual(graph()["nodes"][2]["requires"], ["api"])
+        press("tab-1")
+        press("check")
+        self.assertEqual(self.qml_value(editor, "simulation")["nodes"][0]["state"], "ready")
+        self.assertFalse(coordination.path(str(self.home)).exists())
+        press("tab-2")
+        press("mode-auto")
+        self.assertEqual(self.qml_value(editor, "policy")["mode"], "auto")
+        press("mode-manual")
+        press("policy-model-glm-GLM")
+        self.assertEqual(self.qml_value(editor, "policy")["targets"]["glm"]["model"], "GLM")
+        press("policy-model-glm-inherit")
+        self.assertNotIn("model", self.qml_value(editor, "policy")["targets"]["glm"])
+        press("include")
+        press("target-glm")
+        press("include")
+        self.assertEqual(self.qml_value(editor, "policy")["targets"]["glm"]["phases"], ["investigate"])
+        press("include")
+        press("inspect")
+        self.assertTrue(self.qml_value(editor, "inspection"), editor.property("feedback"))
+        self.assertFalse(coordination.path(str(self.home)).exists())
+        press("approve")
+        self.assertEqual(coordination.access(str(self.home), "codex")[1].mode, "manual")
+        for index in (3, 4, 5, 6, 0):
+            press("tab-" + str(index))
+        press("add")
+        self.assertEqual(graph()["nodes"][-1]["owners"], ["self"])
+        press("node-model-glm-GLM")
+        self.assertEqual(graph()["nodes"][-1]["models"], {"glm": "GLM"})
+        self.assertEqual(graph()["nodes"][-1]["alternatives"], ["glm"])
+        editor.undo()
+        self.assertNotIn("models", graph()["nodes"][-1])
+        editor.redo()
+        press("owners-route")
+        self.assertEqual(graph()["nodes"][-1]["owners"], ["self"])
+        self.assertNotIn("models", graph()["nodes"][-1])
+        press("owners-route")
+        self.assertEqual(graph()["nodes"][-1]["owners"], ["self", "route"])
+        editor.close()
+
+    def test_bulk_access_review_apply_and_undo(self):
+        from PySide6.QtTest import QTest
+
+        from agent_routes import workspace
+
+        self.panel.resize(870, 540)
+        project = self.home / "repo"
+        project.mkdir()
+        workspace.git(project, "init")
+        self.panel.settings.projects[str(project)] = False
+        config.save(self.panel.settings)
+        self.panel.catalogChanged.emit()
+        before = config.CONFIG.read_bytes()
+        self.click("nav-projects")
+        self.click("bulk-open")
+        self.click("bulk-everything")
+        self.click("bulk-host-opencode")
+        self.click("bulk-preview")
+        bulk = self.find_item("bulk")
+
+        def finish():
+            end = time.monotonic() + 3
+            while bulk.property("busy") and time.monotonic() < end:
+                QTest.qWait(20)
+            self.assertFalse(bulk.property("busy"))
+            self.assertFalse(bulk.property("error"), bulk.property("message"))
+
+        finish()
+        self.assertEqual(config.CONFIG.read_bytes(), before)
+        report = self.find_item("bulk-report").property("text")
+        self.assertIn("zcode", report, bulk.property("message"))
+        self.assertIn("glm", report)
+        self.assertIn("neon", report)
+        self.click("bulk-apply")
+        finish()
+        self.assertTrue(config.load().host_allowed(str(project), "zcode"))
+        self.assertFalse(config.load().host_allowed(str(project), "opencode"))
+        self.click("bulk-undo")
+        finish()
+        self.assertEqual(config.CONFIG.read_bytes(), before)
+
     def test_preset_bridge_matches_shared_panel_fixture(self):
         fixtures = Path(__file__).with_name("fixtures")
         text = (fixtures / "portable-route.json").read_text()
@@ -797,6 +1039,45 @@ class PanelTest(unittest.TestCase):
         updated = config.load().routes["work-mixed"]
         self.assertEqual(updated.members, ["neon"])
         self.assertEqual(updated.review_roles, {})
+
+    def test_integration_proxy_editor(self):
+        self.panel.resize(870, 540)
+        self.click("nav-targets")
+        self.root.edit("glm")
+        self.app.processEvents()
+        network = self.find_item("relay-network", self.editor)
+        address = self.find_item("relay-proxy", self.editor)
+        self.assertEqual(network.property("value"), "Default")
+        self.assertFalse(address.isVisible())
+        self.click_in_form("relay-network-Proxy")
+        self.assertTrue(address.isVisible())
+        self.editor.commit(False)
+        self.assertIn("proxy", self.editor.property("issue"))
+        address.setProperty("text", "http://user:private@localhost:3128")
+        self.editor.commit(False)
+        self.assertTrue(self.editor.property("issue"))
+        self.assertNotIn("private", self.editor.property("issue"))
+        self.assertEqual(config.load().targets["glm"].proxy, "default")
+        address.setProperty("text", " @work ")
+        self.editor.commit(False)
+        self.assertEqual(self.editor.property("issue"), "")
+        self.assertEqual(config.load().targets["glm"].proxy, "@work")
+        self.app.processEvents()
+        self.assertIn("@work", self.find_item("library-detail-targets-glm").property("text"))
+
+        self.root.edit("glm")
+        self.app.processEvents()
+        self.assertEqual(address.property("text"), "@work")
+        self.click_in_form("relay-network-Direct")
+        self.assertFalse(address.isVisible())
+        self.editor.commit(False)
+        self.assertEqual(config.load().targets["glm"].proxy, "direct")
+        self.root.edit("glm")
+        self.click_in_form("client-Codex")
+        self.assertFalse(network.isVisible())
+        self.click_in_form("client-OpenCode")
+        self.assertTrue(network.isVisible())
+        self.assertEqual(network.property("value"), "Default")
 
     def test_target_phase_effort_and_client_rules(self):
         from PySide6.QtCore import QObject

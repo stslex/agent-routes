@@ -1,0 +1,351 @@
+"""Portable workflow templates and the local, non-executing graph validator."""
+
+from typing import Literal
+
+from pydantic import Field, model_serializer, model_validator
+
+from . import config, history, ownership, permissions, workspace
+
+
+class Step(config.Schema):
+    id: config.Slug
+    outcome: str = Field(min_length=3, max_length=200)
+    acceptance: str = Field(min_length=3, max_length=500)
+    phase: config.Phase
+    owners: list[Literal["self", "native", "route"]] = Field(min_length=1)
+    alternatives: list[config.Slug] = Field(default_factory=list)
+    models: dict[config.Slug, config.ModelID] = Field(default_factory=dict)
+    requires: list[config.Slug] = Field(default_factory=list)
+    reads: list[str] = Field(default_factory=list)
+    writes: list[str] = Field(default_factory=list)
+    effort: Literal["inherit", "fixed", "choose"] = "inherit"
+    levels: list[config.Level] = Field(default_factory=list)
+    reviews: config.Slug | None = None
+    optional: bool = False
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        row = handler(self)
+        if not self.models:
+            row.pop("models", None)
+        return row
+
+
+class Graph(config.Schema):
+    version: Literal[1]
+    id: config.Slug
+    nodes: list[Step] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def valid(self):
+        index = {n.id: n for n in self.nodes}
+        if len(index) != len(self.nodes):
+            raise ValueError("Choose distinct node IDs.")
+        parents = {}
+
+        def visit(key, stack):
+            if key not in index:
+                raise ValueError(f"Missing dependency {key}.")
+            if key in stack:
+                raise ValueError(f"Cycle or self dependency at {key}.")
+            if key not in parents:
+                deps = index[key].requires
+                parents[key] = set(deps).union(*(visit(d, stack | {key}) for d in deps))
+            return parents[key]
+
+        for node in self.nodes:
+            visit(node.id, set())
+            if len(set(node.requires)) != len(node.requires):
+                raise ValueError(f"{node.id} has duplicate connections.")
+            if len(set(node.alternatives)) != len(node.alternatives) or len(set(node.owners)) != len(
+                node.owners
+            ):
+                raise ValueError(f"{node.id} has duplicate owners or integrations.")
+            if not node.models.keys() <= set(node.alternatives):
+                raise ValueError(f"{node.id} has a model for an unselected integration.")
+            if ("route" in node.owners) != bool(node.alternatives):
+                raise ValueError(f"{node.id} needs recipient alternatives exactly for route ownership.")
+            if (
+                node.reviews
+                and node.reviews not in node.requires
+                or (node.phase == "review") != bool(node.reviews)
+            ):
+                raise ValueError("Connect each independent review to the result it checks.")
+            if (node.phase == "implement") != bool(node.writes) or (
+                "native" in node.owners and node.writes
+            ):
+                raise ValueError("Only implementation nodes write files. Native nodes are read-only.")
+            if any(not workspace.safe(p) for p in node.reads + node.writes):
+                raise ValueError("Choose safe relative paths.")
+            if (
+                node.effort == "fixed"
+                and len(node.levels) != 1
+                or (node.effort == "inherit") == bool(node.levels)
+            ):
+                raise ValueError(
+                    "Specify allowed levels for choose, one level for fixed, none for inherit."
+                )
+        for a in self.nodes:
+            for b in self.nodes:
+                if (
+                    a.id < b.id
+                    and b.id not in parents[a.id]
+                    and a.id not in parents[b.id]
+                    and ownership.intersects(a.writes, b.writes)
+                ):
+                    raise ValueError(f"Parallel writes overlap at {a.id} and {b.id}. Add a dependency.")
+        return self
+
+    @property
+    def revision(self):
+        return permissions.digest(self.model_dump())
+
+    def reviews_for(self, task, members):
+        return [
+            step
+            for step in self.nodes
+            if step.reviews == task
+            and not step.optional
+            and step.owners == ["route"]
+            and set(members) <= set(step.alternatives)
+        ]
+
+    def required_review(self, task, members):
+        # Reserve one full team. Pick the first eligible check in dependency order,
+        # even when the editor created a dependent review earlier.
+        candidates = self.reviews_for(task, members)
+        by_id = {n.id: n for n in self.nodes}
+        checks = {n.id for n in candidates}
+        for step in candidates:
+            pending, seen = list(step.requires), set()
+            while pending:
+                dep = pending.pop()
+                if dep in checks:
+                    break
+                if dep not in seen:
+                    seen.add(dep)
+                    pending.extend(by_id[dep].requires)
+            else:
+                return step
+        raise ValueError(f"{task} requires a full mandatory review after integration.")
+
+    def check(self, settings, policy):
+        if self.id != policy.graph:
+            raise ValueError("Select the approved template.")
+        for n in self.nodes:
+            if "native" in n.owners and policy.native != "hybrid":
+                raise ValueError(f"{n.id} requires hybrid mode.")
+            for key in n.alternatives:
+                binding = policy.targets.get(key)
+                if not binding or n.phase not in binding.phases:
+                    raise ValueError(f"{n.id} needs a local {key} binding and phase grant.")
+                if binding.mode != n.effort or not set(n.levels) <= set(binding.levels):
+                    raise ValueError(f"{n.id} effort differs from local policy.")
+                routes = [settings.routes[r] for r in policy.routes if key in settings.routes[r].members]
+                if (
+                    not routes
+                    or n.phase == "review"
+                    and not any(set(route.members) <= set(n.alternatives) for route in routes)
+                ):
+                    raise ValueError(f"{n.id} needs an approved route and the full review team.")
+                for route in routes:
+                    if (
+                        n.phase != "implement"
+                        or key not in route.members
+                        or route.review_policy != "always"
+                    ):
+                        continue
+                    reviews = {step.id for step in self.reviews_for(n.id, route.members)}
+                    if not reviews:
+                        raise ValueError(f"{n.id} requires a full mandatory review after integration.")
+                    for child in self.nodes:
+                        if (
+                            n.id in child.requires
+                            and child.id not in reviews
+                            and not reviews.intersection(child.requires)
+                        ):
+                            raise ValueError(
+                                f"{child.id} must depend on the mandatory review of {n.id}. "
+                                "Integrate the patch before accepting it, then review it."
+                            )
+
+    def match(self, node, phase, workers):
+        step = next((s for s in self.nodes if s.id == node.task_id), None)
+        if (
+            not step
+            or node.owner not in step.owners
+            or step.phase != phase
+            or step.effort == "choose"
+            and any(w["computed"] not in step.levels for w in workers)
+            or any(w["integration"] not in step.alternatives for w in workers)
+            or any(
+                getattr(step, f) != getattr(node, f)
+                for f in ("requires", "reads", "writes", "reviews", "outcome", "acceptance")
+            )
+        ):
+            raise ValueError("Node differs from the approved template.")
+
+    def dry(self, accepted=(), choices=None):
+        rows = []
+        choices = choices or {}
+        if (set(choices) | set(accepted)) - {n.id for n in self.nodes}:
+            raise ValueError("Unknown fixture node.")
+        for n in self.nodes:
+            choice = choices.get(n.id)
+            if choice and choice not in [*n.alternatives, *(x for x in n.owners if x != "route")]:
+                raise ValueError(f"{n.id} cannot use {choice}.")
+            missing = sorted(set(n.requires) - set(accepted))
+            if n.id in accepted and missing:
+                raise ValueError(f"{n.id} cannot be accepted before its dependencies.")
+            state = (
+                "accepted"
+                if n.id in accepted
+                else "waiting"
+                if missing
+                else "optional"
+                if n.optional and not choice
+                else "ready"
+            )
+            rows.append({"task": n.id, "state": state, "missing": missing, "selection": choice})
+        return {"revision": self.revision, "nodes": rows, "simulation": True}
+
+    def portable(self):
+        slots = {}
+        nodes = []
+        for n in self.nodes:
+            # No local text, path, recipe, integration or ID is a portable grant.
+            nodes.append(
+                {
+                    "phase": n.phase,
+                    "owners": n.owners,
+                    "effort": n.effort,
+                    "levels": n.levels,
+                    "slots": [slots.setdefault(k, len(slots)) for k in n.alternatives],
+                    "requires": [self.ids.index(k) for k in n.requires],
+                    "reviews": self.ids.index(n.reviews) if n.reviews else None,
+                    "optional": n.optional,
+                }
+            )
+        return {"version": 1, "nodes": nodes}
+
+    @property
+    def ids(self):
+        return [n.id for n in self.nodes]
+
+
+def paths(project):
+    root = config.CONFIG.parent / "templates-v1" / permissions.digest(project)
+    return root / "graph.json", root / "layout.json"
+
+
+def load(project):
+    return Graph.model_validate(history.read_json(paths(project)[0]))
+
+
+def save(project, graph, layout):
+    data, positions = paths(project)
+    with ownership.locked(project):
+        coords = {k: [int(x), int(y)] for k, (x, y) in layout.items() if k in graph.ids}
+        if any(not 0 <= v <= 10000 for pair in coords.values() for v in pair):
+            raise ValueError("Keep nodes inside the 10000 by 10000 canvas.")
+        config.write_json(data, graph.model_dump())
+        config.write_json(positions, coords)
+
+
+def demo():
+    def step(key, outcome, owner, deps=(), writes=(), choices=(), optional=False):
+        return Step(
+            id=key,
+            outcome=outcome,
+            owners=[owner],
+            requires=list(deps),
+            writes=list(writes),
+            alternatives=list(choices),
+            optional=optional,
+            phase="implement" if writes else "investigate",
+            acceptance="Report evidence, checks and remaining uncertainty.",
+        )
+
+    return Graph(
+        version=1,
+        id="android",
+        nodes=[
+            step("contract", "Codex defines the public KMP contract", "self"),
+            step(
+                "implementation",
+                "Implement the agreed behavior",
+                "route",
+                ["contract"],
+                ["shared/src/commonMain"],
+                ["glm-slot"],
+            ),
+            step(
+                "tests",
+                "Test the public contract independently",
+                "route",
+                ["contract"],
+                ["shared/src/commonTest"],
+                ["qwen-slot"],
+            ),
+            step("integrate", "Codex checks patches and runs Gradle", "self", ["implementation", "tests"]),
+            step("race", "Inspect the remaining race question", "native", ["integrate"], optional=True),
+        ],
+    )
+
+
+class PortableStep(config.Schema):
+    phase: config.Phase
+    owners: list[Literal["self", "native", "route"]]
+    effort: Literal["inherit", "fixed", "choose"]
+    levels: list[config.Level]
+    slots: list[int]
+    requires: list[int]
+    reviews: int | None
+    optional: bool
+
+
+class Portable(config.Schema):
+    version: Literal[1]
+    nodes: list[PortableStep] = Field(min_length=1, max_length=100)
+
+
+class LocalStep(config.Schema):
+    id: config.Slug
+    outcome: str
+    acceptance: str
+    reads: list[str] = Field(default_factory=list)
+    writes: list[str] = Field(default_factory=list)
+
+
+class Rebind(config.Schema):
+    template: Portable
+    bindings: list[config.Slug]
+    local: list[LocalStep]
+    id: config.Slug
+
+    def graph(self, settings):
+        if len(self.template.nodes) != len(self.local) or set(self.bindings) - settings.targets.keys():
+            raise ValueError("Provide one local result per node and a saved integration for each slot.")
+        result = []
+        for n, local in zip(self.template.nodes, self.local, strict=True):
+            if (
+                any(i < 0 or i >= len(self.local) for i in n.requires)
+                or n.reviews is not None
+                and n.reviews not in n.requires
+                or any(i < 0 or i >= len(self.bindings) for i in n.slots)
+            ):
+                raise ValueError("Unknown slot or dependency. Bind every position locally.")
+            result.append(
+                Step(
+                    **local.model_dump(),
+                    phase=n.phase,
+                    owners=n.owners,
+                    alternatives=[self.bindings[i] for i in n.slots],
+                    requires=[self.local[i].id for i in n.requires],
+                    reviews=self.local[n.reviews].id if n.reviews is not None else None,
+                    effort=n.effort,
+                    levels=n.levels,
+                    optional=n.optional,
+                )
+            )
+        return Graph(version=1, id=self.id, nodes=result)

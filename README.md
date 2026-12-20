@@ -1,8 +1,10 @@
 # Agent Routes
 
+For optional per-project Codex delegation, see [Coordination v1](docs/COORDINATION.md). Try the offline Android graph under **Routes → Workflow**. The feature starts off.
+
 Ask Hermes, Codex and Antigravity to review the same Git diff. Run two at a time, watch the third wait in the queue, then compare their findings in your chat.
 
-Agent Routes connects your coding assistant to local worker CLIs through a stdio MCP server. Your **host** (Codex, Antigravity, OpenCode 2 or ZCode) plans the work, checks reports, applies patches and runs tests. Each **integration** describes a worker, its account and model. A **route** gives a group of integrations a command, an assignment order and a concurrency limit.
+Agent Routes connects your coding assistant to local worker CLIs through a stdio MCP server. Your **host** (Codex, Antigravity, OpenCode 2 or ZCode) plans the work, checks reports, applies patches and runs tests. Each **integration** describes a worker, its account and a default model. [Choose a different model](docs/GUIDE.md#choose-a-model) for an individual route, project policy or workflow node without duplicating the integration. A **route** gives a group of integrations a command, an assignment order and a concurrency limit.
 
 [Install](#install) · [First review](#run-your-first-review) · [Three reviewers, two slots](#run-three-reviewers-in-two-slots) · [Other workflows](#choose-how-the-agents-work) · [Troubleshooting](#troubleshooting)
 

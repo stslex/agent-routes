@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import tempfile
 import unittest
 from dataclasses import replace
@@ -15,6 +16,7 @@ from agent_routes import (
     history,
     jobs,
     permissions,
+    relay,
     retry,
     workspace,
 )
@@ -66,6 +68,7 @@ class RetryTest(unittest.TestCase):
         self.executions = []
         self.enterContext(patch.object(history, "RUNS", root / "runs"))
         self.enterContext(patch.object(config, "load", return_value=self.settings))
+        self.resolve_recipient = permissions.resolve
         self.enterContext(patch.object(permissions, "resolve", side_effect=self.resolve))
         which = permissions.discovery.which
         self.enterContext(patch.object(
@@ -171,6 +174,32 @@ class RetryTest(unittest.TestCase):
         self.assertEqual([e[1:3] for e in self.executions], [("neon", "testing")] * 2)
         self.assertEqual(jobs.status(child["id"])["completed"], 1)
 
+    def test_retry_rechecks_the_named_proxy_even_with_unrestricted_grants(self):
+        self.settings.policies.clear()
+        self.enterContext(patch.object(config, "HOME", self.project.parent))
+        profile = permissions.discovery.hermes_profile(config.HOME, "work")
+        config.write_json(profile / "config.yaml", {
+            "model": {"provider": "custom:test", "default": "demo"},
+            "providers": {"test": {"base_url": "https://office.invalid/v1", "key_env": "TEST_KEY"}},
+        })
+        self.enterContext(patch.dict(os.environ, {
+            "TEST_KEY": "fixture", "AGENT_ROUTES_PROXY_WORK": "http://127.0.0.1:8120",
+        }))
+        target = config.Target(name="Relay", kind="hermes", model="demo", proxy="@work")
+        self.settings.targets["neon"] = target
+        self.recipients["neon"] = self.resolve_recipient("neon", target)
+        self.settle_parent()
+        preview = retry.preview(self.parent_id, self.failed_worker, self.task)
+        self.assertTrue(preview["allowed"], preview)
+        self.assertEqual(preview["network"], "Local proxy")
+        self.assertNotIn("@work", json.dumps(preview))
+        self.assertNotIn("127.0.0.1", json.dumps(preview))
+        os.environ["AGENT_ROUTES_PROXY_WORK"] = "http://127.0.0.1:8121"
+        self.recipients["neon"] = self.resolve_recipient("neon", target)
+        with self.assertRaisesRegex(permissions.PlanError, "recipient"):
+            self.confirm(preview["preview_id"], confirmed=True)
+        self.assert_denied_preview(self.failed_worker, self.task)
+
     def test_confirm_retries_only_the_failed_reviewer(self):
         parent = self.settle_parent()
         original_report = jobs.result(self.parent_id, 1)
@@ -234,6 +263,22 @@ class RetryTest(unittest.TestCase):
         self.assertEqual(totals["input_tokens"], 27)
         self.assertEqual(totals["priced"], 1)
         self.assertEqual(Decimal(totals["estimated_api_usd"]), Decimal("0.019"))
+
+    def test_sanitized_relay_diagnostic_reaches_status_and_both_retry_previews(self):
+        async def execute(job, info):
+            if job.name == "2":
+                raise relay.ProviderError(relay.RequestStatus(status=429).diagnostic("OpenAI API", "ACP failed"))
+            await self.execute(job, info)
+
+        with patch.object(jobs, "execute", execute):
+            parent = self.settle_parent()
+        preview = retry.preview(self.parent_id, self.failed_worker, self.task)
+        error = parent["workers"][1]["error"]
+        self.assertIn("HTTP 429", error)
+        self.assertIn(error, retry.describe(parent, self.failed_worker))
+        self.assertEqual(preview["previous_diagnostic"], error)
+        self.assert_private(preview)
+        self.assert_no_retry()
 
     def test_lost_confirmation_response_can_be_replayed_after_child_finishes(self):
         self.settle_parent()

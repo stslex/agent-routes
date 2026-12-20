@@ -1,15 +1,18 @@
 """Offline launch and revocation tests with disposable provider profiles."""
 
 import asyncio
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 from agent_routes import (
+    __main__,
     clients,
     config,
     discovery,
@@ -17,6 +20,7 @@ from agent_routes import (
     jobs,
     panel,
     permissions,
+    proxy,
     relay,
     server,
 )
@@ -170,6 +174,56 @@ providers:
         config.save(self.settings)
         with self.assertRaisesRegex(permissions.PlanError, "disabled"):
             jobs._prepare_group(run, [jobs.directory(run["id"], 1)])
+
+    def test_selected_implementation_warns_about_denied_required_reviewer_without_dispatch(self):
+        del self.policy.workers["neon"]
+        config.save(self.settings)
+        task = jobs.Task(goal="private goal", paths=["one"])
+        args = ("work-mixed", self.root, "implement", [task])
+        with patch.object(jobs.workspace, "prepare") as stage, patch("subprocess.run") as process:
+            plan = server.routes_preview(*args, members=["glm"])
+            desktop = panel.preview(self.root, "work-mixed", "codex", "implement", members=["glm"])
+            argv = ["agent-routes", "preview", "work-mixed", "--project", self.root, "--member", "glm"]
+            with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as out:
+                __main__.main()
+            stage.assert_not_called()
+            process.assert_not_called()
+        self.assertTrue(plan["allowed"])
+        self.assertEqual(plan["count"], 1)
+        future = plan["follow_up"]
+        self.assertTrue(future["required"])
+        self.assertEqual(future["count"], 2)
+        self.assertEqual([r["blocked"] for r in future["reviewers"]], [False, True])
+        self.assertIn("neon", future["blockers"][0])
+        self.assertIn("quota", future["unchecked"])
+        self.assertIn("Unknown", future["budgets"])
+        self.assertIn("Review blocked", desktop["summary"])
+        self.assertEqual(out.getvalue().strip(), desktop["summary"])
+        for secret in ("private.example", "secret-value", "private goal"):
+            self.assertNotIn(secret, json.dumps(plan))
+        self.assertNotIn("follow_up", jobs.preview(*args, host="agy", members=["glm"]))
+        self.assertFalse(server.routes_preview(*self.args)["allowed"])
+        self.assertTrue(server.routes_preview(*self.args, members=["glm"])["allowed"])
+        self.assertFalse(history.RUNS.exists())
+
+    def test_followup_rechecks_changed_recipients_and_skips_optional_logins(self):
+        args = ("work-mixed", self.root, "implement", [jobs.Task(goal="edit", paths=["one"])])
+        clean = server.routes_preview(*args, members=["glm"])
+        self.assertEqual(clean["follow_up"]["blockers"], [])
+        self.assertNotIn("follow_up", server.routes_preview(*self.args))
+        self.settings.targets["neon"].model = "new-model"
+        config.save(self.settings)
+        changed = server.routes_preview(*args, members=["glm"])
+        self.assertTrue(changed["allowed"])
+        self.assertIn("Recipient changed", changed["follow_up"]["blockers"][0])
+        self.assertFalse(server.routes_preview(*self.args)["allowed"])
+        self.settings.routes["work-mixed"].review_policy = "manual"
+        config.save(self.settings)
+        with patch.object(permissions, "resolve", wraps=permissions.resolve) as resolve:
+            manual = server.routes_preview(*args, members=["glm"])
+            self.assertEqual([c.args[0] for c in resolve.call_args_list], ["glm"])
+        self.assertEqual(manual["follow_up"], {"required": False, "checked": False, "count": 0})
+        self.assertFalse(history.RUNS.exists())
 
     def test_shared_investigation_only_with_explicit_members(self):
         args = ("work-mixed", self.root, "investigate", [jobs.Task(goal="check")])
@@ -479,13 +533,13 @@ providers:
 
     def test_responses_proxy_honors_no_proxy_and_rejects_nonlocal_servers(self):
         os.environ["HTTPS_PROXY"] = "http://127.0.0.1:8080"
-        self.assertEqual(relay.openai_proxy(), ("127.0.0.1", 8080))
+        self.assertEqual(proxy.resolve("default", responses=True), ("127.0.0.1", 8080))
         os.environ["NO_PROXY"] = "api.openai.com"
-        self.assertIsNone(relay.openai_proxy())
+        self.assertIsNone(proxy.resolve("default", responses=True))
         del os.environ["NO_PROXY"]
         os.environ["HTTPS_PROXY"] = "http://elsewhere.invalid:8080"
         with self.assertRaises(ValueError):
-            relay.openai_proxy()
+            proxy.resolve("default", responses=True)
 
     def test_native_openai_uses_openai_grant_and_selected_phase_effort(self):
         root = config.HOME / ".hermes"

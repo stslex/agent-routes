@@ -50,7 +50,7 @@ def hermes(directory, stack, target, level, credentials, emit):
         "NO_PROXY",
         "localhost,127.0.0.1",
     ]
-    if (original / "skills").is_dir():
+    if getattr(emit, "managed", False) is not True and (original / "skills").is_dir():
         mounts += [
             "--ro-bind",
             str(original / "skills"),

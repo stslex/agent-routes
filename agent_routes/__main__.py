@@ -17,6 +17,11 @@ def main():
         return serve()
     parser = argparse.ArgumentParser(prog="agent-routes")
     sub = parser.add_subparsers(dest="action", required=True)
+    management = sub.add_parser("coordinate", help="Local Codex v1 management")
+    if sys.argv[1:2] == ["coordinate"]:
+        from . import coordinator
+
+        coordinator.cli(management)
     register = sub.add_parser("register")
     register.add_argument("--command", help="Stable absolute launcher path")
     serve = sub.add_parser("mcp")
@@ -30,6 +35,12 @@ def main():
         help="Include local task labels, project names and recent actions",
     )
     sub.add_parser("panel").add_argument("--routes", action="store_true")
+    preview = sub.add_parser("preview", help="Check a typical assignment locally without launching workers")
+    preview.add_argument("route")
+    preview.add_argument("--project", default=os.getcwd(), help="Saved Git repository root")
+    preview.add_argument("--host", default="codex", choices=("codex", "agy", "opencode", "zcode"))
+    preview.add_argument("--phase", default="implement", choices=("implement", "investigate", "review"))
+    preview.add_argument("--member", action="append", help="Select a route integration, repeat in assignment order")
     stats = sub.add_parser("analytics", help="Summarize finished runs from local history")
     stats.add_argument("--json", action="store_true", help="Print machine-readable totals and coverage")
     findings = sub.add_parser("findings", help="Inspect or label a finished review locally")
@@ -62,6 +73,20 @@ def main():
             p.add_argument("worker", type=int, nargs="?")
     args = parser.parse_args()
     action = args.action
+    if action == "coordinate":
+        try:
+            print(json.dumps(coordinator.run(args), indent=2, ensure_ascii=False))
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            parser.error(str(exc)[:280])
+        return
+    if action == "preview":
+        from .panel import preview
+
+        result = preview(args.project, args.route, args.host, args.phase, members=args.member)
+        print(result["summary"])
+        if not result["allowed"]:
+            raise SystemExit(1)
+        return
     if action == "models":
         from .models import discover
 

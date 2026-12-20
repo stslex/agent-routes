@@ -2,7 +2,7 @@
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import Field, model_validator
 
@@ -13,6 +13,8 @@ Amount = Annotated[
 ]
 Count = Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
 RunID = Annotated[str, Field(pattern=r"^[a-f0-9]{16}$")]
+Tier = Literal["default", "priority", "flex", "scale"]
+SERVICE_TIERS = get_args(Tier)
 
 
 class Rate(config.Schema):
@@ -23,6 +25,8 @@ class Rate(config.Schema):
     input: Amount
     output: Amount
     cached_input: Amount | None = None
+    service_tier: Tier | None = None
+    min_input_tokens: Count = 0
 
     def estimate(self, counts):
         cached = counts.get("cached_input_tokens")
@@ -65,25 +69,43 @@ class Accounting(config.Schema):
 
     @model_validator(mode="after")
     def check_unique(self):
-        keys = [(r.integration, r.model, r.budget, r.since) for r in self.rates]
+        keys = [
+            (r.integration, r.model, r.budget, r.since, r.service_tier, r.min_input_tokens)
+            for r in self.rates
+        ]
         sessions = [m.session for m in self.measurements]
         runs = [key for m in self.measurements for key in m.runs]
         if any(len(values) != len(set(values)) for values in (keys, sessions, runs)):
             raise ValueError("Duplicate rate, session or run")
         return self
 
-    def rate_for(self, worker, created):
+    def rate_for(self, worker, created, *, request=None):
         day = datetime.fromtimestamp(created, UTC).date()
+        applicable = [
+            rate for rate in self.rates
+            if rate.since <= day
+            and rate.integration == worker.get("integration")
+            and rate.model == worker.get("model")
+            and rate.budget == worker.get("budget")
+        ]
+        if not applicable:
+            return None
+        # A new effective date replaces the entire previous schedule for this model.
+        since = max(rate.since for rate in applicable)
+        schedule = [rate for rate in applicable if rate.since == since]
+        if request is None:
+            # Aggregate worker counts cannot resolve per-request tiers or context bands.
+            if any(r.service_tier or r.min_input_tokens for r in schedule):
+                return None
+            return schedule[0]
+        if any(r.service_tier for r in schedule):
+            tier = request.get("service_tier")
+            if tier not in SERVICE_TIERS:
+                return None
+            schedule = [r for r in schedule if r.service_tier == tier]
         return max(
-            (
-                rate
-                for rate in self.rates
-                if rate.since <= day
-                and rate.integration == worker.get("integration")
-                and rate.model == worker.get("model")
-                and rate.budget == worker.get("budget")
-            ),
-            key=lambda rate: rate.since,
+            (r for r in schedule if r.min_input_tokens <= request["input_tokens"]),
+            key=lambda rate: rate.min_input_tokens,
             default=None,
         )
 

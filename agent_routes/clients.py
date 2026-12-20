@@ -8,7 +8,7 @@ import sys
 import tomllib
 from urllib.parse import urlsplit
 
-from . import config, discovery, jsonc, relay
+from . import config, discovery, jsonc, proxy, relay
 from .acp import ProtocolError
 
 ZAI = {
@@ -159,7 +159,9 @@ def provider_key(target, *, preview=False):
 def credentials(target):
     endpoint, token, ca = provider_key(target)
     tls, _ = relay.transport(ca)
-    return endpoint, token, tls
+    upstream = endpoint, token, tls
+    address = proxy.resolve(target.proxy)
+    return relay.ProxiedChat(upstream, address) if address else upstream
 
 
 def hermes_profile_skills():

@@ -84,6 +84,7 @@ class Agent:
         self.response = []
         self.after_tool = 0
         self.selected = {}
+        self.effort_sent = False
         self.options = []
         self.usage = {}
         self.tools = {}
@@ -129,7 +130,8 @@ class Agent:
         for opt in options:
             key = opt["id"]
             if key in self.selected and opt["currentValue"] != self.selected[key]:
-                raise ProtocolError(f"Unexpected {key} change. Session stopped.")
+                label = key if key in ("model", "mode", "thought_level") else "selection"
+                raise ProtocolError(f"Unexpected {label} change. Session stopped.")
 
     async def call(self, method, **params):
         self.seq += 1
@@ -161,11 +163,11 @@ class Agent:
             elif frame.get("id") == self.seq:
                 if "error" in frame:
                     err = frame["error"]
-                    detail = (
-                        self.auth_help
-                        if err.get("code") == -32000
-                        else clean(err.get("message", ""), 200)
-                    )
+                    code = err.get("code") if isinstance(err, dict) else None
+                    # The RPC message and data are external text and can contain secrets.
+                    detail = self.auth_help if code == -32000 else "ACP request failed"
+                    if code != -32000 and type(code) is int and -32768 <= code <= 32767:
+                        detail += f" ({code})"
                     raise ProtocolError(f"{method}: {detail}")
                 return frame.get("result") or {}
 
@@ -178,6 +180,8 @@ class Agent:
             result = await self.call(
                 "session/set_config_option", sessionId=self.sid, configId=key, value=value
             )
+            if category == "thought_level":
+                self.effort_sent = True
             self.options = result.get("configOptions", [])
             current = next((i.get("currentValue") for i in self.options if i["id"] == key), None)
             if current != value:
@@ -237,8 +241,12 @@ class Agent:
         result = await self.call(
             "session/prompt", sessionId=self.sid, prompt=[{"type": "text", "text": text}]
         )
-        if result.get("stopReason") != "end_turn":
-            raise ProtocolError("Agent stopped: " + clean(result.get("stopReason"), 60))
+        reason = result.get("stopReason")
+        if reason != "end_turn":
+            # Only known stop codes are safe for the local history.
+            if reason not in ("max_tokens", "max_turn_requests", "refusal", "cancelled"):
+                reason = "unknown reason"
+            raise ProtocolError("Agent stopped: " + reason)
         if not self.response:
             raise ProtocolError("Agent returned no final message")
         if review and self.after_tool:

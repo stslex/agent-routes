@@ -22,6 +22,16 @@ struct Integration: Codable, Equatable {
     var profile = "work"
     var codex_login: Bool?
     var google_login: Bool?
+    var proxy = "default"
+    var supportsProxy: Bool { ["hermes", "opencode", "zai"].contains(kind) }
+    var proxyMode: String { ["default", "direct"].contains(proxy) ? proxy : "custom" }
+    var networkLabel: String {
+        switch proxy {
+        case "default": return ""
+        case "direct": return " · Direct"
+        default: return proxy.hasPrefix("@") ? " · " + proxy : " · Local proxy"
+        }
+    }
     var usesCodex: Bool { kind == "codex" || (kind == "hermes" && codex_login == true) }
     var effort = "high"
     var deep = "max"
@@ -58,7 +68,7 @@ struct Integration: Codable, Equatable {
 }
 
 extension Integration {
-    private enum CodingKeys: CodingKey { case name, kind, model, profile, codex_login, google_login, effort, deep, phase_effort }
+    private enum CodingKeys: CodingKey { case name, kind, model, profile, codex_login, google_login, proxy, effort, deep, phase_effort }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -68,6 +78,7 @@ extension Integration {
         profile = try fields.decode(String.self, forKey: .profile)
         codex_login = try fields.decodeIfPresent(Bool.self, forKey: .codex_login)
         google_login = try fields.decodeIfPresent(Bool.self, forKey: .google_login)
+        proxy = try fields.decodeIfPresent(String.self, forKey: .proxy) ?? "default"
         effort = try fields.decode(String.self, forKey: .effort)
         deep = try fields.decode(String.self, forKey: .deep)
         phase_effort = try fields.decodeIfPresent([String: String].self, forKey: .phase_effort) ?? [:]
@@ -82,6 +93,7 @@ struct Route: Codable, Equatable {
     var review_policy = "always"
     var review_mode = "independent"
     var review_roles: [String: String] = [:]
+    var member_models: [String: String] = [:]
     var member_effort: [String: [String: String]] = [:]
     var public_instructions = ""
 
@@ -103,13 +115,14 @@ struct Route: Codable, Equatable {
     mutating func removeMember(_ id: String) {
         members.removeAll { $0 == id }
         review_roles[id] = nil
+        member_models[id] = nil
         member_effort[id] = nil
     }
 }
 
 extension Route {
     private enum CodingKeys: CodingKey {
-        case name, members, limit, enabled, review_policy, review_mode, review_roles, member_effort, public_instructions
+        case name, members, limit, enabled, review_policy, review_mode, review_roles, member_models, member_effort, public_instructions
     }
 
     init(from decoder: Decoder) throws {
@@ -121,6 +134,7 @@ extension Route {
         review_policy = try fields.decodeIfPresent(String.self, forKey: .review_policy) ?? "always"
         review_mode = try fields.decodeIfPresent(String.self, forKey: .review_mode) ?? "independent"
         review_roles = try fields.decodeIfPresent([String: String].self, forKey: .review_roles) ?? [:]
+        member_models = try fields.decodeIfPresent([String: String].self, forKey: .member_models) ?? [:]
         member_effort = try fields.decodeIfPresent([String: [String: String]].self, forKey: .member_effort) ?? [:]
         public_instructions = try fields.decodeIfPresent(String.self, forKey: .public_instructions) ?? ""
     }
@@ -138,6 +152,7 @@ struct Catalog: Codable, Equatable {
     var projects: [String: Bool] = [:]
     var access: [String: [String]] = [:]
     var policies: [String: ProjectPolicy] = [:]
+    var grant_groups: [String: ProjectPolicy]?
     var timeout_minutes = 30
     var tray = true
 }
