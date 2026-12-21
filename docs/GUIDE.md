@@ -4,7 +4,7 @@
 
 See the [quick start](../README.md) for your first review or the [macOS guide](MACOS.md) for the native app. The examples below use the `agent-routes` command. On macOS, substitute the [CLI inside the installed bundle](MACOS.md#window-and-background-behavior). On Linux, use the installed command or `./result/bin/agent-routes` after a Nix build.
 
-- [Linux setup](#run-locally-on-linux) · [Host registration](#connect-a-host) · [Project access](#preview-and-restrict-a-project)
+- [Linux setup](#run-locally-on-linux) · [Host registration](#connect-a-host) · [Project access](#preview-and-restrict-a-project) · [Allow all](#run-without-registering-a-project)
 - [Worker accounts](#add-a-worker) · [Proxy settings](#choose-a-connection-for-each-integration) · [Model IDs](#choose-a-model) · [One-off worker selection](#let-the-host-choose-workers-for-one-call)
 - [Review workflows](#choose-a-review-workflow) · [Move presets](#move-a-route-between-linux-and-macos) · [Rename commands](#rename-a-route-or-integration)
 - [Activity and MCP tools](#monitor-and-control) · [Retry a worker](#retry-one-worker) · [Usage and findings](#inspect-local-usage-and-review-quality) · [Privacy](#boundaries)
@@ -42,9 +42,9 @@ nix build .#agent-routes
 Alternatively use Python 3.12+ in a virtual environment and `pip install '.[desktop]'`. Keep your client executables on PATH. The Linux sandbox needs binaries and their dependencies under standard system directories or the Nix store. This version was exercised on NixOS with Hermes 1.0.2, Antigravity 1.5.33, OpenCode 2.5.1 and Codex CLI 0.178.0.
 
 1. In **Integrations**, edit the Hermes target to match a profile and its actual model ID. Use `default` for `~/.hermes` or the name under `~/.hermes/profiles/` for a named profile. Antigravity uses the native client login through the desktop keyring. Run the native login beforehand.
-2. In **Projects**, select an exact Git root. By default, Codex can coordinate and Hermes can use custom providers. Enable **Codex · OpenAI** for Hermes with the OpenAI API, or pin the specific integration in a strict policy. The Antigravity switch permits sending project files and review diffs to Google and starting routes from Antigravity. OpenCode and ZCode have separate host switches. Additional workers require their own grants. Enabling OpenCode workers trusts the selected global provider, including later changes to its endpoint.
+2. Choose [Allow all](#run-without-registering-a-project) to skip project registration, or select an exact Git root in **Projects**. With project rules enabled, Codex can coordinate and Hermes can use custom providers by default. Enable **Codex · OpenAI** for Hermes with the OpenAI API, or pin the specific integration in a strict policy. The Antigravity switch permits sending project files and review diffs to Google and starting routes from Antigravity. OpenCode and ZCode have separate host switches. Additional workers require their own grants. Enabling OpenCode workers trusts the selected global provider, including later changes to its endpoint.
 3. In **Routes**, choose the integrations, order, label and parallelism. Active routes use explicit skills in `~/.agents/skills`. The `sync` step above creates or refreshes these commands.
-4. Open **MCP hosts** and click **Install MCP** beside a detected app. Reopen the chat. Installation alone grants no new project rights. The list shows local configuration status. Check live connections in your client.
+4. Open **MCP hosts** and click **Install MCP** beside a detected app. Reopen the chat. New hosts follow the current access mode, including **Allow all**. The list shows local configuration status. Check live connections in your client.
 
 ### Move a route between Linux and macOS
 
@@ -152,7 +152,7 @@ In **Routes**, set when to review and how to divide attention. Existing routes k
 | Feature spanning several concerns | Always | Specialized, for example correctness for one member and architecture for another |
 | High-risk migration | Always | Independent, with the same goal for everyone |
 
-The host integrates the patches and runs checks in either policy. With **always**, it then previews and starts a separate review by the full route against the chosen Git base. With **manual**, an explicit review request still works. A review starts fresh sessions for the requested reviewers. Every reviewer receives the entire filtered diff. Activity shows its size in bytes once the snapshot exists.
+The host integrates the patches and runs checks in either policy. With **always**, it then previews and starts a separate review by the full route. With **manual**, an explicit review request still works. A review starts fresh sessions for the requested reviewers. Each receives the same inputs. File reviews include the full filtered diff and Activity shows its size in bytes. For a [text-only review](#run-without-registering-a-project), include the resulting code in the task.
 
 Specialized roles are optional. They follow the integration ID when members move. A member without a role performs a general review. Switching back to independent review keeps the saved roles inactive.
 
@@ -208,6 +208,24 @@ Select a failed worker in **Activity** after its run finishes. **Retry worker** 
 Review the billing source, recipient, model, effort and scope. On explicit approval only, call `routes_retry` with the same arguments, preview ID and `confirmed=true`. The preview expires after ten minutes. Reuse the same confirmation after a lost reply or a supervisor launch failure. A change to the concurrent worker limit alone preserves retry eligibility. The retry uses the current route queue. A single child runs in a fresh workspace and links to the original. No successful sibling is called again. The old review remains incomplete. Check each attempt separately in Activity. Legacy attempts without a verified identity and changed inputs require a fresh plan.
 
 The supervisor compares the Git tree, a digest of worker-visible file bytes, paths and executable bits, and for review the resolved base tree and exact filtered diff digest. It checks grants again before dispatch. Credentials, prompts and repositories are excluded from the retry record. The current Antigravity keyring account cannot be reliably identified, so that sign-in mode requires a new separately approved run. API credentials are never fingerprinted. A recipient fingerprint identifies the configured destination, model and login mode, and can include a stable account ID when the client supplies one.
+
+## Run without registering a project
+
+On macOS open **Settings → General → Allow all** and choose **Save Settings** at the top right or press **⌘S**. On Linux open **Preferences → Edit preferences → Allow all** and save. Update the panel and MCP server together. Open a new chat after upgrading so the host sees the updated commands.
+
+This switch starts off. While on, every connected host can use any configured worker on an enabled route, including integrations added later. It overrides project rules and account pins, even on restricted projects. **Workers can send task text and code to their providers.** Check the account, quota and file scope in the preview. Use a narrow folder or paste just the code you want to share.
+
+| What to ask in chat | What reviewers receive |
+|---|---|
+| `$work-mixed Review the snippet below without reading local files.` | The text supplied in the task and an empty workspace. |
+| `$work-mixed Review all the code in /path/to/sample.` | A filtered copy of the selected folder. The review shows all included files as additions. |
+| `$work-mixed Review changes in /path/to/repo against HEAD.` | The filtered Git checkout and its changes, even when the repo has never been added to Projects. |
+
+Investigations and implementation also work in these locations. With no files, implementation starts from an empty tree. Workers return patches and the host decides where to apply them. A folder can sit inside a larger checkout. Only its subtree is copied. A plain folder needs no Git initialization. The engine still uses the Git executable for its private index and honors `.gitignore` and [snapshot filters](#boundaries). Choose a specific code folder. The home directory, known sign-in stores, worker directories and bare Git repositories are excluded.
+
+Turn the switch off and save to restore the saved rules. Editing project permissions while the switch is on updates those rules. Turning it off invalidates Allow all previews and queued launches, even if you enable it again. Running workers can finish. Each host sees its own Allow all runs while it has access. The local Activity panel keeps the history. Managed workflows still require their own project grants and approval.
+
+When you enable the switch, Agent Routes updates generated route skills and leaves customized skills intact. If your own instructions still require a Git root, use `project=""` for pasted code or an absolute folder for local files when `routes_list` reports `allow_all=true`.
 
 ## Preview and restrict a project
 

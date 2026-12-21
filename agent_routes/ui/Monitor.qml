@@ -7,6 +7,7 @@ Item {
     objectName: "monitor"
     required property var app
     readonly property var rows: app.workers
+    readonly property bool allowAll: app.cfg.allow_all === true
     property string selection: ""
     property int inspectRevision: 0
     property string findingIssue: ""
@@ -239,13 +240,15 @@ Item {
             Type {
                 width: parent.width; color: Skin.quiet; wrapMode: Text.Wrap
                 lineHeight: 1.4
-                text: Skin.t("Choose a repository in Projects, then call a route by name from a connected host.")
+                text: view.allowAll
+                    ? Skin.t("Call a route by name from a connected host in any folder, or run without files.")
+                    : Skin.t("Choose a repository in Projects, then call a route by name from a connected host.")
             }
             Type {
                 width: parent.width; mono: true; color: Skin.accent; wrapMode: Text.Wrap
                 text: Object.keys(view.app.cfg.routes).filter(k=>view.app.cfg.routes[k].enabled).map(k=>"$"+k).join("    ")
             }
-            Button { text: Skin.t("Open projects"); onClicked: view.app.page = 3 }
+            Button { visible: !view.allowAll; text: Skin.t("Open projects"); onClicked: view.app.page = 3 }
         }
         Item {
             id: sheet

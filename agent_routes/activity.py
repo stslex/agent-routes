@@ -58,7 +58,7 @@ def short_label(value):
 
 
 def identity(run, worker):
-    project = basename(run.get("project"))
+    project = "No files" if run.get("source") == "prompt" else basename(run.get("project"))
     fallback = f"{PHASE.get(run['phase'], 'Task')} · {run['id'][:6]}"
     return {"project": project, "task": short_label(worker.get("task")) or fallback}
 

@@ -47,8 +47,10 @@ def record(info, spec, recipient, settings, batch: Path) -> dict:
     """Build an identity from canonical run info, a validated worker and its prepared batch."""
     project = info["project"]  # The launch resolves the project before storing run.json.
     route = settings.routes[info["route"]]
-    policy = settings.policies.get(project)
-    if policy is None:
+    policy = settings.policy_for(project)
+    if settings.allow_all:
+        grants = {"allow_all": settings.allow_all_session, "source": info.get("source", "git")}
+    elif policy is None:
         grants = {
             "agy": settings.projects.get(project),
             "access": sorted(set(settings.access.get(project, ()))),
@@ -103,10 +105,11 @@ def _problem(value):
         return "an unsupported version"
     if not _LABELS.keys() <= value.keys() or type(value["competing"]) is not bool:
         return "incomplete"
-    for field in _LABELS.keys() - _NULLABLE - {"competing"}:
+    for field in _LABELS.keys() - _NULLABLE - {"competing", "project"}:
         if not isinstance(value[field], str) or not value[field].strip():
             return "incomplete"
-    if not Path(value["project"]).is_absolute() or value["phase"] not in (
+    project = value["project"]
+    if not isinstance(project, str) or (project and not Path(project).is_absolute()) or value["phase"] not in (
         "implement", "investigate", "review"
     ):
         return "incomplete"
@@ -119,6 +122,8 @@ def _problem(value):
         role = value["review_role"]
         if role is not None and (not isinstance(role, str) or not role.strip()):
             return "incomplete"
+        if not project:
+            return "" if value["base_tree"] is value["diff_sha256"] is None else "incomplete"
         if not _valid_hex(_TREE, value["base_tree"]) or not _valid_hex(_SHA256, value["diff_sha256"]):
             return "incomplete"
     elif any(value[field] is not None for field in _NULLABLE):

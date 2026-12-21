@@ -11,7 +11,7 @@ import yaml
 from . import clients, config, discovery, nix_runtime, relay
 from .config import HOME
 from .discovery import binary
-from .workspace import PROJECT_ROOT
+from .workspace import LINUX_WORKER_PREFIX, PROJECT_ROOT
 
 REQUIRED_TOOLS = ("bwrap", "socat", "xdg-dbus-proxy")
 # Each relayed worker has its own loopback namespace.
@@ -146,7 +146,7 @@ async def antigravity(directory, stack):
 async def launch(job, target, level, editable, emit, *, credentials=None):
     with ExitStack() as stack:
         directory = Path(
-            stack.enter_context(tempfile.TemporaryDirectory(prefix="routes-", dir="/tmp"))
+            stack.enter_context(tempfile.TemporaryDirectory(prefix=LINUX_WORKER_PREFIX, dir="/tmp"))
         )
         args = [
             binary("bwrap"),

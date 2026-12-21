@@ -30,8 +30,12 @@ def preview(project, route, host, phase, *, catalog=None, members=None):
         settings = config.load()
     except (OSError, ValueError):
         return {"allowed": False, "summary": "Cannot read project settings. Check the configuration."}
-    if catalog is not None and settings != catalog:
-        return {"allowed": False, "summary": "Settings changed. Reload before checking this route."}
+    if catalog is not None:
+        if settings != catalog:
+            return {"allowed": False, "summary": "Settings changed. Reload before checking this route."}
+        # The project editor explicitly previews saved permissions. The CLI
+        # and MCP preview the effective access for an actual launch.
+        settings = settings.saved_grants()
     selected = settings.routes.get(route)
     if not selected or phase not in jobs.TASK_LABELS:
         return {"allowed": False, "summary": "Choose a saved route and phase."}
@@ -166,6 +170,8 @@ def update_entry(values, group, key, operation, data):
     if group == "preferences":
         for field in ("tray", "name", "timeout_minutes"):
             values[field] = data[field]
+        if "allow_all" in data:
+            values["allow_all"] = data["allow_all"]
         return
     entries = values[group]
     if operation == "add" and key in entries:

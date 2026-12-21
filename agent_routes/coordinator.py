@@ -262,7 +262,7 @@ def local(project, action, data):
                 for a in journal["attempts"]
             ],
         }
-    settings = config.load()
+    settings = config.load().saved_grants()
     if project not in settings.projects:
         raise ValueError("Register the exact Git root under Projects first.")
     if action == "import":

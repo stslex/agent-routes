@@ -128,7 +128,7 @@ class Duplicate(Error):
 
 def check(project, journal, node, key, words, version, *, renew=False, goal=None):
     for run in history.scan():
-        if run and run["project"] == project and "managed" not in run and not run["finished"]:
+        if run and run.get("checkout", run["project"]) == project and "managed" not in run and not run["finished"]:
             raise Error("Wait for the existing ordinary run to finish.")
     previous = None
     same_task = None

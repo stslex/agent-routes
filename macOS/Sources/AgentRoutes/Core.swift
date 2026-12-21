@@ -161,6 +161,11 @@ struct Catalog: Codable, Equatable {
     var access: [String: [String]] = [:]
     var policies: [String: ProjectPolicy] = [:]
     var grant_groups: [String: ProjectPolicy]?
+    var allow_all: Bool?
+    var allowAll: Bool {
+        get { allow_all == true }
+        set { allow_all = newValue }
+    }
     var timeout_minutes = 30
     var tray = true
 }

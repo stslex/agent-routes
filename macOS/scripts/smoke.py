@@ -24,7 +24,10 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++)
         if (strcmp(argv[i], "fixture-fail") == 0) return 6;
     if (strstr(input, "please wait")) sleep(60);
-    if (strstr(input, "review fixture")) {
+    if (strstr(input, "snippet fixture")) {
+        if (access(".agent-routes.diff", F_OK) == 0 || access("file.txt", F_OK) == 0 ||
+            !strstr(input, "No local files")) return 7;
+    } else if (strstr(input, "review fixture")) {
         if (access(".agent-routes.diff", R_OK) || fopen("file.txt", "a")) return 4;
     } else {
         FILE *out = fopen("file.txt", "w");
@@ -168,6 +171,39 @@ def retry_failed_reviewer(tool, project):
     assert child["count"] == 1 and child["workers"][0]["integration"] == "fail"
     assert finish(tool, child)["workers"][0]["state"] == "failed"
     assert tool("status", run_id=parent["id"]) == original
+
+
+def allow_all(tool, env, home):
+    """Toggle the packaged panel setting in a disposable home with a running MCP host."""
+    def save(enabled):
+        requests = [{"action": "load"}, {"action": "save", "edit": {
+            "group": "preferences", "key": "", "operation": "edit",
+            "data": {"name": "Agent Routes", "timeout_minutes": 30, "tray": False, "allow_all": enabled},
+        }}]
+        result = subprocess.check_output(
+            [CLI, "_panel"], env=env, cwd="/", text=True, timeout=20,
+            input="".join(json.dumps(request) + "\n" for request in requests),
+        )
+        before, after = [json.loads(row)["value"] for row in result.splitlines()]
+        assert after == {**before, "allow_all": enabled}
+        assert tool("list")["allow_all"] is enabled
+
+    folder = home / "External"
+    folder.mkdir()
+    (folder / "file.txt").write_text("outside Git\n")
+    (folder / ".env").write_text("private")
+    args = {"route": "team", "phase": "review", "members": ["other"]}
+    save(True)
+    for path, goal in (("", "snippet fixture"), (str(folder), "review fixture")):
+        request = dict(args, project=path, tasks=[{"goal": goal}])
+        preview = tool("preview", **request)
+        assert preview["allowed"] and preview["allow_all"], preview
+        batch = finish(tool, tool("start", **request, preview_id=preview["preview_id"]))
+        assert batch["completed"] == 1 and batch["project"] == path, batch
+        assert bool(batch.get("diff_bytes")) == bool(path)
+    assert not (folder / ".git").exists()
+    save(False)
+    assert not tool("preview", **request)["allowed"]
 
 
 def main(home):
@@ -316,15 +352,16 @@ def main(home):
         queued_review(tool, project, members)
         assert source.read_text() == "dirty\n"
         retry_failed_reviewer(tool, project)
+        allow_all(tool, env, home)
         proc.stdin.close()
         assert proc.wait(timeout=10) == 0
     assert json.loads(run(CLI, "bar", "--details"))["active"] == 0
     usage = json.loads(run(CLI, "analytics", "--json"))
     assert usage["routes"]["test"]["runs"] == 3
     assert usage["routes"]["pair"]["runs"] == 2
-    assert usage["routes"]["team"]["workers"] == 3
+    assert usage["routes"]["team"]["workers"] == 5
     assert usage["integrations"]["test"]["unscored_reports"] == 3
-    print("Bundled MCP passed registration, implementation, review, member selection, cancellation and retry.")
+    print("Bundled MCP passed registration, implementation, review, member selection, cancellation, retry and Allow all.")
 
 
 if __name__ == "__main__":

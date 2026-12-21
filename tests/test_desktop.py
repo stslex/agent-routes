@@ -10,7 +10,56 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_routes import config, history, jobs
+from agent_routes import config, history, jobs, panel
+
+
+class PreferencesSaveTest(unittest.TestCase):
+    def setUp(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.multiple(config, HOME=home, CONFIG=home / "config.json"))
+        self.project = str(home / "project")
+        self.settings = config.defaults()
+        self.settings.projects[self.project] = False
+        self.settings.access[self.project] = ["opencode"]
+        self.settings.policies[self.project] = config.ProjectPolicy(
+            hosts=["codex"], workers={"neon": "0" * 64}
+        )
+        config.save(self.settings)
+        self.data = {"name": "Routes", "timeout_minutes": 45, "tray": False}
+
+    def test_allow_all_save_preserves_grants_and_older_preferences_edits(self):
+        self.assertFalse(config.load().allow_all)
+        enabled = panel.save(
+            self.settings, "preferences", "", "edit", {**self.data, "allow_all": True}
+        )
+        self.assertTrue(config.load().allow_all)
+
+        legacy = panel.save(
+            enabled, "preferences", "", "edit", {**self.data, "name": "Renamed"}
+        )
+        self.assertTrue(config.load().allow_all)
+        self.assertEqual(config.load().name, "Renamed")
+        self.assertEqual(config.load().timeout_minutes, 45)
+        self.assertFalse(config.load().tray)
+
+        disabled = panel.save(
+            legacy, "preferences", "", "edit", {**self.data, "allow_all": False}
+        )
+        self.assertFalse(config.load().allow_all)
+        for saved in (enabled, legacy, disabled, config.load()):
+            self.assertEqual(saved.projects, self.settings.projects)
+            self.assertEqual(saved.access, self.settings.access)
+            self.assertEqual(saved.policies, self.settings.policies)
+
+    def test_allow_all_save_rejects_non_booleans(self):
+        from pydantic import ValidationError
+
+        for value in ("true", "false", 1, 0, None):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                panel.save(
+                    self.settings, "preferences", "", "edit", {**self.data, "allow_all": value}
+                )
+        self.assertEqual(config.load(), self.settings)
 
 
 @unittest.skipUnless(importlib.util.find_spec("PySide6"), "desktop extra required")
@@ -49,6 +98,33 @@ class PanelTest(unittest.TestCase):
         self.slug = self.editor.findChild(QObject, "slug")
         self.label = self.editor.findChild(QObject, "label")
         self.app.processEvents()
+
+    def test_allow_all_toggle_updates_projects_with_no_saved_projects(self):
+        self.click("nav-preferences")
+        self.click("library-add")
+        toggle = self.find_item("allow-all", self.editor)
+        self.assertFalse(toggle.property("checked"))
+        self.click_in_form("allow-all")
+        self.assertTrue(toggle.property("checked"))
+        self.assertFalse(config.load().allow_all)
+        self.click("editor-save")
+        self.assertTrue(config.load().allow_all)
+        self.assertEqual(self.find_item("library-value-preferences-allow_all").property("text"), "On")
+
+        self.click("nav-projects")
+        self.assertEqual(config.load().projects, {})
+        intro = self.find_item("library-intro")
+        self.assertTrue(intro.isVisible())
+        self.assertIn("Allow all is on.", intro.property("text"))
+
+        self.click("nav-preferences")
+        self.click("library-add")
+        self.assertTrue(toggle.property("checked"))
+        self.click_in_form("allow-all")
+        self.click("editor-save")
+        self.assertFalse(config.load().allow_all)
+        self.click("nav-projects")
+        self.assertIn("Register the exact Git root", intro.property("text"))
 
     def test_model_picker_reuses_listing_and_tracks_palette(self):
         from PySide6.QtCore import QObject, Qt

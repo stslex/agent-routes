@@ -2,6 +2,27 @@ import XCTest
 @testable import AgentRoutes
 
 final class AppTests: XCTestCase {
+    func testAllowAllRoundTripWithLegacyCatalog() throws {
+        let decoder = JSONDecoder(), encoder = JSONEncoder()
+        var saved = Catalog()
+        saved.projects["/example"] = false
+        saved.policies["/example"] = ProjectPolicy(hosts: [], workers: ["test": "pin"])
+        var draft = try decoder.decode(Catalog.self, from: encoder.encode(saved))
+        XCTAssertFalse(draft.allowAll)
+        XCTAssertNil(draft.allow_all)
+        for enabled in [true, false] {
+            draft.allowAll = enabled
+            let data = try encoder.encode(draft)
+            let payload = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(payload["allow_all"] as? Bool, enabled)
+            let decoded = try decoder.decode(Catalog.self, from: data)
+            XCTAssertEqual(decoded.allowAll, enabled)
+            XCTAssertEqual(decoded.projects, saved.projects)
+            XCTAssertEqual(decoded.policies, saved.policies)
+        }
+        XCTAssertEqual(InterfaceCatalog.shared.ru["Allow all"], "Разрешить всё")
+    }
+
     let emptyDigest = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     func testHermesCodexOptIn() throws {
         let legacy = Data("""

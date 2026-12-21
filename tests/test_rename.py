@@ -193,6 +193,32 @@ class RenameTest(unittest.TestCase):
             config.sync_skills()
         self.assertEqual(skill.read_bytes(), edited)
 
+    def test_enabling_allow_all_updates_existing_git_only_instructions(self):
+        skill = self.skills / "work-glm/SKILL.md"
+        config.atomic(skill, config._skill_text("work-glm", locations=False))
+        custom = self.skills / "work-neon/SKILL.md"
+        edited = config._skill_text("work-neon") + b"\nKeep this note\n"
+        config.atomic(custom, edited)
+        updated = self.settings.model_copy(update={"allow_all": True})
+        config.save_catalog(updated, self.settings)
+        self.assertIn("allow_all=true", skill.read_text())
+        self.assertIn('project=""', skill.read_text())
+        self.assertEqual(custom.read_bytes(), edited)
+        with self.assertRaisesRegex(ValueError, "edited skill"):
+            config.sync_skills()
+        config.save_catalog(self.settings, updated)
+        self.assertFalse(config.load().allow_all)
+
+    def test_revoking_allow_all_works_even_with_a_broken_command(self):
+        updated = self.settings.model_copy(update={"allow_all": True})
+        config.save_catalog(updated, self.settings)
+        skill = self.skills / "work-glm/SKILL.md"
+        skill.unlink()
+        self.assertTrue((skill.parent / "agents/openai.yaml").is_file())
+        config.save_catalog(self.settings, updated)
+        self.assertFalse(config.load().allow_all)
+        self.assertFalse(skill.exists())
+
     def test_manual_policy_upgrades_compact_skill_and_protects_manual_edits(self):
         skill = self.skills / "work-glm/SKILL.md"
         old = config._skill_text("work-glm", policy=False)

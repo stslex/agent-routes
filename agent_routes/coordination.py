@@ -212,6 +212,7 @@ def _template(project, policy):
 
 
 def seal(settings, project, policy, *, resolved=None, labels=None, graph=None, approved=None):
+    settings = settings.saved_grants()
     if not settings.host_allowed(project, "codex") or str(Path(project).resolve()) != project:
         raise Error("Choose a registered canonical root and grant Codex access.")
     routes = {}
@@ -288,7 +289,7 @@ def _access(project, host, workflow=None, *, resolved=None, approved=None):
     policy = Policy.model_validate(data["policy"])
     if data["paused"] or (workflow and policy.workflow and workflow != policy.workflow):
         raise Error("Coordination paused or outside the approved workflow.")
-    settings = config.load()
+    settings = config.load().saved_grants()
     graph = _template(project, policy)
     if data["stamp"] != seal(settings, project, policy, resolved=resolved, graph=graph, approved=approved):
         raise Error("Policy, route, recipient or grants changed. Renew local consent.")

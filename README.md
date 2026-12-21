@@ -43,10 +43,12 @@ For system prerequisites, a Python installation or a persistent launcher, see [L
 
 This example uses Codex as both the chat host and a separate worker. The route IDs below are examples you create. Existing users can edit a saved route instead.
 
+**Working across projects?** [Allow all](docs/GUIDE.md#run-without-registering-a-project) in Settings (Linux Preferences) lets you skip step 3. Use a Git checkout, a folder without Git or a snippet from chat. While enabled, every connected host can send code to any configured worker on an enabled route, including for previously restricted projects.
+
 1. **Integrations** — Add a Codex worker. Check `codex login status`. [Choose a default model](docs/GUIDE.md#choose-a-model), leave it blank until you edit a route or workflow, or check **Let the host choose model and effort**.
 2. **Routes** — Create `work-solo`, add your Codex integration, set the concurrent worker limit to **1**, enable and save. Use **Sync Route Skills** on macOS or `agent-routes sync` on Linux to refresh commands in `~/.agents/skills`.
 3. **Projects** — Add the exact Git root you want to review. The default policy allows the Codex host. Enable **Codex · OpenAI** for the worker. Save, reopen the project and use **Check route** with `work-solo` and the review phase. [Restricted projects](docs/GUIDE.md#preview-and-restrict-a-project) need individual host and integration grants.
-4. **MCP Hosts** — Choose **Install MCP** for Codex. Start a fresh chat in that project. Installing MCP leaves project grants unchanged.
+4. **MCP Hosts** — Choose **Install MCP** for Codex. Start a fresh chat. The new host follows the current access mode, including **Allow all**.
 5. With uncommitted changes, ask the host to preview the review. For committed changes on a branch, replace `HEAD` with the intended base, such as `origin/main`.
 
 ```text
@@ -58,7 +60,7 @@ Show me the recipient, account, model and scope before starting.
 
 ## Run three reviewers in two slots
 
-In **Integrations**, configure the following workers. Check their grants in **Projects** before starting the route.
+In **Integrations**, configure the following workers. The project grants below apply when **Allow all** is off.
 
 | Worker | Account and project access |
 | --- | --- |
@@ -105,7 +107,7 @@ The host can [select members per call](docs/GUIDE.md#let-the-host-choose-workers
 | --- | --- |
 | Command missing in chat | Enable the route, sync skills and start a fresh chat. Check `agent-routes hosts` for a stale or conflicting registration. |
 | MCP stopped after moving the Mac app | Check the [installed command](docs/MACOS.md#window-and-background-behavior). For a system install it is `/Applications/Agent Routes.app/Contents/Resources/engine/agent-routes` with argument `mcp` for Codex. Restart the host. |
-| Preview blocked | Check the Git root, host grant, worker grant, login and effort. Use `agent-routes doctor` and the project’s route preview. |
+| Preview blocked | Check the selected folder, login and effort. With **Allow all** off, check the exact Git root and project grants too. Use `agent-routes doctor` and the route preview. |
 | A worker is waiting | Check other runs of the same route. Waiting time is excluded from execution timeout. Avoid submitting a duplicate. |
 | One reviewer failed | Inspect the unlocked reports and [retry the eligible worker](docs/GUIDE.md#retry-one-worker) after checking possible charges. |
 

@@ -23,7 +23,9 @@ Item {
         }
         Type {
             y: 70; width: parent.width; color: Skin.quiet; wrapMode: Text.Wrap
-            text: Skin.t("Start a route from a chat in these apps. Installation adds a local MCP server. Choose repository access in Projects.")
+            text: hosts.app.cfg.allow_all
+                ? Skin.t("Allow all is on. Route commands ignore project rules and account restrictions.")
+                : Skin.t("Start a route from a chat in these apps. Installation adds a local MCP server. Choose repository access in Projects.")
             lineHeight: 1.26
         }
     }

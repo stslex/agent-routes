@@ -19,7 +19,6 @@ from . import (
     jobs,
     permissions,
     sandbox,
-    workspace,
 )
 
 INVALID = "Cannot verify the original assignment. Start a new run with separate approval."
@@ -66,7 +65,7 @@ def describe(run, number):
         if isinstance(receipt, dict) and receipt.get("pending"):
             return "Retry creation is pending. Reuse the same confirmation in the original host if interrupted."
         return "A retry was already requested. Check Activity for the separate attempt."
-    scope = "filtered snapshot and full review diff" if run["phase"] == "review" else "filtered snapshot"
+    scope = jobs.read_scope(run.get("source"), run["phase"], run["base"])
     diagnostic = f"{worker['error']}\n" if worker.get("provider_diagnostic") and worker.get("error") else ""
     return (
         f"{diagnostic}{worker['name']} · {saved['integration']} · {saved['model']} · {saved['effort']}\n"
@@ -122,7 +121,7 @@ def _check(run, saved, task, batch, *, prepare=False):
 def _rebuild(run, saved, task):
     with tempfile.TemporaryDirectory() as temp:
         batch = Path(temp).resolve()
-        workspace.prepare(batch, Path(run["project"]), run["base"])
+        jobs.prepare_snapshot(batch, run)
         return _check(run, saved, task, batch)
 
 
@@ -199,7 +198,7 @@ def preview(run_id, worker, task, *, host="codex"):
             "parent_run": run_id, "parent_worker": worker, "name": run["workers"][worker - 1]["name"],
             "recipient_id": saved["recipient_fingerprint"][:12], "quota": "Unknown",
             "network": recipients[saved["integration"]].network,
-            "read_scope": "Filtered repository snapshot" + (" and full diff" if run["phase"] == "review" else ""),
+            "read_scope": jobs.read_scope(run.get("source"), run["phase"], run["base"]),
             "paths": task.paths,
             **{k: saved[k] for k in ("project", "host", "phase", "integration", "auth", "budget",
                                        "model", "effort", "review_role", "review_policy")},
@@ -230,9 +229,9 @@ def confirm(run_id, worker, task, preview_id, *, host="codex", confirmed=False):
             config.write_json(receipt, {"child": child, "pending": True})
             parent = {"parent_run": run_id, "parent_worker": worker, "attempt": run.get("attempt", 1) + 1}
             try:
-                return jobs.enqueue(settings, Path(run["project"]), run["route"], run["phase"], [spec],
+                return jobs.enqueue(settings, jobs._root(run["project"]), run["route"], run["phase"], [spec],
                                     recipients, permissions.digest(saved), host, run["base"], run["competing"],
-                                    run_id=child, parent=parent)
+                                    run_id=child, parent=parent, source=run.get("source"))
             except ERRORS:
                 _existing_child(folder)
                 raise

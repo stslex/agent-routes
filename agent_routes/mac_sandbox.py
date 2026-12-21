@@ -339,7 +339,7 @@ async def launch(job, target, level, editable, emit, *, credentials=None):
     with ExitStack() as stack:
         root = Path(
             stack.enter_context(
-                tempfile.TemporaryDirectory(dir="/private/tmp", prefix="ar-")
+                tempfile.TemporaryDirectory(dir="/private/tmp", prefix=workspace.MAC_WORKER_PREFIX)
             )
         )
         home = root / "home"

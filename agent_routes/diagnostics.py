@@ -125,13 +125,17 @@ def _auth(add, target, platform):
 
 
 def _grants(add, settings, integration, project, host):
+    if settings.allow_all and (project is None or settings.project_allowed(project)):
+        for check in ("host_grant", "recipient_grant"):
+            add(check, "ok", "Allow all is on for ordinary routes.")
+        return
     if project is None:
         for check in ("host_grant", "recipient_grant"):
             add(check, "unchecked", "No project selected.", "Choose a saved project.")
         return
     if isinstance(project, Path):
         project = str(project)
-    if not isinstance(project, str) or project not in settings.projects:
+    if not isinstance(project, str) or not settings.project_allowed(project):
         for check in ("host_grant", "recipient_grant"):
             add(check, "missing", "The selected project is absent from saved settings.",
                 "Choose a saved project root.")

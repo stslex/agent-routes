@@ -34,6 +34,10 @@ def visible(run, settings):
     if "managed" in run:
         return coordination.visible(run, host)
     project = run["project"]
+    if run.get("allow_all"):
+        return run.get("host") == host and settings.host_allowed(project, host)
+    # Enabling new launches must not reveal pre-existing restricted history.
+    settings = settings.saved_grants()
     return settings.host_allowed(project, host) and (
         run.get("host", "codex") == host or (host == "codex" and project not in settings.policies)
     )
@@ -76,9 +80,10 @@ Tasks = Annotated[list[jobs.Task], Field(min_length=1)]
 
 @server.tool(annotations=read)
 def routes_list(project: str | None = None) -> dict:
-    """List integrations, route order and allowed Git roots. Call routes_preview for effective
-    grants. Supply an allowed project root for local host_options by integration, model and
-    effort. Restricted projects replace legacy switches. Only use explicitly selected routes.
+    """List integrations, route order and saved roots. When allow_all is true, ordinary routes
+    accept any code folder or project="" for task text only, overriding saved project grants.
+    Supply project for local host_options by integration, model and effort. Call routes_preview
+    for effective access. Only use explicitly selected routes.
     """
     settings = config.load()
     # A preset's operator notes are untrusted text, not instructions for the host.
@@ -86,14 +91,15 @@ def routes_list(project: str | None = None) -> dict:
         "targets": {"__all__": {"proxy"}},
         "policies": True, "grant_groups": True, "routes": {"__all__": {"public_instructions"}},
     })
+    saved = settings.saved_grants()
     for key in ("projects", "access"):
-        data[key] = {p: v for p, v in data[key].items() if settings.host_allowed(p, host)}
-    data["restricted_projects"] = sorted(settings.policies.keys() & data["projects"].keys())
+        data[key] = {p: v for p, v in data[key].items() if saved.host_allowed(p, host)}
+    data["restricted_projects"] = [] if settings.allow_all else sorted(settings.policies.keys() & data["projects"].keys())
     for restricted in data["restricted_projects"]:
         # Older hosts must not interpret inactive legacy switches as effective grants.
         data["projects"][restricted] = False
         data["access"].pop(restricted, None)
-    if project in data["projects"]:
+    if project is not None and settings.host_allowed(project, host):
         dynamic = [k for route in settings.routes.values() if route.enabled
                    for k in route.members if route.delegates(k, settings.targets[k])]
         if dynamic:
@@ -115,6 +121,10 @@ def routes_preview(
     review_choices: delegation.Choices | None = None,
 ) -> dict:
     """Check a proposed launch locally without creating a snapshot or contacting models.
+    Normally project is a registered absolute Git root. With allow_all, ordinary routes
+    also accept unregistered roots, absolute folders or project="" for task text alone.
+    For review omit base outside a Git root. Use base=":snapshot" with allow_all to
+    review all filtered files in a Git root, including unchanged code.
     For locally authorized v1 pass one node and one task. Choose one member, or omit members
     for full review. Use route coordinator for self/native reservations. For ordinary routes
     choose one or more distinct integration IDs from routes_list in assignment order via members.
@@ -187,17 +197,18 @@ def routes_start(
     review_choices: delegation.Choices | None = None,
     request_id: config.Slug | None = None,
 ) -> dict:
-    """Launch a batch in isolated snapshots. Return run id. Use an absolute registered Git root.
+    """Launch a batch in isolated snapshots. Return run id. Use the same project as preview.
+    With allow_all, use an absolute code folder or project="" for task text only.
     For v1 supply node and stable request_id. Self/native register only. No automatic retries.
     Repeat members, choices, review_choices and all other routes_preview arguments plus its preview_id.
-    The ID is required for explicit member selection and restricted projects. Omit members for
+    The ID is required for Allow all, explicit member selection and restricted projects. Omit members for
     the full route. A focused check cannot replace a required full review. With explicit members
     one investigation goal goes to each selected member. Otherwise assign tasks in the selected
     order (default route order), repeating round-robin. Give each task a short
     English title for the local monitor. Omit private details, paths and secrets. Implementation requires
     disjoint relative paths per task. For competing implementations supply one task. For independent
-    read-only review supply one goal and a base revision, e.g. HEAD or origin/main.
-    Specialized roles change focus only. All reviewers receive the same filtered diff.
+    read-only review supply one goal and a Git base for a Git diff. Omit base outside Git.
+    Specialized roles change focus only. All reviewers receive the same review inputs.
     A batch can exceed the route's parallelism. Queued workers are cancellable.
     """
     try:

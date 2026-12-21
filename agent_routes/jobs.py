@@ -70,7 +70,7 @@ def task_label(phase, task, project=None):
     for raw in task.get("paths", []):
         if raw.endswith(("/", "\\")):
             continue
-        if project is not None and (project / raw).is_dir():
+        if project and (project / raw).is_dir():
             continue
         name = Path(raw.replace("\\", "/")).name
         if name and name not in (".", ".."):
@@ -81,7 +81,7 @@ def task_label(phase, task, project=None):
 
 
 def _assign(settings, project, route, phase, tasks, competing, *, members=None, prepare=False):
-    if str(project) not in settings.projects:
+    if not settings.project_allowed(str(project)):
         raise permissions.PlanError("Add this exact repository in Agent Routes → Projects")
     r = settings.routes.get(route)
     if not r or not r.enabled:
@@ -155,17 +155,51 @@ def _check_preview(expected, current):
     raise permissions.PlanError(f"Plan changed ({', '.join(changes) or 'invalid ID'}). Call routes_preview again.")
 
 
+def _require_host(settings, project, host):
+    if settings.host_allowed(project, host):
+        return
+    if project == "":
+        raise permissions.PlanError("For tasks without local files, enable Allow all in Settings.")
+    if project not in settings.projects:
+        raise permissions.PlanError("Add the Git root in Projects or enable Allow all in Settings.")
+    raise permissions.PlanError("This host has no access to the project. Check Projects.")
+
+
+def _checkout(project):
+    parent = workspace.containing_repo(Path(project))
+    if parent is None:
+        raise permissions.PlanError("The enclosing repository changed. Preview a new run.")
+    return str(parent)
+
+
 def _evaluate(settings, project, route, phase, tasks, base, competing, host, *, members=None, prepare=False,
               cancelled=None):
-    if not Path(project).is_absolute():
+    if project != "" and not Path(project).is_absolute():
         raise permissions.PlanError("Provide the absolute project root")
-    if phase == "review" and not base.strip():
-        raise permissions.PlanError("Supply the Git base for the review")
-    if not settings.host_allowed(project, host):
-        raise permissions.PlanError("This host has no access to the project. Check Projects.")
+    _require_host(settings, project, host)
+    source = None
+    if settings.allow_all:
+        try:
+            source = workspace.source_kind(project)
+        except (OSError, RuntimeError):
+            raise permissions.PlanError("Could not verify the selected folder.") from None
+        except ValueError as exc:
+            raise permissions.PlanError(str(exc)) from exc
+    if phase == "review":
+        if not base.strip():
+            raise permissions.PlanError("Supply the Git base for the review")
+        if source in ("folder", "subfolder", "prompt") and base not in ("HEAD", workspace.FULL_REVIEW):
+            raise permissions.PlanError("A Git base requires a Git root. Omit base to review the supplied code.")
+        if source is None and base == workspace.FULL_REVIEW:
+            raise permissions.PlanError("Whole snapshot reviews require Allow all.")
     specs, recipients = _assign(settings, project, route, phase, tasks, competing,
                                 members=members, prepare=prepare)
-    policy = settings.policies.get(project)
+    policy = settings.policy_for(project)
+    grants = policy.model_dump() if policy else None
+    if source:
+        grants = {"allow_all": settings.allow_all_session, "source": source}
+        if source == "subfolder":
+            grants["checkout"] = _checkout(project)
     # Separate digests explain stale previews without storing prompts or endpoint strings.
     request = [host, project, route, phase, competing, base if phase == "review" else None,
                [spec["task"] for spec in specs]]
@@ -179,14 +213,16 @@ def _evaluate(settings, project, route, phase, tasks, base, competing, host, *, 
         request,
         [settings.routes[route].model_dump(exclude={"public_instructions"}),
          [[spec["integration"], identity.target_inputs(spec["target"]), spec["level"]] for spec in specs]],
-        [policy.model_dump() if policy else None,
-         {k: item.fingerprint for k, item in recipients.items()} | (cancelled or {})],
+        [grants, {k: item.fingerprint for k, item in recipients.items()} | (cancelled or {})],
     )
     plan_id = ".".join(permissions.digest(section)[:32] for section in sections)
-    return specs, recipients, plan_id
+    return specs, recipients, plan_id, source
 
 
 def _root(project):
+    # The explicit empty string is a fileless request. Path("") means cwd.
+    if project == "":
+        return ""
     try:
         path = Path(project)
         if path.is_absolute():
@@ -194,6 +230,20 @@ def _root(project):
     except (ValueError, OSError, RuntimeError):
         pass
     raise permissions.PlanError("Provide the absolute project root")
+
+
+def read_scope(source, phase, base):
+    if source == "prompt":
+        return "Task text only. No local files."
+    folder = source in ("folder", "subfolder")
+    scope = ("Filtered folder snapshot respecting .gitignore" if folder else
+             "Filtered repository snapshot including non-ignored untracked files")
+    if phase == "review":
+        if folder or base == workspace.FULL_REVIEW:
+            scope += " · every reviewer sees all included files as additions against an empty tree"
+        else:
+            scope += " and the same full filtered diff for every reviewer"
+    return scope
 
 
 def _review_plan(settings, route, phase):
@@ -269,8 +319,8 @@ def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host=
         "route": route, "project": project, "phase": phase, "host": host,
         "workers": [], "count": 0, "blockers": [], "allowed": False, "preview_id": None,
         "quota": "Unknown", "competing": competing,
-        "read_scope": "Filtered repository snapshot including non-ignored untracked files"
-        + (" and the same full filtered diff for every reviewer" if phase == "review" else ""),
+        "allow_all": settings.allow_all,
+        "read_scope": read_scope("prompt" if project == "" else None, phase, base),
         "write_scope": "Private copy. Paths limit the accepted patch only."
         if phase == "implement" else "Read only",
         "review": "Review plan unavailable",
@@ -285,12 +335,14 @@ def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host=
             mode = response["review_mode"]
             if phase == "implement":
                 when = "Only on request" if response["review_policy"] == "manual" else "After implementation"
-                response["review"] = f"{when} · separate {mode} review · full filtered diff per reviewer"
+                inputs = "full filtered diff per reviewer" if project else "supply the resulting code"
+                response["review"] = f"{when} · separate {mode} review · {inputs}"
             elif phase == "review":
-                response["review"] = f"{mode.capitalize()} review · size measured at snapshot creation"
+                inputs = "size measured at snapshot creation" if project else "code in the task text"
+                response["review"] = f"{mode.capitalize()} review · {inputs}"
             else:
                 response["review"] = "No additional round"
-        specs, recipients, identity = _evaluate(
+        specs, recipients, identity, source = _evaluate(
             settings, project, route, phase, tasks, base, competing, host, members=members
         )
         sandbox.backend()
@@ -300,11 +352,14 @@ def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host=
     observed = dict(recipients)
     response["count"] = len(specs)
     response["project"] = project
+    if source:
+        response["source"] = source
+        response["read_scope"] = read_scope(source, phase, base)
     if members is not None:
         response["members"] = members
         if phase == "review" and len(members) < len(settings.routes[route].members):
             response["review"] += " · selected reviewers only, additional check"
-    if not (Path(project) / ".git").exists():
+    if not source and not (Path(project) / ".git").exists():
         response["blockers"].append("Choose an existing Git repository root.")
     elif phase == "implement":
         response["follow_up"] = _follow_up(
@@ -357,42 +412,47 @@ def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="c
           members=None, choices=None, review_choices=None):
     settings = config.load()
     project = _root(project)
-    if not settings.host_allowed(str(project), host):
-        raise permissions.PlanError("This host has no access to the project. Check Projects.")
+    _require_host(settings, str(project), host)
     settings = delegation.bind(settings, str(project), route, phase, members, choices, review_choices)
     if settings.routes[route]._choices and not preview_id:
         raise permissions.PlanError("For host choices call routes_preview and supply preview_id.")
-    jobs, recipients, identity = _evaluate(
+    jobs, recipients, identity, source = _evaluate(
         settings, str(project), route, phase, tasks, base, competing, host, members=members
     )
-    if str(project) in settings.policies and not preview_id:
+    if settings.allow_all and not preview_id:
+        raise permissions.PlanError("Allow all is on. Call routes_preview and supply preview_id.")
+    if settings.policy_for(str(project)) and not preview_id:
         raise permissions.PlanError("Restricted project. Call routes_preview and supply preview_id.")
     if members is not None and not preview_id:
         raise permissions.PlanError("For selected members call routes_preview and supply preview_id.")
     permissions.require(recipients, grants_only=preview_id is None)
     if preview_id is not None:
         _check_preview(preview_id, identity)
-        if not (project / ".git").exists():
+        if not source and not (project / ".git").exists():
             raise permissions.PlanError("Choose an existing Git repository root.")
     backend = sandbox.backend()  # Fail before persisting a task or creating a snapshot.
     if hasattr(backend, "preflight"):
         backend.preflight(jobs)
     return enqueue(settings, project, route, phase, jobs, recipients, identity, host, base, competing,
-                   members=members)
+                   members=members, source=source)
 
 
 def enqueue(settings, project, route, phase, jobs, recipients, plan_id, host, base, competing,
-            *, run_id=None, parent=None, members=None, managed=None, declaration=None):
+            *, run_id=None, parent=None, members=None, managed=None, declaration=None, source=None):
     if managed:
         return _publish(settings, project, route, phase, jobs, recipients, plan_id, host, base, competing,
-                        run_id, parent, members, managed, declaration)
-    with ownership.ordinary(str(project)):
+                        run_id, parent, members, managed, declaration, {})
+    scope = {"source": source, "allow_all": True} if source else {}
+    if source == "subfolder":
+        # Share the lock for the checkout while copying only the selected subtree.
+        scope["checkout"] = _checkout(project)
+    with ownership.ordinary(scope.get("checkout", str(project))):
         return _publish(settings, project, route, phase, jobs, recipients, plan_id, host, base, competing,
-                        run_id, parent, members, managed, declaration)
+                        run_id, parent, members, managed, declaration, scope)
 
 
 def _publish(settings, project, route, phase, jobs, recipients, plan_id, host, base, competing,
-             run_id, parent, members, managed, declaration):
+             run_id, parent, members, managed, declaration, scope):
     run_id = run_id or uuid.uuid4().hex[:16]
     batch = history.RUNS / run_id
     batch.mkdir(mode=0o700, parents=True)
@@ -443,6 +503,7 @@ def _publish(settings, project, route, phase, jobs, recipients, plan_id, host, b
             "route": route,
             "name": settings.routes[route].name,
             "project": str(project),
+            **scope,
             "phase": phase,
             "created": time.time(),
             "count": len(jobs),
@@ -672,6 +733,13 @@ def prompt(info, spec):
         "review": f"Read {workspace.worker_root.get()}/.agent-routes.diff and the source. Independently review the full change.",
         "investigate": "Read only. Diagnose the issue and provide evidence and a verification plan.",
     }
+    if info.get("source") == "prompt":
+        instructions["review"] = (
+            "Independently review the code supplied in the task text. No local files or diff are attached. "
+            'Use "snippet" as the relative path for code without a filename.'
+        )
+        if phase != "review":
+            instructions[phase] += " The workspace starts empty. Use the supplied task text."
     if phase == "review" and (role := spec.get("review_role")):
         instructions["review"] += (
             f" Your focus is {role}. {REVIEW_FOCUS[role]} Report serious issues outside your focus too."
@@ -685,7 +753,7 @@ def prompt(info, spec):
     if sys.platform == "darwin" and spec["target"]["kind"] == "codex":
         tools = (
             "Use the snapshot MCP list_files and read_file tools with relative paths. "
-            "Read applicable AGENTS.md files through snapshot before working. No shell. "
+            "Read applicable AGENTS.md files through snapshot if present. No shell. "
             + ("Use snapshot write_file for assigned edits. " if phase == "implement" else "")
         )
     return (
@@ -895,7 +963,7 @@ def _prepare_group(info, folders):
     # if its login has disappeared. Never exempt a live sibling using that ID.
     cancelled = {row["integration"]: row["recipient_fingerprint"] for row in saved
                  if row["integration"] not in needed and "recipient_fingerprint" in row}
-    specs, recipients, preview_id = _evaluate(
+    specs, recipients, preview_id, _ = _evaluate(
         settings, info["project"], info["route"], info["phase"], tasks,
         info["base"], info["competing"], info["host"], members=info.get("members"), prepare=True,
         cancelled=cancelled,
@@ -952,6 +1020,17 @@ async def _dispatch(batch, info, jobs, workers):
             await asyncio.gather(*active, return_exceptions=True)
 
 
+def prepare_snapshot(batch, info):
+    project = info["project"]
+    if source := info.get("source"):
+        if not config.load().allow_all or source != workspace.source_kind(project):
+            raise permissions.PlanError("Access or source changed. Preview a new run.")
+        if source == "subfolder" and _checkout(project) != info["checkout"]:
+            raise permissions.PlanError("The enclosing repository changed. Preview a new run.")
+        return workspace.prepare(batch, Path(project) if project else None, info["base"], source=source)
+    return workspace.prepare(batch, Path(project), info["base"])
+
+
 async def work(run_id):
     batch = directory(run_id)
     info = read_json(batch / "run.json")
@@ -975,7 +1054,7 @@ async def work(run_id):
                 for job in jobs:
                     event(job, "state", state="cancelled")
                 return
-            info["snapshot"] = workspace.prepare(batch, Path(info["project"]), info["base"])
+            info["snapshot"] = prepare_snapshot(batch, info)
             if info["phase"] == "review" and (diff := batch / "changes.diff").is_file():
                 info["diff_bytes"] = diff.stat().st_size
             write_json(batch / "run.json", info)

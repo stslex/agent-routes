@@ -92,10 +92,9 @@ final class PanelGeometryTests: XCTestCase {
 
 extension PanelGeometryTests {
     @MainActor
-    func testRealDashboardAndStatusButton() async throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["TEST_PANEL_UI"] == "1", let app = env["TEST_APP"] else {
-            throw XCTSkip("Set TEST_PANEL_UI and TEST_APP to measure the real popover.")
+    func testDashboardSettingsAndSidebar() async throws {
+        guard let app = ProcessInfo.processInfo.environment["TEST_APP"] else {
+            throw XCTSkip("Set TEST_APP to test the dashboard against the packaged engine.")
         }
         _ = NSApplication.shared
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -106,24 +105,87 @@ extension PanelGeometryTests {
             "HOME": home.path, "PATH": "/usr/bin:/bin", "XDG_STATE_HOME": home.path, "XDG_CONFIG_HOME": home.path
         ])
         let store = Store(engine: engine), updates = Updates()
-        await store.load()
-        XCTAssertTrue(store.hasCatalog)
         store.page = .preferences
         let window = PanelGeometry.dashboardWindow(Dashboard(store: store, updates: updates))
         window.setContentSize(NSSize(width: 930, height: 575))
-        window.orderFront(nil)
+        window.makeKeyAndOrderFront(nil)
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(350))
         let original = window.frame
-        for page in [Page.activity, .routes, .preferences, .activity] {
+        let layout = window.contentLayoutRect
+        func descendants<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+            view.subviews.compactMap { $0 as? T } + view.subviews.flatMap { descendants(type, in: $0) }
+        }
+        let content = try XCTUnwrap(window.contentView)
+        func sidebar() throws -> NSTableView {
+            try XCTUnwrap(descendants(NSTableView.self, in: content)
+                .filter { $0.selectedRow >= 0 }
+                .min { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX })
+        }
+        let initialSidebar = try sidebar()
+        let settingsRow = initialSidebar.selectedRow
+        let settingsFrame = initialSidebar.convert(initialSidebar.rect(ofRow: settingsRow), to: nil)
+
+        XCTAssertFalse(store.hasCatalog)
+        XCTAssertEqual(window.toolbar?.isVisible, true)
+        await store.load()
+        XCTAssertTrue(store.hasCatalog)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(window.contentLayoutRect, layout)
+
+        // Locate the bound control by its response to a catalog change, without
+        // relying on its title, position, or the user's login item status.
+        let switches = descendants(NSSwitch.self, in: content)
+        let initiallyOff = switches.filter { $0.state == .off }
+        store.catalog.allowAll = true
+        try await Task.sleep(for: .milliseconds(200))
+        let changed = initiallyOff.filter { $0.state == .on }
+        let toggle = try XCTUnwrap(changed.count == 1 ? changed.first : nil)
+        store.catalog.allowAll = false
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(toggle.state, .off)
+        toggle.performClick(nil)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(toggle.state, .on)
+        XCTAssertFalse(store.catalog.allowAll)
+        let save = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "s",
+            charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1))
+        XCTAssertTrue(window.performKeyEquivalent(with: save))
+        for _ in 0..<100 {
+            if store.notice != nil || store.issue != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(store.issue)
+        XCTAssertTrue(store.catalog.allowAll)
+        await store.load()
+        XCTAssertTrue(store.loaded)
+        XCTAssertNil(store.issue)
+        XCTAssertTrue(store.catalog.allowAll)
+        store.notice = nil
+
+        for page in [Page.activity, .routes, .targets, .preferences, .projects, .hosts, .preferences, .activity] {
             store.page = page
             try await Task.sleep(for: .milliseconds(350))
             XCTAssertEqual(window.frame, original)
             XCTAssertEqual(window.frame.height, 575, accuracy: 1)
-            XCTAssertEqual(window.title, page.rawValue)
-            if page == .routes { XCTAssertNotNil(window.toolbar) }
+            XCTAssertEqual(window.title, ui(page.rawValue))
+            // Removing the unified toolbar shifts every sidebar row without resizing the window.
+            XCTAssertEqual(window.toolbar?.isVisible, true, page.rawValue)
+            XCTAssertEqual(window.contentLayoutRect, layout, page.rawValue)
+            let list = try sidebar()
+            XCTAssertEqual(list.convert(list.rect(ofRow: settingsRow), to: nil), settingsFrame, page.rawValue)
+            if page == .preferences { XCTAssertEqual(list.selectedRow, settingsRow) }
         }
+    }
 
+    @MainActor
+    func testRealStatusButton() async throws {
+        guard ProcessInfo.processInfo.environment["TEST_PANEL_UI"] == "1" else {
+            throw XCTSkip("Set TEST_PANEL_UI to measure the real popover.")
+        }
+        _ = NSApplication.shared
+        let store = Store(), updates = Updates()
         func sample(_ index: Int, state: String) throws -> Worker {
             let live = state != "done"
             let row = """

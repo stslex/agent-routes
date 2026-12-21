@@ -37,6 +37,11 @@ struct Dashboard: View {
             Group {
                 if !store.hasCatalog && store.page != .activity {
                     ContentUnavailableView(ui("Connecting to the local engine"), systemImage: "ellipsis.circle")
+                        .toolbar {
+                            Button(ui("Reload Settings"), systemImage: "arrow.clockwise") {
+                                Task { await store.load() }
+                            }
+                        }
                 } else {
                     switch store.page {
                     case .activity: Activity(store: store)
@@ -142,7 +147,11 @@ struct Activity: View {
             VStack(spacing: 0) {
                 link(.targets, ui("Choose a client and model"), "\(store.catalog.targets.count)")
                 Divider()
-                link(.projects, ui("Allow a Git repository"), "\(store.catalog.projects.count)")
+                if store.catalog.allowAll {
+                    link(.preferences, ui("Allow all"), ui("On"))
+                } else {
+                    link(.projects, ui("Allow a Git repository"), "\(store.catalog.projects.count)")
+                }
                 Divider()
                 link(.hosts, ui("Connect an MCP host"), "\(store.hosts.filter { $0.state == "installed" }.count)")
                 Divider()

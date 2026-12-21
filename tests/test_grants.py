@@ -84,6 +84,15 @@ class BulkAccess(unittest.TestCase):
         self.assertEqual(after.policies[self.work].workers.get("glm@bound"), "a" * 64)
         self.assertNotIn("glm", after.policies[self.work].workers)
 
+    def test_bulk_edit_never_persists_temporary_allow_all_access(self):
+        self.settings.allow_all = True
+        config.save(self.settings)
+        after = self.apply()
+        self.assertTrue(after.allow_all)
+        self.assertEqual(set(after.policies[self.personal].hosts), {"codex", "zcode"})
+        self.assertEqual(set(after.policies[self.personal].workers), {"glm", "api"})
+        self.assertNotIn("api", after.policies[self.work].workers)
+
     def test_scan_nested_aliases_and_future_roots(self):
         nested = self.repo("work/nested")
         alias = self.home / "alias"

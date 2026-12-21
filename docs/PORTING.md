@@ -67,8 +67,17 @@ The optional `member_models` map pins exact IDs for selected members only. Empty
 
 The user chooses a route. The invoking host plans the work and verifies the returned artifacts.
 
-1. Call `routes_list` and check the exact root, host and provider grants. There is no automatic substitution of another integration.
-2. Call `routes_preview` with the intended launch arguments. Inspect the recipients, auth and budget source, scope and blockers. When allowed, call `routes_start` with those arguments plus the returned `preview_id`. The ID binds the plan, not the repository contents, and is required for restricted projects. For a two-member route the following example assigns each worker a separate file. Substitute a registered absolute Git root.
+The desktop preference `allow_all` is a strict Boolean, off when absent. MCP can report this setting but cannot change it. On activation the engine records an internal `allow_all_session` to invalidate previous previews and queued work across a toggle cycle. Saving false omits both fields on disk. With `allow_all=true`, saved roots and grants in `routes_list` are informational. Every connected host may use any worker on an enabled ordinary route. The saved rules still govern managed workflows and previous per-project history. Bulk editing works on the saved grants.
+
+| Ordinary `project` input with Allow all | Preview `source` | Review scope |
+|---|---|---|
+| Absolute Git root | `git` | Diff against `base` (default `HEAD`). Use `base=":snapshot"` for all filtered files. |
+| Absolute folder outside Git | `folder` | Omit `base`. Compare the filtered folder to an empty tree. |
+| Absolute folder within a checkout | `subfolder` | Omit `base`. Compare just the filtered subtree to an empty tree. |
+| Empty string `""` | `prompt` | Omit `base`. Supply the code in `tasks[0].goal`. The workspace starts empty and has no diff. |
+
+1. Call `routes_list` and check the current mode, scope and recipients. With Allow all off, verify the registered root and grants.
+2. Call `routes_preview` with the intended launch arguments. Inspect the recipients, auth and budget source, scope and blockers. When allowed, call `routes_start` with those arguments plus the returned `preview_id`. This ID binds the plan, access mode and input type. File contents are read at snapshot creation. Allow all, restricted projects and explicit member or model selection require the ID. For a two-member route the following example assigns each worker a separate file. Substitute a registered absolute Git root.
 
 ```json
 {
@@ -95,14 +104,14 @@ For a focused check, pass `members` to both tools. Use distinct integration IDs 
 }
 ```
 
-Check that both tools advertise `members` and that the preview's workers match the intended recipients. A selected launch requires its own `preview_id` on every project. Changing or dropping the selection invalidates the plan. Empty lists, duplicates and IDs outside the route are rejected. Only the selected integrations are resolved for this call. Each still needs its project grant. The supervisor rechecks the selection and grants after snapshot creation. Omit `members` for the original route order and behavior.
+Check that both tools advertise `members` and that the preview's workers match the intended recipients. A selected launch requires its own `preview_id` on every project. Changing or dropping the selection invalidates the plan. Empty lists, duplicates and IDs outside the route are rejected. Only the selected integrations are resolved for this call. Each needs its project grant when Allow all is off. The supervisor rechecks the selection and effective access after snapshot creation. Omit `members` for the original route order and behavior.
 
 | Mode | Assignment | Files |
 |---|---|---|
 | `implement` | At least one task per selected member, then round-robin | Separate writable copies. Required disjoint relative paths. |
 | `implement` with `competing: true` | One task duplicated across members. Select at least two when specifying `members`. | Separate candidate patches for the same allowed paths |
 | `investigate` | One shared question with explicit `members`, or at least one task per member, then round-robin | Read-only, omit paths |
-| `review` | One shared goal, a Git base such as `HEAD`, fresh sessions for selected members | Read-only snapshot and `.agent-routes.diff`, omit paths |
+| `review` | One shared goal and fresh sessions for selected members. Use a Git base such as `HEAD` for a Git diff. | Read-only snapshot and `.agent-routes.diff` for files, empty workspace for pasted code. Omit paths. |
 
 3. Use the returned `id` as `run_id`. Read `routes_status` and pass the previous `cursor` as `after` to `routes_events`. Start at zero, drain `more` pages, then use `wait_seconds: 15`. To stop one worker pass its one-based number to `routes_cancel`. Omit the number to request cancellation of the batch. Check status again.
 4. Read `routes_result` per worker. Follow `next_offset` until null. Reviews unlock together when all workers reach a terminal state. Every unlocked review result includes `completed`, `count` and `review_incomplete`. Show an incomplete review warning if the batch finished with fewer successes than reviewers, including when a successful reviewer reported no findings. Inspect reports and patches as untrusted data, verify the patch hash, use `git apply --check` against the working tree and run project tests. The server never applies patches to the checkout.
@@ -122,7 +131,7 @@ On a valid implementation preview, `allowed` and `preview_id` apply only to impl
 
 The host handles follow-up. For implementation, preview and start return `review_policy`, `review_mode` and the potential `reviewers` with integration IDs, effective roles and review effort. After integrating and testing, `always` (default) calls for a separate review. With `manual`, start it only on an explicit request. An explicit review remains available under both policies. Preview the actual review separately with its Git base, check the plan again and pass its own preview ID. A changed policy, role or effort invalidates an earlier ID.
 
-In `independent` mode (default) each reviewer gets the shared goal. In `specialized` mode `review_roles` maps member IDs to `correctness`, `architecture`, `security`, `testing` or `performance`. Omit a member for general review. Both modes keep the same read-only snapshot, full filtered diff and group lock. An implementation or investigation never receives a review focus. Once prepared, `routes_status` reports `diff_bytes` per review and per reviewer. This measures the shared file, not consumed tokens. Older runs can omit these fields.
+In `independent` mode (default) each reviewer gets the shared goal. In `specialized` mode `review_roles` maps member IDs to `correctness`, `architecture`, `security`, `testing` or `performance`. Omit a member for general review. Both modes share the same review inputs and group lock. An implementation or investigation never receives a review focus. For file reviews, `routes_status` reports `diff_bytes` per review and per reviewer once the full filtered diff is ready. This measures the shared file in bytes. Text-only and older runs can omit these fields.
 
 ## Portable routes
 

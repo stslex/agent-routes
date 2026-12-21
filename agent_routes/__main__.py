@@ -37,7 +37,8 @@ def main():
     sub.add_parser("panel").add_argument("--routes", action="store_true")
     preview = sub.add_parser("preview", help="Check a typical assignment locally without launching workers")
     preview.add_argument("route")
-    preview.add_argument("--project", default=os.getcwd(), help="Saved Git repository root")
+    preview.add_argument("--project", default=os.getcwd(),
+                         help="Saved Git root, or with Allow all an absolute folder or '' for task text only")
     preview.add_argument("--host", default="codex", choices=("codex", "agy", "opencode", "zcode"))
     preview.add_argument("--phase", default="implement", choices=("implement", "investigate", "review"))
     preview.add_argument("--member", action="append", help="Select a route integration, repeat in assignment order")
@@ -206,7 +207,7 @@ def main():
         except (OSError, ValueError, RecursionError):
             print("Saved settings could not be loaded. Review the Agent Routes configuration.")
             return
-        print("Projects", len(info.projects))
+        print("Projects", len(info.projects), "· Allow all" if info.allow_all else "· Saved grants")
         try:
             tools = sandbox.backend().REQUIRED_TOOLS
         except ValueError as exc:

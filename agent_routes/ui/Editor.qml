@@ -248,6 +248,7 @@ FocusScope {
         }
     }
     readonly property var cfg: app.cfg
+    readonly property bool allowAllActive: cfg.allow_all === true
     property real reveal: shown ? 1 : 0
     Behavior on reveal { NumberAnimation { duration: 245; easing.type: Easing.OutCubic } }
     visible: reveal > 0
@@ -284,6 +285,7 @@ FocusScope {
         review.value = effectiveLevel(src, "review", targetKind, codexLogin)
         timeout.value = cfg.timeout_minutes
         tray.checked = cfg.tray
+        allowAll.checked = allowAllActive
         google.checked = project && !!cfg.projects[path]
         access = (cfg.access?.[path] || []).slice()
         recipientMap = project ? app.bridge.recipients(path) : ({})
@@ -397,7 +399,7 @@ FocusScope {
             access: access,
             policy: strict ? {hosts: policyHosts.slice(), workers: Object.assign({}, policyWorkers)} : null
         } : prefs ?
-            {name: label.text,timeout_minutes: timeout.value,tray: tray.checked} : routes ?
+            {name: label.text,timeout_minutes: timeout.value,tray: tray.checked,allow_all: allowAll.checked} : routes ?
             {
                 name: label.text,
                 enabled: enabledRoute.checked,
@@ -890,10 +892,23 @@ FocusScope {
                 NumberField { id: timeout; title: Skin.t("Timeout in minutes"); high: 180; visible: editor.prefs }
                 Toggle { id: tray; text: Skin.t("Show tray indicator"); visible: editor.prefs }
                 Column {
+                    visible: editor.prefs; width: parent.width; spacing: 6
+                    Toggle { id: allowAll; objectName: "allow-all"; text: Skin.t("Allow all") }
+                    Type {
+                        width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
+                        text: Skin.t("Connected hosts can run any configured worker in a code folder, even outside Git, or without files. Providers may receive your code. Turn this off to restore project rules and account restrictions. Workflows keep their own approvals.")
+                    }
+                }
+                Column {
                     visible: editor.project; width: parent.width; spacing: 6
                     Type {
+                        visible: editor.allowAllActive
+                        width: parent.width; wrapMode: Text.Wrap; color: Skin.accent; lineHeight: 1.32
+                        text: Skin.t("Allow all is on. Route commands ignore project rules and account restrictions.")
+                    }
+                    Type {
                         width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; lineHeight: 1.32
-                        text: editor.strict
+                        text: editor.allowAllActive ? Skin.t("Changes here update the saved project rules.") : editor.strict
                             ? Skin.t("Only this Git root is registered. Strict policy denies all hosts and workers until explicitly approved below.")
                             : Skin.t("Workers receive a filtered copy of this Git root and a diff for reviews. Codex can coordinate. Hermes with a custom provider can run by default.")
                     }
@@ -903,6 +918,7 @@ FocusScope {
                         Toggle { id: google; objectName: "google-access"; text: "Antigravity · Google"; onCheckedChanged: editor.clearPreview() }
                         Type {
                             width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; lineHeight: 1.3; font.pixelSize: 12
+                            visible: !editor.allowAllActive
                             text: Skin.t("Allow Google to process files and review diffs, and allow Antigravity to start routes here. This only affects Agent Routes.")
                         }
                         Repeater {
@@ -995,6 +1011,7 @@ FocusScope {
                     }
                     Type {
                         width: parent.width; wrapMode: Text.Wrap; color: Skin.quiet; font.pixelSize: 12
+                        visible: !editor.allowAllActive
                         text: Skin.t("MCP installation connects a host. Project registration controls who may use this Git root. Workers read a filtered snapshot. Assigned paths limit which implementation changes can be accepted.")
                     }
                     Column {

@@ -110,9 +110,21 @@ struct Library: View {
     }
 
     @ViewBuilder private var projectsSection: some View {
-        Section(ui("Permitted repositories")) {
+        Section(ui("Project access for route commands")) {
+            HStack {
+                if store.catalog.allowAll {
+                    Label(ui("Allow all is on. Route commands ignore project rules and account restrictions."), systemImage: "lock.open")
+                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(ui("To run agents without registering a project, enable Allow all in Settings."))
+                }
+                Spacer()
+                Button(ui("Settings…")) { store.page = .preferences }
+            }
+        }
+        Section(ui(store.catalog.allowAll ? "Saved projects" : "Permitted repositories")) {
             Button(ui("Bulk Access…")) { bulkAccess = true }
-            if store.catalog.projects.isEmpty {
+            if store.catalog.projects.isEmpty && !store.catalog.allowAll {
                 ContentUnavailableView(ui("No projects yet"), systemImage: "folder.badge.plus",
                                        description: Text(ui("Choose the exact root of a Git repository.")))
             }
@@ -120,12 +132,16 @@ struct Library: View {
                 let count = (store.catalog.access[key]?.count ?? 0) + (store.catalog.projects[key] == true ? 1 : 0)
                 let access = count == 0 ? ui("Default") : ui("Extra permissions") + " · \(count)"
                 let label = store.catalog.policies[key] == nil ? access : ui("Restricted")
-                card(key, URL(fileURLWithPath: key).lastPathComponent, "", key, label)
+                card(key, URL(fileURLWithPath: key).lastPathComponent, "", key, store.catalog.allowAll ? nil : label)
             }
         }
-        Text(ui("Project grants control which hosts can coordinate and which workers may receive a repository snapshot. Installing MCP connects the host. Project access is a separate choice."))
-            .foregroundStyle(.secondary)
-        Text(ui("By default, Codex can coordinate and Hermes can use custom providers. Edit a project to restrict access or preview a route.")).foregroundStyle(.secondary)
+        if store.catalog.allowAll {
+            Text(ui("Call a route by name from a connected host in any folder, or run without files.")).foregroundStyle(.secondary)
+        } else {
+            Text(ui("Project grants control which hosts can coordinate and which workers may receive a repository snapshot. Installing MCP connects the host. Project access is a separate choice."))
+                .foregroundStyle(.secondary)
+            Text(ui("By default, Codex can coordinate and Hermes can use custom providers. Edit a project to restrict access or preview a route.")).foregroundStyle(.secondary)
+        }
     }
 
     @ViewBuilder private var hostsSection: some View {
@@ -146,7 +162,7 @@ struct Library: View {
                 }.padding(.vertical, 6)
             }
         }
-        Text(ui("Installation adds one server entry pointing to this app. Keep the app in its current location. Grant project access separately.")).foregroundStyle(.secondary)
+        Text(ui(store.catalog.allowAll ? "Allow all is on. Route commands ignore project rules and account restrictions." : "Installation adds one server entry pointing to this app. Keep the app in its current location. Grant project access separately.")).foregroundStyle(.secondary)
         Text(Engine.cli.path).font(.caption.monospaced()).textSelection(.enabled)
     }
 
@@ -663,6 +679,11 @@ private struct Editor: View {
     var projectFields: some View {
         Group {
             Section(ui("Git repository")) {
+                if store.catalog.allowAll {
+                    Label(ui("Allow all is on. Route commands ignore project rules and account restrictions."), systemImage: "lock.open")
+                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    editorNote("Changes here update the saved project rules.")
+                }
                 HStack {
                     Text(key.isEmpty ? ui("Select the repository root") : key).textSelection(.enabled)
                     Spacer()
@@ -795,9 +816,18 @@ private struct LoginItemSettings: View {
 struct Preferences: View {
     @ObservedObject var store: Store
     @ObservedObject var updates: Updates
-    @State private var settings = Catalog()
-    @State private var baseline: Catalog?
+    @State private var settings: Catalog
+    @State private var baseline: Catalog
+    @State private var saving = false
     @State private var confirm = false
+
+    init(store: Store, updates: Updates) {
+        self.store = store
+        self.updates = updates
+        _settings = State(initialValue: store.catalog)
+        _baseline = State(initialValue: store.catalog)
+    }
+
     var body: some View {
         Form {
             InterfacePreferences(targets: store.catalog.targets)
@@ -806,29 +836,19 @@ struct Preferences: View {
                 Toggle(ui("Keep Agent Routes in the menu bar when the window closes"), isOn: $settings.tray)
                 Text(ui("Quitting the app leaves running workers active.")).foregroundStyle(.secondary)
                 Stepper(ui("Worker timeout") + "  ·  \(settings.timeout_minutes) " + ui("min"), value: $settings.timeout_minutes, in: 1...180)
-                if baseline != store.catalog {
+                Toggle(ui("Allow all"), isOn: $settings.allowAll)
+                    .accessibilityIdentifier("allow-all")
+                Text(ui("Connected hosts can run any configured worker in a code folder, even outside Git, or without files. Providers may receive your code. Turn this off to restore project rules and account restrictions. Workflows keep their own approvals."))
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if !saving && baseline != store.catalog {
                     Text(ui("Settings changed elsewhere. Reload to discard your unsaved changes."))
                     Button(ui("Reload Settings")) { resetDraft(store.catalog) }
                 }
-                Button(ui("Save Settings")) {
-                    let draft = settings, original = baseline
-                    Task {
-                        guard store.loaded, original == store.catalog else {
-                            store.issue = ui("Settings were reloaded. Check the current values before saving.")
-                            return
-                        }
-                        do {
-                            try await store.save("preferences", original: "", key: "", value: draft)
-                            store.notice = ui("Settings saved.")
-                        } catch is EngineDisconnected {
-                            // Keep the Store warning about the unconfirmed write.
-                        } catch { store.issue = error.localizedDescription }
-                    }
-                }.disabled(!store.loaded || baseline != store.catalog)
-            }
+            }.disabled(saving)
             LoginItemSettings()
             Section(ui("Software update")) {
-                LabeledContent("Agent Routes", value: Updates.current)
+                LabeledContent(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Agent Routes",
+                               value: Updates.current)
                 Toggle(ui("Automatically check GitHub for updates"), isOn: $updates.automatic)
                 HStack {
                     Text(ui(updates.status)).foregroundStyle(.secondary)
@@ -845,9 +865,39 @@ struct Preferences: View {
                 if store.snapshot.active > 0 { Text(ui("Wait for active workers to finish before installing.")).foregroundStyle(.secondary) }
             }
         }.formStyle(.grouped)
-        .onAppear { resetDraft(store.catalog) }
+        // A page with no toolbar collapses the unified title bar and moves
+        // the entire sidebar. Keep Save visible even in a short window.
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(ui("Save Settings"), action: save)
+                    .keyboardShortcut("s")
+                    .disabled(saving || !store.loaded || baseline != store.catalog)
+            }
+        }
         .onChange(of: store.catalog) { _, latest in
-            if settings == baseline || settings == latest { resetDraft(latest) }
+            if !saving && (settings == baseline || settings == latest) { resetDraft(latest) }
+        }
+    }
+
+    private func save() {
+        guard !saving, let session = store.session else { return }
+        let draft = settings, original = baseline
+        saving = true
+        Task {
+            defer { saving = false }
+            guard session == store.session, original == store.catalog else {
+                store.issue = ui("Settings were reloaded. Check the current values before saving.")
+                return
+            }
+            do {
+                try await store.save("preferences", original: "", key: "", value: draft)
+                guard session == store.session else { return }
+                // The engine can normalize the submitted values, e.g. trim the name.
+                resetDraft(store.catalog)
+                store.notice = ui("Settings saved.")
+            } catch is EngineDisconnected {
+                // Keep the Store warning about the unconfirmed write.
+            } catch { store.issue = error.localizedDescription }
         }
     }
 

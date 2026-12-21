@@ -292,7 +292,7 @@ def denial(settings, project, key, recipient=None, *, target=None):
         return UNBOUND
     if target.codex_login and sys.platform != "darwin":
         return "Hermes with Codex login requires macOS."
-    if policy := settings.policies.get(project):
+    if policy := settings.policy_for(project):
         pin = policy.workers.get(target.grant_id(key))
         if not pin:
             return "Integration disabled in Projects."

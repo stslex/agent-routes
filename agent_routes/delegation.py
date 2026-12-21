@@ -42,7 +42,7 @@ def options(settings, project, keys):
                 continue
             if permissions.denial(settings, project, key, target=target):
                 continue
-            if project in settings.policies:
+            if settings.policy_for(project):
                 recipient = permissions.resolve(key, target)
                 if permissions.denial(settings, project, key, recipient, target=target):
                     continue
@@ -54,7 +54,7 @@ def options(settings, project, keys):
 def bind(settings, project, route, phase, members, choices=None, review_choices=None, *, preview=None, live=None):
     """Resolve ordinary runs. Repeated on start, supervisor launch, queue wakeup and retry."""
     selected = settings.routes.get(route)
-    if project not in settings.projects:
+    if not settings.project_allowed(project):
         raise PlanError("Add this exact repository in Agent Routes → Projects")
     if not selected or not selected.enabled:
         raise PlanError("Route disabled or unknown. Call routes_list.")

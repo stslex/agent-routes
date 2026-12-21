@@ -8,8 +8,9 @@ Item {
     readonly property int page: app.page
     readonly property string group: app.groups[page]
     readonly property var cfg: app.cfg
+    readonly property bool projectsAllowAll: page === 3 && cfg.allow_all === true
     readonly property var catalog: cfg[group] || ({})
-    readonly property var keys: page === 4 ? ["name", "timeout_minutes", "tray"] : Object.keys(catalog)
+    readonly property var keys: page === 4 ? ["name", "timeout_minutes", "tray", "allow_all"] : Object.keys(catalog)
     readonly property var kinds: ["","route","integration","project","preferences","host"]
     readonly property bool preferences: page === 4
     property var listings: ({})
@@ -51,11 +52,12 @@ Item {
         }
         if (page === 3) return key
         return Skin.t(({name:"Title in the window and tray menu",timeout_minutes:"Maximum time per worker",
-            tray:"Use a separate icon in the system tray"})[key] || "")
+            tray:"Use a separate icon in the system tray",allow_all:"Project access for route commands"})[key] || "")
     }
     function title(item, key) {
         if (page === 3) return key.split("/").pop()
-        if (preferences) return Skin.t(({name:"Display name",timeout_minutes:"Timeout",tray:"Tray indicator"})[key])
+        if (preferences) return Skin.t(({name:"Display name",timeout_minutes:"Timeout",
+            tray:"Tray indicator",allow_all:"Allow all"})[key])
         return item.name
     }
     function value(item, key) {
@@ -66,6 +68,7 @@ Item {
         }
         if (page === 2) return item.host_choice ? Skin.t("Host choice") : item.model || Skin.t("Unbound model")
         if (page === 3) {
+            if (projectsAllowAll) return ""
             const policy = cfg.policies?.[key]
             if (policy) {
                 const hosts = (policy.hosts || []).length
@@ -76,7 +79,11 @@ Item {
             if (Skin.language === "ru" && count) return "Дополнительных прав · " + count
             return count ? count + " extra " + (count === 1 ? "permission" : "permissions") : Skin.t("Hermes only")
         }
-        if (preferences) return key === "name" ? cfg.name : key === "tray" ? Skin.t(cfg.tray ? "On" : "Off") : cfg.timeout_minutes + " " + Skin.t("min")
+        if (preferences) {
+            if (key === "name") return cfg.name
+            if (key === "timeout_minutes") return cfg.timeout_minutes + " " + Skin.t("min")
+            return Skin.t(cfg[key] === true ? "On" : "Off")
+        }
         return ""
     }
     function detail(item, key) {
@@ -98,7 +105,7 @@ Item {
                 return "Реализация " + Skin.label(impl) + " · Анализ " + Skin.label(inv) + " · Ревью " + Skin.label(rev) + network
             if (impl || inv || rev) return "Build " + impl + " · Investigate " + inv + " · Review " + rev + network
         }
-        if (page === 3) {
+        if (page === 3 && !projectsAllowAll) {
             const policy = cfg.policies?.[key]
             if (!policy) return ""
             const hosts = (policy.hosts || []).length
@@ -152,11 +159,15 @@ Item {
         }
         Type {
             id: intro
-            y: 70; width: parent.width; color: Skin.quiet; wrapMode: Text.Wrap
-            text: Skin.t(["","A connected host coordinates the route. Set the number of workers that can run at once, the integration order, and the review policy.",
-                   "Choose a worker and set model and effort defaults, or let the host choose.",
-                   "Register the exact Git root and choose which hosts and workers may use it. Connect hosts on the MCP hosts page.",
-                   "Changes apply to new runs. Active workers keep their settings.",""][library.page])
+            objectName: "library-intro"
+            y: 70; width: parent.width; wrapMode: Text.Wrap
+            color: library.projectsAllowAll ? Skin.accent : Skin.quiet
+            text: library.projectsAllowAll
+                ? Skin.t("Allow all is on. Route commands ignore project rules and account restrictions.")
+                : Skin.t(["","A connected host coordinates the route. Set the number of workers that can run at once, the integration order, and the review policy.",
+                    "Choose a worker and set model and effort defaults, or let the host choose.",
+                    "Register the exact Git root and choose which hosts and workers may use it. To skip registration, enable Allow all in Preferences.",
+                    "Changes apply to new runs. Active workers keep their settings.",""][library.page])
         }
     }
     Flickable {

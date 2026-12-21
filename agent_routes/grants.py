@@ -130,6 +130,9 @@ class Plan:
 
 
 def _plan(settings, pick):
+    # Migration must never turn a temporary global override into saved grants.
+    after = settings.model_copy(deep=True)
+    settings = settings.saved_grants()
     roots = {}
     for value in sorted(set(pick.roots)):
         path = Path(value)
@@ -228,7 +231,8 @@ def _plan(settings, pick):
 
     if grant and workers - allowed.keys():
         lines.insert(1, "Skipped workers · " + _names(workers - allowed.keys()))
-    after = settings.model_copy(deep=True)
+    if after.allow_all:
+        lines.append("Allow all is on. These saved rules apply to ordinary routes when you turn it off.")
     if pick.save_as:
         if not grant or workers != allowed.keys():
             raise ValueError(

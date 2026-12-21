@@ -6,15 +6,19 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import unicodedata
+from functools import cache
 from pathlib import Path
 
-from . import discovery
+from . import config, discovery, history
 from .config import write_json
 
 # Virtual path inside worker isolation, independent of the host checkout.
 PROJECT_ROOT = "/project"
 worker_root = contextvars.ContextVar("worker_root", default=PROJECT_ROOT)
 
+GENERATED = {"node_modules", ".venv", "build", "dist", "__pycache__", ".gradle"}
 PRIVATE = {
     ".agent-routes.diff",
     ".git",
@@ -36,7 +40,6 @@ PRIVATE = {
     ".mcp.json",
     ".idea",
     ".vscode",
-    ".gradle",
     "local.properties",
     ".npmrc",
     ".netrc",
@@ -45,11 +48,6 @@ PRIVATE = {
     "credentials.json",
     "google-services.json",
     "secrets",
-    "node_modules",
-    ".venv",
-    "build",
-    "dist",
-    "__pycache__",
     "id_rsa",
     "id_ed25519",
 }
@@ -58,6 +56,9 @@ SENSITIVE = re.compile(
 )
 MAX_FILE = 16 * 1024**2
 PREPARED_INPUTS = Path("index.git") / "prepared-inputs.json"
+FULL_REVIEW = ":snapshot"
+MAC_WORKER_PREFIX = "ar-"
+LINUX_WORKER_PREFIX = "routes-"
 
 
 def safe(name: str):
@@ -67,7 +68,8 @@ def safe(name: str):
         and not p.is_absolute()
         and ".." not in p.parts
         and not any(ord(c) < 32 for c in name)
-        and all(s.lower() not in PRIVATE and not SENSITIVE.search(s) for s in p.parts)
+        and all(s.lower() not in PRIVATE and s.lower() not in GENERATED and not SENSITIVE.search(s)
+                for s in p.parts)
     )
 
 
@@ -94,16 +96,107 @@ def git(cwd, *args, env=None, data=None, strict=False):
     return p.stdout
 
 
-def snapshot(project: Path, dest: Path):
-    if Path(os.fsdecode(git(project, "rev-parse", "--show-toplevel")).strip()).resolve() != project:
-        raise ValueError("Select the Git repository root")
-    names = git(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+def _git_store(folder):
+    # Bare mirrors have no .git child, and need not have a .git suffix.
+    return ((folder / "HEAD").is_file() and (folder / "objects").is_dir()
+            and (folder / "refs").is_dir())
+
+
+def _location(path):
+    """Compare protected directories including case and Unicode aliases on macOS."""
+    path = path.resolve()
+    if sys.platform == "darwin":
+        return Path(unicodedata.normalize("NFC", str(path)).casefold())
+    return path
+
+
+def _private_source(root):
+    home = config.HOME
+    root = _location(root)
+    temp = _location(Path("/tmp"))
+    if _location(home).is_relative_to(root) or temp.is_relative_to(root):
+        return True
+    if root.is_relative_to(temp) and root.relative_to(temp).parts[0].lower().startswith(
+        (MAC_WORKER_PREFIX, LINUX_WORKER_PREFIX)
+    ):
+        return True
+    # Check actual login stores, including XDG paths and aliases. The usual
+    # relative snapshot filters alone cannot protect a re-rooted directory.
+    protected = (
+        history.STATE, history.RUNS, config.CONFIG,
+        discovery.codex_home(home) / "auth.json",
+        discovery.codex_home(home) / "config.toml",
+        discovery.data_home(home) / "opencode",
+        discovery.config_home(home) / "opencode",
+        *discovery.host_files("opencode", home),
+        home / ".config/antigravity", home / "Library/Application Support/Antigravity",
+        home / "Library/Keychains",
+    )
+    for path in protected:
+        if path is not None:
+            path = _location(path)
+            if root.is_relative_to(path) or path.is_relative_to(root):
+                return True
+    # A generated directory can contain a real checkout. Codex also keeps
+    # separate checkouts under its worktrees directory.
+    worktrees = _location(discovery.codex_home(home)) / "worktrees"
+    parts = root.relative_to(worktrees).parts if root.is_relative_to(worktrees) else root.parts
+    return any(part.lower() in PRIVATE or SENSITIVE.search(part) for part in parts)
+
+
+def containing_repo(root):
+    return next((p for p in root.parents if os.path.lexists(p / ".git")), None)
+
+
+def source_kind(project):
+    """Classify an explicit Allow all input without reading files or invoking Git."""
+    if project == "":
+        return "prompt"
+    root = Path(project)
+    if not root.is_absolute() or not root.is_dir() or root.resolve() != root:
+        raise ValueError("Choose an existing absolute folder.")
+    if _private_source(root) or any(_git_store(p) for p in (root, *root.parents)):
+        raise ValueError("Choose a code folder outside private paths, or use an empty project for no files.")
+    if os.path.lexists(root / ".git"):
+        return "git"
+    if parent := containing_repo(root):
+        if not safe(str(root.relative_to(parent))):
+            raise ValueError("Choose a code folder outside private or generated paths.")
+        return "subfolder"
+    if not safe(root.name):
+        raise ValueError("Choose a code folder outside private or generated paths.")
+    return "folder"
+
+
+def _index_repo(root):
+    repo = root / "index.git"
+    if not repo.exists():
+        git(root, "init", "--bare", "--template=", str(repo))
+    return str(repo)
+
+
+def snapshot(project: Path | None, dest: Path, *, source="git"):
     dest.mkdir()
+    if source == "prompt":
+        return
+    env = None
+    if source == "folder":
+        # A private index honors nested .gitignore files and skips embedded
+        # repositories without initializing or writing to the selected folder.
+        env = {"GIT_DIR": _index_repo(dest.parent), "GIT_WORK_TREE": str(project)}
+    elif source == "git":
+        if Path(os.fsdecode(git(project, "rev-parse", "--show-toplevel")).strip()).resolve() != project:
+            raise ValueError("Select the Git repository root")
+    elif source != "subfolder":
+        raise ValueError("Unknown snapshot source.")
+    # From a subfolder Git lists only that subtree and honors ancestor exclusions.
+    names = git(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z", env=env)
+    in_store = _store_filter(project)
     for name in set(names.decode().split("\0")):
         if not safe(name):
             continue
         src = project / name
-        if not _included(src):
+        if in_store(src.parent) or not _included(src):
             continue
         out = dest / name
         out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -116,10 +209,7 @@ def split(raw):
 
 
 def index(root: Path, tree: Path, *, raw_digest=None):
-    repo = root / "index.git"
-    if not repo.exists():
-        git(root, "init", "--bare", "--template=", str(repo))
-    env = {"GIT_DIR": str(repo), "GIT_WORK_TREE": str(tree)}
+    env = {"GIT_DIR": _index_repo(root), "GIT_WORK_TREE": str(tree)}
     names = []
     for folder, dirs, files in os.walk(tree):
         for name in dirs + files:
@@ -141,23 +231,26 @@ def index(root: Path, tree: Path, *, raw_digest=None):
     return git(root, "write-tree", env=env).decode().strip()
 
 
-def prepare(batch, project, review_base):
+def prepare(batch, project, review_base, *, source="git"):
     src = batch / "source"
-    snapshot(project, src)
+    snapshot(project, src, source=source)
     raw_digest = hashlib.sha256()
     start = index(batch, src, raw_digest=raw_digest)
     base_tree = diff_sha256 = None
-    if review_base:
+    if review_base and source != "prompt":
         (src / ".agent-routes.diff").touch(exist_ok=False)
-        base_tree = (
-            git(project, "rev-parse", "--verify", "--end-of-options", review_base + "^{tree}")
-            .decode()
-            .strip()
-        )
-        objects = (
-            git(project, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
-        )
-        env = {"GIT_DIR": str(batch / "index.git"), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
+        env = {"GIT_DIR": str(batch / "index.git")}
+        if source != "git" or review_base == FULL_REVIEW:
+            base_tree = git(batch, "mktree", data=b"", env=env).decode().strip()
+        else:
+            base_tree = (
+                git(project, "rev-parse", "--verify", "--end-of-options", review_base + "^{tree}")
+                .decode()
+                .strip()
+            )
+            env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = (
+                git(project, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
+            )
         changed = split(
             git(batch, "diff", "--name-only", "--no-renames", "-z", base_tree, start, env=env)
         )
@@ -172,6 +265,8 @@ def prepare(batch, project, review_base):
             )
         ]
         if not names:
+            if source != "git" or review_base == FULL_REVIEW:
+                raise ValueError("No reviewable files in this folder.")
             raise ValueError("No reviewable changes. Select a different review base.")
         digest = hashlib.sha256()
         with (batch / "changes.diff").open("wb") as out:
@@ -236,17 +331,27 @@ def inputs(project, base="HEAD", review=False, *, tree=None):
         names.update(split(git(project, "ls-tree", "-r", "--name-only", "-z", commit)))
     files = []
     skipped = hashlib.sha256()
+    in_store = _store_filter(project)
     for name in sorted(names):
         if not safe(name):
             continue
         path = project / name
-        if _included(path):
+        if _included(path) and not in_store(path.parent):
             files.append(name.encode())
         else:
             kind = ("link" if path.is_symlink() or path.resolve() != path else
                     "directory" if path.is_dir() else "other" if path.exists() else "missing")
             skipped.update(name.encode() + b"\0" + kind.encode() + b"\0")
     return {"head": head, "base": commit, "source_sha256": tree["source_sha256"] if tree else _raw(project, files), "exclusions": skipped.hexdigest()}
+
+
+def _store_filter(project):
+    """Check each directory once, including when a mirror ignores its own HEAD."""
+    @cache
+    def in_store(folder):
+        return folder != project and (_git_store(folder) or in_store(folder.parent))
+
+    return in_store
 
 
 def _included(path):
