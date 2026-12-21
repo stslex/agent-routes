@@ -74,6 +74,17 @@ def _codex(target, recipient, prepare):
     return ["chatgpt", login.account]
 
 
+def unbound_budget(target):
+    """Show the account group for local policy editing without granting an empty ID."""
+    recipient = Recipient("Unknown", "Unknown")
+    if target.kind == "codex" or target.codex_login:
+        try:
+            _codex(target, recipient, False)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            pass
+    return recipient.budget
+
+
 def _provider(target, recipient, prepare):
     responses = False
     if target.kind == "hermes":
@@ -111,8 +122,13 @@ def _provider(target, recipient, prepare):
     return [*identity, "openai-api", "responses"] if responses else identity
 
 
+UNBOUND = "Choose a model in the route or workflow, or let the host choose a model and effort."
+
+
 def resolve(key, target, *, prepare=False):
     """Fingerprint configuration, never a credential. Do not fetch accounts for previews."""
+    if not target.model:
+        return Recipient("Unknown", "Unknown", issue=UNBOUND, denied=True)
     kind = target.kind
     recipient = Recipient("Unknown", "Unknown")
     identity = None
@@ -216,7 +232,7 @@ def label(target, dest):
 
 def recipients(settings, project=None):
     """Offer separate grants for each exact model. Never transfer an existing pin."""
-    choices = {k: (k, t) for k, t in settings.targets.items()}
+    choices = {k: (k, t) for k, t in settings.targets.items() if t.model}
     policy = settings.policies.get(project)
     if project:
         from . import models, process, workflows
@@ -270,8 +286,10 @@ def recipients(settings, project=None):
     return result
 
 
-def denial(settings, project, key, recipient=None):
-    target = settings.targets[key]
+def denial(settings, project, key, recipient=None, *, target=None):
+    target = target or settings.targets[key]
+    if not target.model:
+        return UNBOUND
     if target.codex_login and sys.platform != "darwin":
         return "Hermes with Codex login requires macOS."
     if policy := settings.policies.get(project):

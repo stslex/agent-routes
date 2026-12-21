@@ -62,7 +62,7 @@ struct Library: View {
     private func memberSummary(_ route: Route) -> String {
         return route.members.map { id -> String in
             let name = store.catalog.targets[id]?.name ?? id
-            let model = route.member_models[id] ?? store.catalog.targets[id]?.model ?? ""
+            let model = route.modelLabel(id, target: store.catalog.targets[id])
             if route.review_mode == "specialized", let role = route.review_roles[id] {
                 return "\(name) (\(ui(role.capitalized))) · \(model)"
             }
@@ -101,7 +101,7 @@ struct Library: View {
                     let effort = Integration.Phase.allCases.map { phase in
                         "\(ui(phase.label)) · \(uiLabel(target.effectiveEffort(for: phase)))"
                     }.joined(separator: "  ·  ")
-                    card(key, target.name, key, label + "  ·  " + target.model + "\n" + effort)
+                    card(key, target.name, key, label + "  ·  " + target.modelLabel + (target.host_choice ? "" : "\n" + effort))
                 }
             }
         }
@@ -216,7 +216,7 @@ struct Library: View {
                 }
                 Text(detail).foregroundStyle(.secondary).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: store.page == .routes)
-                if store.page == .targets, let rows = modelLists[key]?.choices {
+                if store.page == .targets, store.catalog.targets[key]?.host_choice != true, let rows = modelLists[key]?.choices {
                     let ids = rows.map(\.id).filter { $0 != store.catalog.targets[key]?.model }
                     if !ids.isEmpty {
                         Text(verbatim: ids.joined(separator: "  ·  ")).font(.caption.monospaced())
@@ -257,6 +257,7 @@ private struct Recipient: Decodable {
 private struct Plan: Decodable {
     let allowed: Bool
     let summary: String
+    var pending: Bool? = nil
 }
 
 private struct RoutePreview: View {
@@ -294,8 +295,9 @@ private struct RoutePreview: View {
                 }.disabled(route.isEmpty)
             }.disabled(loading).onChange(of: [route, host, phase]) { plan = nil }
             if let plan {
-                Text(ui(plan.allowed ? "Local checks passed" : "Blocked")).font(.headline)
-                Text(plan.summary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                Text(ui(plan.pending == true ? "Host choice at launch" : plan.allowed ? "Local checks passed" : "Blocked")).font(.headline)
+                Text(verbatim: plan.summary.components(separatedBy: "\n").map(ui).joined(separator: "\n"))
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
         }
     }
@@ -404,6 +406,7 @@ private struct Editor: View {
                 }
                 editorNote("Extra tasks queue until a worker slot opens.")
             }
+            RouteMembers(route: $route, targets: store.catalog.targets, listings: listings)
             Section(ui("Review")) {
                 Picker(ui("Policy"), selection: $route.review_policy) {
                     Text(ui("Always")).tag("always")
@@ -422,103 +425,10 @@ private struct Editor: View {
                      : "Everyone reviews the full diff against the same goal."))
                     .foregroundStyle(.secondary)
             }
-            routeMembers
             if !route.public_instructions.isEmpty {
                 Section(ui("Public instructions · for reference only")) {
                     Text(verbatim: route.public_instructions).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-    }
-
-    private var routeMembers: some View {
-        let added = Set(route.members)
-        let available = store.catalog.targets.keys.filter { !added.contains($0) }.sorted()
-        return Section(ui("Integrations in assignment order")) {
-            ForEach(Array(route.members.enumerated()), id: \.element) { index, id in
-                let name = store.catalog.targets[id]?.name ?? id
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("\(index + 1).  \(name)")
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        Button(ui("Move Up"), systemImage: "arrow.up") { route.members.swapAt(index, index - 1) }
-                            .disabled(index == 0).help(ui("Move Up") + " · " + name)
-                            .accessibilityLabel(ui("Move Up") + " · " + name)
-                        Button(ui("Move Down"), systemImage: "arrow.down") { route.members.swapAt(index, index + 1) }
-                            .disabled(index + 1 == route.members.count).help(ui("Move Down") + " · " + name)
-                            .accessibilityLabel(ui("Move Down") + " · " + name)
-                        Button(ui("Remove"), systemImage: "minus.circle") { route.removeMember(id) }
-                            .help(ui("Remove") + " · " + name).accessibilityLabel(ui("Remove") + " · " + name)
-                    }.labelStyle(.iconOnly).buttonStyle(.borderless)
-                    modelRows(for: id, included: true)
-                    if route.review_mode == "specialized" {
-                        Picker(ui("Review focus"), selection: Binding(
-                            get: { route.review_roles[id] ?? "" },
-                            set: { route.review_roles[id] = $0.isEmpty ? nil : $0 }
-                        )) {
-                            Text(ui("General review")).tag("")
-                            ForEach(Route.reviewRoleOptions, id: \.self) { role in
-                                Text(ui(role.capitalized)).tag(role)
-                            }
-                        }.accessibilityLabel(ui("Review focus") + " · " + name)
-                    }
-                    if let integration = store.catalog.targets[id], route.member_models[id] != nil || route.member_effort[id]?.isEmpty == false {
-                        routeEffortOverrides(for: id, integration: integration)
-                    }
-                }
-            }
-            ForEach(available, id: \.self) { id in
-                VStack(alignment: .leading, spacing: 6) {
-                    Button("+  \(store.catalog.targets[id]?.name ?? id) (\(id))") { route.addMember(id) }
-                    modelRows(for: id, included: false)
-                }
-            }
-        }
-    }
-
-    private func modelRows(for id: String, included: Bool) -> some View {
-        InlineModels(choices: listings[id]?.choices ?? [], selected: route.member_models[id] ?? "",
-                     inheritLabel: ui("From integration") + " · " + (store.catalog.targets[id]?.model ?? id),
-                     included: included) { model in
-            route.addMember(id)
-            route.member_models[id] = model.isEmpty ? nil : model
-        }
-    }
-
-    private func routeLevels(_ id: String, _ integration: Integration) -> [String] {
-        ModelRules.routeLevels(route, member: id, integration: integration, choices: listings[id]?.choices ?? [])
-    }
-
-    private func invalidLevels(_ id: String, _ integration: Integration) -> Bool {
-        guard route.member_models[id] != nil else { return false }
-        let levels = routeLevels(id, integration)
-        return Integration.Phase.allCases.contains { phase in
-            !levels.contains(route.member_effort[id]?[phase.rawValue] ?? integration.effectiveEffort(for: phase))
-        }
-    }
-
-    @ViewBuilder private func routeEffortOverrides(for id: String, integration: Integration) -> some View {
-        let levels = routeLevels(id, integration)
-        if invalidLevels(id, integration) {
-            Text(ui("Check phase efforts for this model.") + " " + ui("Supported levels") + " · " + levels.map(uiLabel).joined(separator: ", "))
-                .foregroundStyle(.secondary)
-        }
-        DisclosureGroup(ui("Route effort overrides")) {
-            ForEach(Integration.Phase.allCases, id: \.self) { phase in
-                let current = route.member_effort[id]?[phase.rawValue]
-                Picker(ui(phase.label), selection: Binding(
-                    get: { route.member_effort[id]?[phase.rawValue] ?? "" },
-                    set: { choice in
-                        var overrides = route.member_effort[id] ?? [:]
-                        overrides[phase.rawValue] = choice.isEmpty ? nil : choice
-                        route.member_effort[id] = overrides.isEmpty ? nil : overrides
-                    }
-                )) {
-                    Text(ui("Use integration effort") + " (\(uiLabel(integration.effectiveEffort(for: phase))))").tag("")
-                    if let current, !levels.contains(current) { Text(verbatim: current).tag(current) }
-                    ForEach(levels, id: \.self) { Text(uiLabel($0)).tag($0) }
                 }
             }
         }
@@ -586,11 +496,15 @@ private struct Editor: View {
                     editorNote("Use zai-coding-plan/model for a Coding Plan or zai/model for the general API. Both use the model’s default reasoning settings. ZCode login is separate.")
                 }
             }
+            Section {
+                Toggle(ui("Let the host choose model and effort"), isOn: $target.host_choice)
+                    .toggleStyle(.checkbox)
+            }
             ModelPicker(kind: target.kind, model: $target.model, savedID: savedModelID,
                         state: state, loading: modelsLoading, canRefresh: modelLookup != nil && !modelsLoading,
-                        refresh: refreshModels)
+                        refresh: refreshModels, hostChoice: target.host_choice)
             if let problem = ModelRules.modelIssue(target) { editorNote(problem) }
-            reasoningFields(levels: levels)
+            if !target.host_choice { reasoningFields(levels: levels) }
             if target.supportsProxy { proxyFields }
             if target.kind == "codex" { Text(ui("Codex needs a file-backed login. The worker shell is disabled on Mac.")) }
             if target.codex_login == true {
@@ -703,10 +617,7 @@ private struct Editor: View {
         if (target.kind != "hermes" || target.usesCodex) && !ModelRules.profileIsValid(target.profile) {
             target.profile = "default"
         }
-        // Reset legacy client defaults without discarding explicit phase overrides.
-        let overrides = target.phase_effort
         target.resetUnsupportedEffort()
-        target.phase_effort = overrides
         invalidateModels(clearID: true)
     }
 
@@ -735,15 +646,16 @@ private struct Editor: View {
         switch store.page {
         case .projects: return loadedRecipients
         case .routes:
-            return workerLimit != nil && route.members.allSatisfy { id in
+            return workerLimit != nil && !route.members.isEmpty && route.members.allSatisfy { id in
                 guard let integration = store.catalog.targets[id] else { return false }
-                return !invalidLevels(id, integration)
+                return ModelRules.routeIssue(route, member: id, integration: integration, choices: listings[id]?.choices ?? []) == nil
             }
         case .targets:
             let address = customProxy.trimmingCharacters(in: .whitespacesAndNewlines)
             if target.proxyMode == "custom" && ["", "direct", "default"].contains(address) { return false }
-            return !modelsLoading && ModelRules.canSave(target, choice: currentModels.choice(for: target.model),
-                                                        routes: store.catalog.routes, member: original)
+            return (target.host_choice || !modelsLoading) && ModelRules.canSave(
+                target, choice: currentModels.choice(for: target.model), routes: store.catalog.routes, member: original
+            )
         default: return true
         }
     }

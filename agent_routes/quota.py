@@ -97,7 +97,7 @@ def refresh(project, key, provider: QuotaProvider | None = None):
         settings, policy, consent, graph = coordination._access(
             project, "codex", approved=verified, resolved=pins
         )
-        for _, k, scoped, _ in coordination.destinations(settings, policy, graph):
+        for _, k, scoped, _, _ in coordination.destinations(settings, policy, graph, project):
             if k != key:
                 continue
             target = scoped.targets[key]

@@ -53,4 +53,27 @@ ColumnLayout {
         included: group.included
         onPicked: id => group.picked(id)
     }
+    RowLayout {
+        Layout.fillWidth: true
+        visible: !!group.target && !group.target.model
+        WorkInput {
+            id: exact
+            objectName: "workflow-exact-" + group.key
+            placeholderText: Skin.t("Exact model ID")
+            maximumLength: 100
+            onAccepted: if (pin.enabled) pin.clicked()
+        }
+        Button {
+            id: pin
+            objectName: "workflow-pin-" + group.key
+            text: Skin.t("Pin")
+            enabled: !!exact.text && !/\s/.test(exact.text)
+            onClicked: {
+                const value = exact.text
+                exact.clear()
+                group.picked(value)
+            }
+        }
+        onVisibleChanged: if (!visible) exact.clear()
+    }
 }

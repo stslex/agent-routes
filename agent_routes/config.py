@@ -53,7 +53,8 @@ class Schema(BaseModel):
 class Target(Schema):
     name: Name
     kind: Literal["hermes", "agy", "opencode", "zai", "codex"]
-    model: ModelID
+    model: ModelID | Literal[""] = ""
+    host_choice: bool = False
     profile: Slug = "work"
     codex_login: bool = False
     google_login: bool = False
@@ -64,14 +65,23 @@ class Target(Schema):
 
     _default_model: str | None = PrivateAttr(default=None)
 
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        row = handler(self)
+        if not self.host_choice:
+            row.pop("host_choice", None)
+        return row
+
     def grant_id(self, key):
-        return f"{key}@{self.model}" if self._default_model and self.model != self._default_model else key
+        if self._default_model is not None and self.model != self._default_model:
+            return f"{key}@{self.model}"
+        return key
 
     def with_model(self, model):
         if model == self.model:
             return self
         variant = Target.model_validate({**self.model_dump(), "model": model})
-        variant._default_model = self._default_model or self.model
+        variant._default_model = self.model if self._default_model is None else self._default_model
         return variant
 
     def level(self, phase: Phase) -> Level:
@@ -106,10 +116,10 @@ class Target(Schema):
         network_proxy.validate(self.proxy)
         levels = {self.effort, self.deep, *self.phase_effort.values()}
         if self.kind in ("opencode", "zai"):
-            if not re.fullmatch(r"[\w][\w.-]*(?:/[\w.+:-]+)+", self.model):
+            if self.model and not re.fullmatch(r"[\w][\w.-]*(?:/[\w.+:-]+)+", self.model):
                 raise ValueError("Choose provider/model, including the provider ID")
             is_zai = self.model.split("/")[0] in ("zai", "zai-coding-plan")
-            if is_zai != (self.kind == "zai"):
+            if self.model and is_zai != (self.kind == "zai"):
                 raise ValueError("Use Z.ai for zai/model or zai-coding-plan/model")
             if self.kind == "zai" and levels != {"default"}:
                 raise ValueError("Z.ai uses the model's default reasoning settings")
@@ -124,7 +134,16 @@ class Target(Schema):
         return self
 
 
+class Choice(Schema):
+    model: ModelID
+    effort: Level
+
+
 class Route(Schema):
+    host_choice: bool = False
+    # Request-local only. Stored with an ordinary run, never in the saved catalog.
+    _choices: dict[Phase, dict[Slug, Choice]] = PrivateAttr(default_factory=dict)
+
     name: Name
     members: list[Slug] = Field(min_length=1)
     limit: Parallelism = 2
@@ -139,6 +158,8 @@ class Route(Schema):
     @model_serializer(mode="wrap")
     def serialize(self, handler):
         row = handler(self)
+        if not self.host_choice:
+            row.pop("host_choice", None)
         if not self.member_models:
             row.pop("member_models", None)
         return row
@@ -153,7 +174,12 @@ class Route(Schema):
             raise ValueError("Assign effort only to members of this route")
         return self
 
+    def delegates(self, member: str, target: Target) -> bool:
+        return self.host_choice or (target.host_choice and member not in self.member_models)
+
     def level(self, member: str, target: Target, phase: Phase) -> Level:
+        if choice := self._choices.get(phase, {}).get(member):
+            return choice.effort
         return self.member_effort.get(member, {}).get(phase, target.level(phase))
 
     def role(self, member: str) -> ReviewRole | None:
@@ -302,6 +328,8 @@ def edit_entry(settings, group, original, key, data):
         raise ValueError("Use 1–40 lowercase letters, digits or hyphens, starting with a letter.")
     if key != original and key in entries:
         raise ValueError("This ID is already in use.")
+    if entries[original].get("host_choice") and "host_choice" not in data:
+        raise ValueError("Update the panel before editing host selection.")
     if group == "targets" and entries[original]["proxy"] != "default" and "proxy" not in data:
         raise ValueError("Update the panel before editing an integration with a proxy setting.")
     if group == "routes":
@@ -353,7 +381,7 @@ def initialize():
 
 
 def _skill_text(key, *, legacy=False, preview=True, compact=True, policy=True, selection=True,
-                queue=True, follow_up=True):
+                queue=True, follow_up=True, choices=True):
     # Quoting prevents IDs such as "null" and "on" from changing type in YAML.
     name = key if legacy else json.dumps(key)
     dispatch = (
@@ -375,6 +403,14 @@ def _skill_text(key, *, legacy=False, preview=True, compact=True, policy=True, s
                 "For implementation, allowed covers the current phase only. Before launch explain\n"
                 "required follow_up reviewers, budgets and blockers. Check the actual review separately.\n"
             )
+            if choices:
+                dispatch += (
+                    "For host_choice members, read host_options from routes_list(project=<root>). Decide who should do\n"
+                    "each task and choose each model and effort for its scope, difficulty and budget.\n"
+                    "Pass choices keyed by selected integration ID with model and effort, and review_choices\n"
+                    "for any required delegated reviewers. Preview again and keep both maps unchanged at start.\n"
+                    "For the later full review use those review_choices as choices. Never override fixed settings.\n"
+                )
     check = (
         "Call routes_preview with the exact launch arguments. Explain recipients, auth, budget and scope.\n"
         "Stop on blockers. Pass preview_id unchanged to routes_start and preview again if the plan changes.\n"
@@ -427,6 +463,8 @@ Tell the user a draft awaits local review. Never propose skills from another pro
 def _generated(path, key):
     # A marker alone cannot distinguish the generated file from a user-edited copy.
     existing = path.read_bytes()
+    if any(existing == _skill_text(key, legacy=legacy, choices=False) for legacy in (False, True)):
+        return True
     if any(existing == _skill_text(key, legacy=legacy, follow_up=False) for legacy in (False, True)):
         return True
     return any(
@@ -504,9 +542,14 @@ def _sync(settings, previous, undo):
         obsolete = enabled - active
         # A previous template unconditionally launched reviews. Upgrade it when
         # changing the policy, with the same edit protection as an explicit sync.
+        def delegated(catalog, key):
+            route = catalog.routes[key]
+            return {k for k in route.members if route.delegates(k, catalog.targets[k])}
+
         active -= {
             key for key in enabled & active
-            if settings.routes[key].review_policy == previous.routes[key].review_policy
+            if delegated(settings, key) == delegated(previous, key)
+            and settings.routes[key].review_policy == previous.routes[key].review_policy
             and os.path.lexists(root / key / "SKILL.md")
         }
 

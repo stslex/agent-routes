@@ -15,31 +15,14 @@ FocusScope {
     property var memberModels: ({})
     property var listings: ({})
     property var choices: []
-    readonly property var visibleIntegrations: {
-        const query = memberSearch.text.trim().toLowerCase()
-        const selected = new Set(members)
-        const rows = []
-        function add(id, position) {
-            const name = cfg.targets[id]?.name || id
-            if (!query || id.includes(query) || name.toLowerCase().includes(query) ||
-                listings[id]?.choices.some(c => (c.id+" "+c.name).toLowerCase().includes(query)))
-                rows.push({key: id, name: name, position: position})
-        }
-        members.forEach(add)
-        for (const id of choices) {
-            if (!selected.has(id)) add(id, -1)
-        }
-        return rows
-    }
+    property string inspectedMember: ""
+    readonly property bool routeHostChoice: routeHost.checked
+    readonly property bool integrationHostChoice: integrationHost.checked
     property alias reviewPolicy: policyControl.value
     property alias reviewMode: modeControl.value
     property var reviewRoles: ({})
     property var memberEffort: ({})
     property string publicInstructions: ""
-    readonly property var overrideMembers: members.filter(m => {
-        const eff = memberEffort[m]
-        return !!eff && typeof eff === "object" && Object.keys(eff).length > 0
-    })
     property bool codexLogin: false
     property bool googleLogin: false
     property bool effortsTouched: false
@@ -62,13 +45,16 @@ FocusScope {
     readonly property var clients: ({"Hermes":"hermes","Antigravity":"agy","OpenCode":"opencode","Z.ai":"zai","Codex":"codex"})
     readonly property string kind: clients[client.value] || "hermes"
     readonly property bool relayed: ["hermes", "opencode", "zai"].includes(kind)
-    readonly property var providerLevels: kind === "zai" ? ["default"] :
-        kind === "opencode" ? ["default","low","medium","high","xhigh","max"] :
-        (kind === "codex" || (kind === "hermes" && codexLogin)) ? ["low","medium","high","xhigh"] :
-        ["low","medium","high","xhigh","max"]
+    function clientLevels(kind, codexLogin) {
+        if (kind === "zai") return ["default"]
+        if (kind === "opencode") return ["default", "low", "medium", "high", "xhigh", "max"]
+        if (kind === "codex" || (kind === "hermes" && codexLogin)) return ["low", "medium", "high", "xhigh"]
+        return ["low", "medium", "high", "xhigh", "max"]
+    }
+    readonly property var providerLevels: clientLevels(kind, codexLogin)
     readonly property var currentModelChoice: modelChoices.find(choice => choice.id === modelField?.text) || null
     readonly property var levels: allowedEfforts()
-    readonly property string effortIssue: targets ? validateEfforts() : ""
+    readonly property string effortIssue: targets && !integrationHostChoice ? validateEfforts() : ""
     readonly property var roleChoices: ["", "correctness", "architecture", "security", "testing", "performance"]
     property var access: []
     readonly property bool strict: strictMode.checked
@@ -93,8 +79,8 @@ FocusScope {
         invalidateModelRequest()
     }
     onModelProfileChanged: modelContextChanged()
-    onCodexLoginChanged: modelContextChanged()
-    onGoogleLoginChanged: modelContextChanged()
+    onUsesCodexLoginChanged: modelContextChanged()
+    onUsesGoogleLoginChanged: modelContextChanged()
 
     Connections {
         target: editor.app.bridge
@@ -153,28 +139,24 @@ FocusScope {
         return result.reason || (result.cache === "fresh" ? Skin.t("Cached listing · valid for one hour") :
             result.cache === "refreshed" ? Skin.t("Listing updated · cached for one hour") : "")
     }
-    function readLocalModels(prefill, changedContext) {
+    function readLocalModels(changedContext) {
         invalidateModelRequest()
         const result = validModelProfile
             ? app.bridge.localModels(kind, modelProfile, usesCodexLogin, usesGoogleLogin, key)
             : {choices: [], reason: Skin.t("Enter a valid Hermes profile name to see its model choices.")}
-        localChoices = result.choices
+        localChoices = result.choices.filter(choice => !!choice.id)
         modelChoices = localChoices
         modelReason = cacheNote(result)
-        if (changedContext && pickedModelId && modelField.text === pickedModelId &&
+        if (changedContext && !integrationHostChoice && pickedModelId && modelField.text === pickedModelId &&
                 !modelChoices.some(choice => choice.id === pickedModelId)) {
-            pickedModelId = ""
-            modelField.text = ""
-        }
-        if (prefill && !modelField.text) {
-            const preferred = modelChoices.find(choice => choice.source === "saved" || choice.savedDefault)
-            if (preferred) chooseModel(preferred.id)
+            chooseModel("")
         }
     }
     function modelContextChanged() {
         if (!shown || !targets || updatingTarget) return
         updatingTarget = true
-        readLocalModels(false, true)
+        readLocalModels(true)
+        setClientEfforts(false)
         updatingTarget = false
     }
     function requestModelRefresh() {
@@ -187,7 +169,9 @@ FocusScope {
     function applyModelRefresh(result) {
         const byId = new Map()
         if (!result.cache) for (const choice of localChoices) byId.set(choice.id, choice)
-        for (const choice of result.choices) byId.set(choice.id, choice)
+        for (const choice of result.choices) {
+            if (choice.id) byId.set(choice.id, choice)
+        }
         modelChoices = Array.from(byId.values())
         modelReason = cacheNote(result) || (!result.choices.length && localChoices.length
             ? "Refresh returned no models." : "")
@@ -204,7 +188,7 @@ FocusScope {
     }
     function validateEfforts() {
         if (modelField?.text !== modelField?.text.trim())
-            return "Enter the exact ID without spaces before or after it."
+            return Skin.t("Enter the exact ID without spaces before or after it.")
         if (!levels.length)
             return "This model has no compatible effort levels. Choose another exact ID."
         const values = {implement: build.value, investigate: investigate.value, review: review.value}
@@ -213,7 +197,7 @@ FocusScope {
             return "Choose a supported effort for " + invalid.map(p => p[1]).join(", ") + "."
         for (const id of routeIds) {
             const route = cfg.routes[id]
-            if (!key || !route.members.includes(key) || route.member_models?.[key]) continue
+            if (!key || route.host_choice || !route.members.includes(key) || route.member_models?.[key]) continue
             const overrides = route.member_effort?.[key] || {}
             for (const phase of Object.keys(overrides)) {
                 if (!levels.includes(overrides[phase]))
@@ -224,12 +208,12 @@ FocusScope {
         return ""
     }
     function setClientEfforts(reset) {
-        const allowed = providerLevels
+        const allowed = clientLevels(kind, codexLogin)
         const controls = {implement: build, investigate: investigate, review: review}
         for (const phase of Object.keys(controls)) {
             const ctrl = controls[phase]
             if (reset || !allowed.includes(ctrl.value)) {
-                const preferred = defaultLevel(kind, phase, usesCodexLogin)
+                const preferred = defaultLevel(kind, phase, codexLogin)
                 ctrl.value = allowed.includes(preferred) ? preferred : (allowed[0] || "")
             }
         }
@@ -242,9 +226,8 @@ FocusScope {
             slug.text = choices.includes(kind) ? "" : kind
         }
         if (!label.text || label.text === previous) label.text = name
-        pickedModelId = ""
-        modelField.text = ""
-        readLocalModels(true, false)
+        chooseModel("")
+        readLocalModels(false)
         updatingTarget = false
         setClientEfforts((adding || kind === "opencode") && !effortsTouched)
     }
@@ -252,11 +235,15 @@ FocusScope {
         const item = editor.Window.window?.activeFocusItem
         let ancestor = item
         while (ancestor && ancestor !== fields) ancestor = ancestor.parent
-        if (!ancestor) return
+        if (ancestor) revealField(item)
+    }
+    function revealField(item) {
+        fields.forceLayout()
         const top = item.mapToItem(fields, 0, 0).y
+        const height = Math.min(item.height, form.height - 16)
         if (top < form.contentY) form.contentY = Math.max(0, top - 8)
-        else if (top + item.height > form.contentY + form.height) {
-            const bottom = Math.min(form.contentHeight - form.height, top + item.height + 8 - form.height)
+        else if (top + height > form.contentY + form.height) {
+            const bottom = Math.min(form.contentHeight - form.height, top + height + 8 - form.height)
             form.contentY = Math.max(0, bottom)
         }
     }
@@ -280,6 +267,8 @@ FocusScope {
         slug.text = project ? path : id
         label.text = src.name ?? ""
         modelField.text = src.model ?? ""
+        integrationHost.checked = targets && !!src.host_choice
+        routeHost.checked = routes && !!src.host_choice
         profile.text = src.profile ?? "work"
         const targetKind = src.kind || "hermes"
         const proxy = src.proxy || "default"
@@ -308,7 +297,8 @@ FocusScope {
         previewResult = null
         enabledRoute.checked = src.enabled ?? true
         limit.text = String(src.limit ?? 2)
-        memberSearch.text = ""
+        routeMembers.searchText = ""
+        inspectedMember = ""
         listings = routes ? app.bridge.modelOptions() : ({})
         memberModels = Object.assign({}, src.member_models || {})
         members = (src.members || []).slice()
@@ -321,7 +311,7 @@ FocusScope {
         form.contentY = 0
         shown = true
         if (targets) {
-            readLocalModels(adding, false)
+            readLocalModels(false)
             if (!adding && modelChoices.some(choice => choice.id === modelField.text))
                 pickedModelId = modelField.text
         }
@@ -336,14 +326,26 @@ FocusScope {
             revealFocusedField()
             return
         }
-        if (routes && !remove) {
+        if (routes && !remove && !routeHostChoice) {
             for (const id of members) {
-                if (!memberModels[id]) continue
-                const t = cfg.targets[id], levels = routeLevels(id)
-                for (const [phase, label] of phaseChoices) {
-                    const value = memberEffort[id]?.[phase] || effectiveLevel(t, phase, t.kind, t.codex_login)
-                    if (!levels.includes(value)) {
-                        issue = id + " · " + memberModels[id] + " · choose a supported effort for " + label + "."
+                const pin = memberModels[id]
+                if (memberUsesHost(id) || (!pin && !memberEffort[id])) continue
+                if (pin && pin !== pin.trim()) {
+                    issue = id + " · " + Skin.t("Enter the exact ID without spaces before or after it.")
+                    routeMembers.openInspector(id)
+                    return
+                }
+                const target = cfg.targets[id]
+                if (!target) continue
+                const available = routeLevels(id)
+                for (const [phase] of phaseChoices) {
+                    const override = memberEffort[id]?.[phase]
+                    if (!override && !pin) continue
+                    const value = override || effectiveLevel(target, phase, target.kind, target.codex_login)
+                    if (!available.includes(value)) {
+                        issue = id + " · " + memberModelSummary(id) + " · " +
+                            Skin.t("Choose a supported effort for %1.").arg(Skin.label(phase))
+                        routeMembers.openInspector(id)
                         return
                     }
                 }
@@ -370,9 +372,12 @@ FocusScope {
             name: label.text,
             kind: kind,
             model: modelField.text,
+            host_choice: integrationHostChoice,
             profile: kind === "hermes" ? profile.text : (previous?.profile || "default"),
-            effort: sameClient && allowed.includes(previous.effort) ? previous.effort : build.value,
-            deep: sameClient && allowed.includes(previous.deep) ? previous.deep : review.value,
+            effort: sameClient && (integrationHostChoice || allowed.includes(previous.effort))
+                ? previous.effort : build.value,
+            deep: sameClient && (integrationHostChoice || allowed.includes(previous.deep))
+                ? previous.deep : review.value,
             phase_effort: overrides
         }
         if (usesCodexLogin) targetData.codex_login = true
@@ -396,6 +401,7 @@ FocusScope {
             {
                 name: label.text,
                 enabled: enabledRoute.checked,
+                host_choice: routeHostChoice,
                 members: members,
                 limit: limit.value,
                 review_policy: reviewPolicy,
@@ -443,13 +449,19 @@ FocusScope {
         else delete next[member]
         memberEffort = next
     }
+    function memberUsesHost(id) {
+        return routeHostChoice || (!memberModels[id] && !!cfg.targets[id]?.host_choice)
+    }
+    function memberModelSummary(id) {
+        if (memberUsesHost(id)) return Skin.t("Host choice")
+        return memberModels[id] || cfg.targets[id]?.model || Skin.t("Unbound model")
+    }
     function routeLevels(key) {
         const t = cfg.targets[key]
         if (!t) return []
-        const id = memberModels[key] || t.model
-        const levels = listings[key]?.choices.find(row => row.id === id)?.levels || []
-        const allowed = t.kind === "zai" ? ["default"] : t.kind === "opencode" ? ["default","low","medium","high","xhigh","max"] :
-            (t.kind === "codex" || t.codex_login) ? ["low","medium","high","xhigh"] : ["low","medium","high","xhigh","max"]
+        const id = memberModels[key] || t.model || ""
+        const levels = id ? (listings[key]?.choices?.find(row => row.id === id)?.levels || []) : []
+        const allowed = clientLevels(t.kind, t.codex_login)
         return allowed.filter(v => !levels.length || v === "default" || levels.includes(v))
     }
     function setMemberModel(member, id) {
@@ -460,6 +472,7 @@ FocusScope {
     }
     function toggle(member) {
         if (members.includes(member)) {
+            if (inspectedMember === member) inspectedMember = ""
             members = members.filter(v => v !== member)
             setRole(member, "")
             clearMemberEffort(member)
@@ -473,14 +486,6 @@ FocusScope {
         const next = Object.assign({}, memberEffort)
         delete next[member]
         memberEffort = next
-    }
-    function formatMemberEffort(eff) {
-        if (!eff || typeof eff !== "object") return ""
-        const parts = []
-        if (eff.implement) parts.push("Implement " + eff.implement)
-        if (eff.investigate) parts.push("Investigate " + eff.investigate)
-        if (eff.review) parts.push("Review " + eff.review)
-        return parts.join(" · ")
     }
     function setRole(member, role) {
         const next = Object.assign({}, reviewRoles)
@@ -531,6 +536,34 @@ FocusScope {
                 color: toggle.checked ? Skin.contrast : Skin.quiet
                 Behavior on x { NumberAnimation { duration: 165; easing.type: Easing.OutCubic } }
             }
+        }
+    }
+    component HostChoice: C.CheckBox {
+        id: hostCheck
+        width: parent.width
+        implicitHeight: Math.max(34, contentItem.implicitHeight + 10)
+        padding: 5
+        spacing: 9
+        focusPolicy: Qt.StrongFocus
+        indicator: Rectangle {
+            x: hostCheck.leftPadding; y: (hostCheck.height - height) / 2
+            implicitWidth: 18; implicitHeight: 18; radius: 4
+            color: hostCheck.checked ? Skin.accent : Skin.paper
+            border.color: hostCheck.checked || hostCheck.visualFocus ? Skin.accent : Skin.muted
+            Type {
+                anchors.fill: parent; horizontalAlignment: Text.AlignHCenter
+                text: hostCheck.checked ? "✓" : ""; color: Skin.contrast
+                Accessible.ignored: true
+            }
+        }
+        contentItem: Type {
+            leftPadding: hostCheck.indicator.width + hostCheck.spacing
+            text: hostCheck.text; font.weight: Font.Medium
+            wrapMode: Text.Wrap; elide: Text.ElideNone
+        }
+        background: Rectangle {
+            radius: 7; color: hostCheck.hovered ? Skin.hover : "transparent"
+            border.color: hostCheck.visualFocus ? Skin.accent : "transparent"
         }
     }
     component NumberField: Item {
@@ -595,7 +628,7 @@ FocusScope {
     }
     Rectangle {
         id: drawer
-        width: Math.min(446, parent.width); height: parent.height; color: Skin.rail
+        width: Math.min(editor.routes ? 540 : 446, parent.width); height: parent.height; color: Skin.rail
         x: parent.width - reveal * width
         Rectangle { width: 1; height: parent.height; color: Skin.hair }
         Type {
@@ -615,10 +648,22 @@ FocusScope {
                 id: fields
                 objectName: "editor-fields"
                 width: form.width - 15; spacing: 15
-                Field {
-                    id: slug; objectName: "slug"; hint: "lowercase-id"
-                    title: Skin.t(editor.routes ? "Route ID" : "Integration ID")
-                    visible: editor.routes || editor.targets
+                Grid {
+                    id: identity
+                    visible: !editor.project
+                    width: parent.width; columns: editor.routes && width >= 390 ? 2 : 1
+                    columnSpacing: 10; rowSpacing: fields.spacing
+                    readonly property real fieldWidth: (width - (columns - 1) * columnSpacing) / columns
+                    Field {
+                        id: slug; objectName: "slug"; hint: "lowercase-id"
+                        title: Skin.t(editor.routes ? "Route ID" : "Integration ID")
+                        visible: editor.routes || editor.targets
+                        width: identity.fieldWidth
+                    }
+                    Field {
+                        id: label; objectName: "label"; title: Skin.t("Display name")
+                        width: identity.fieldWidth
+                    }
                 }
                 Type {
                     visible: !editor.adding && (editor.routes || editor.targets) && slug.text.trim() !== editor.key
@@ -631,11 +676,11 @@ FocusScope {
                     visible: editor.project
                     text: slug.text; width: parent.width; mono: true; wrapMode: Text.Wrap
                 }
-                Field { id: label; objectName: "label"; title: Skin.t("Display name"); visible: !editor.project }
-                Column {
-                    visible: editor.routes; width: parent.width; spacing: 6
+                Row {
+                    visible: editor.routes; width: parent.width; spacing: 16
                     Field {
                         id: limit
+                        width: (parent.width - parent.spacing) / 2
                         objectName: "route-limit"
                         title: Skin.t("Max concurrent workers")
                         inputHints: Qt.ImhDigitsOnly
@@ -646,13 +691,16 @@ FocusScope {
                         readonly property int value: valid ? numericValue : 0
                         onValidChanged: if (valid && editor.issue === rangeIssue) editor.issue = ""
                     }
-                    Type {
-                        width: parent.width; wrapMode: Text.Wrap
-                        color: Skin.quiet; font.pixelSize: 12
-                        text: Skin.t("Extra tasks wait in a queue until a worker slot opens.")
+                    Column {
+                        width: limit.width; spacing: 2
+                        Toggle { id: enabledRoute; objectName: "route-enabled"; text: Skin.t("Enabled") }
+                        Type {
+                            width: parent.width; wrapMode: Text.Wrap
+                            color: Skin.quiet; font.pixelSize: 12
+                            text: Skin.t("Extra tasks wait in a queue")
+                        }
                     }
                 }
-                Toggle { id: enabledRoute; objectName: "route-enabled"; text: Skin.t("Enable route in connected hosts"); visible: editor.routes }
                 Options {
                     id: client; objectName: "client"; title: Skin.t("Worker"); options: Object.keys(editor.clients)
                     visible: editor.targets
@@ -675,11 +723,46 @@ FocusScope {
                     checked: editor.googleLogin
                     onClicked: editor.googleLogin = checked
                 }
+                HostChoice {
+                    id: integrationHost
+                    objectName: "integration-host-choice"
+                    text: Skin.t("Let the host choose model and effort")
+                    visible: editor.targets
+                }
                 Column {
-                    visible: editor.targets; width: parent.width; spacing: 7
-                    Type { text: Skin.t("Default model"); color: Skin.quiet; font.pixelSize: 12 }
+                    visible: editor.targets
+                    width: parent.width; spacing: 7
+                    Type {
+                        width: parent.width; wrapMode: Text.Wrap
+                        visible: editor.integrationHostChoice
+                        text: Skin.t("The host chooses from available models for each task.")
+                        font.pixelSize: 12; color: Skin.quiet
+                    }
+                    Item {
+                        visible: !editor.integrationHostChoice
+                        width: parent.width; height: clearModel.height
+                        Type {
+                            text: Skin.t("Default model"); color: Skin.quiet; font.pixelSize: 12
+                            height: clearModel.height
+                        }
+                        Button {
+                            id: clearModel
+                            objectName: "clear-model"
+                            anchors.right: parent.right
+                            text: Skin.t("Clear")
+                            Accessible.name: Skin.t("Clear model")
+                            plain: true
+                            enabled: !!modelField.text
+                            focusPolicy: Qt.StrongFocus
+                            onClicked: {
+                                editor.chooseModel("")
+                                modelField.focusInput()
+                            }
+                        }
+                    }
                     ModelOptions {
                         id: modelPicker
+                        visible: !editor.integrationHostChoice
                         KeyNavigation.tab: refreshModels
                         objectName: "model-picker"
                         width: parent.width
@@ -705,7 +788,7 @@ FocusScope {
                         objectName: "model-status"
                         visible: !!text; width: parent.width; wrapMode: Text.Wrap
                         color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
-                        text: editor.modelsLoading ? Skin.t("Refreshing models…") : editor.modelReason ||
+                        text: editor.modelsLoading ? Skin.t("Refreshing models…") : Skin.t(editor.modelReason) ||
                             (editor.modelChoices.length ? "" : Skin.t("No model choices available."))
                     }
                 }
@@ -715,21 +798,29 @@ FocusScope {
                         ? Skin.t("Exact provider/model ID") : Skin.t("Exact model ID")
                     hint: ["opencode","zai"].includes(editor.kind)
                         ? Skin.t("Enter provider/model manually") : Skin.t("Enter an ID manually")
-                    visible: editor.targets
+                    visible: editor.targets && !editor.integrationHostChoice
                     onTextChanged: {
                         if (editor.updatingTarget || !editor.shown || !editor.targets) return
                         if (editor.pickedModelId !== text) editor.pickedModelId = ""
                     }
                 }
                 Type {
+                    objectName: "unbound-model-note"
+                    visible: editor.targets && !editor.integrationHostChoice && !modelField.text
+                    width: parent.width; wrapMode: Text.Wrap
+                    color: Skin.quiet; font.pixelSize: 12
+                    text: Skin.t("Leave the model blank to set it later in a route or workflow.")
+                }
+                Type {
                     objectName: "selected-model-source"
-                    visible: editor.targets && !!editor.currentModelChoice
+                    visible: editor.targets && !editor.integrationHostChoice && !!editor.currentModelChoice
                     width: parent.width; wrapMode: Text.Wrap
                     color: Skin.quiet; font.pixelSize: 12
                     text: editor.currentModelChoice ? editor.modelChoiceSource(editor.currentModelChoice) : ""
                 }
                 Type {
-                    visible: editor.targets; width: parent.width; wrapMode: Text.Wrap
+                    visible: editor.targets && !editor.integrationHostChoice
+                    width: parent.width; wrapMode: Text.Wrap
                     color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
                     text: ({
                         hermes: Skin.t("The default profile is the main Hermes profile. Its configured model is model.default."),
@@ -743,7 +834,8 @@ FocusScope {
                 }
                 Type {
                     readonly property var previous: editor.cfg.targets[editor.key]
-                    visible: editor.targets && modelField.text.length && (!previous || previous.model !== modelField.text || previous.kind !== editor.kind)
+                    visible: editor.targets && !editor.integrationHostChoice && !!modelField.text &&
+                        (!previous || previous.model !== modelField.text || previous.kind !== editor.kind)
                     width: parent.width; wrapMode: Text.Wrap
                     color: Skin.quiet; font.pixelSize: 12
                     text: (previous ? previous.kind+" / "+previous.model+" → " : Skin.t("New integration") + " · ")+editor.kind+" / "+modelField.text+
@@ -761,17 +853,17 @@ FocusScope {
                 }
                 Options {
                     id: build; objectName: "effort-implement"; title: Skin.t("Implementation effort")
-                    options: editor.levels; visible: editor.targets && editor.kind !== "zai"
+                    options: editor.levels; visible: editor.targets && !editor.integrationHostChoice && editor.kind !== "zai"
                     onPicked: editor.effortsTouched = true
                 }
                 Options {
                     id: investigate; objectName: "effort-investigate"; title: Skin.t("Investigation effort")
-                    options: editor.levels; visible: editor.targets && editor.kind !== "zai"
+                    options: editor.levels; visible: editor.targets && !editor.integrationHostChoice && editor.kind !== "zai"
                     onPicked: editor.effortsTouched = true
                 }
                 Options {
                     id: review; objectName: "effort-review"; title: Skin.t("Review effort")
-                    options: editor.levels; visible: editor.targets && editor.kind !== "zai"
+                    options: editor.levels; visible: editor.targets && !editor.integrationHostChoice && editor.kind !== "zai"
                     onPicked: editor.effortsTouched = true
                 }
                 Options {
@@ -991,14 +1083,14 @@ FocusScope {
                             width: parent.width
                             height: previewBody.implicitHeight + 20
                             radius: 8; color: Skin.paper
-                            border.color: editor.previewResult?.allowed ? Skin.hair : Skin.error
+                            border.color: (editor.previewResult?.allowed || editor.previewResult?.pending) ? Skin.hair : Skin.error
                             Column {
                                 id: previewBody
                                 x: 10; y: 10; width: parent.width - 20; spacing: 6
                                 Type {
                                     objectName: "preview-status"
-                                    text: Skin.t(editor.previewResult?.allowed ? "Local checks passed" : "Blocked")
-                                    color: editor.previewResult?.allowed ? Skin.accent : Skin.error
+                                    text: Skin.t(editor.previewResult?.pending ? "Host choice at launch" : editor.previewResult?.allowed ? "Local checks passed" : "Blocked")
+                                    color: (editor.previewResult?.allowed || editor.previewResult?.pending) ? Skin.accent : Skin.error
                                     font.weight: Font.DemiBold; caps: true
                                 }
                                 Type {
@@ -1008,225 +1100,53 @@ FocusScope {
                                     textFormat: Text.PlainText
                                     mono: true; font.pixelSize: 11; lineHeight: 1.35
                                     color: Skin.ink
-                                    text: editor.previewResult?.summary || ""
+                                    text: (editor.previewResult?.summary || "").split("\n").map(line => Skin.t(line)).join("\n")
                                 }
                             }
                         }
                     }
                 }
-                Column {
-                    visible: editor.routes; width: parent.width; spacing: 6
-                    Type { text: Skin.t("Integration order") + " · " + editor.members.length + " " + Skin.t("selected"); color: Skin.quiet; font.pixelSize: 12 }
-                    Field {
-                        id: memberSearch
-                        objectName: "route-member-search"
-                        title: Skin.t("Filter integrations")
-                        hint: Skin.t("Search by name, ID or model")
-                        visible: editor.choices.length > 0
-                    }
-                    Type {
-                        visible: !editor.visibleIntegrations.length
-                        text: Skin.t(editor.choices.length ? "No matching integrations." : "No integrations configured.")
-                        color: Skin.quiet; font.pixelSize: 12
-                    }
-                    Repeater {
-                        model: editor.routes ? editor.visibleIntegrations : []
-                        delegate: Column {
-                            id: member
-                            required property var modelData
-                            readonly property int position: modelData.position
-                            readonly property bool chosen: position >= 0
-                            width: fields.width; spacing: 5
-                            Row {
-                                width: parent.width; spacing: 5
-                                Button {
-                                    objectName: "member-toggle-" + member.modelData.key
-                                    width: parent.width-70
-                                    text: (member.chosen ? (member.position + 1) + "   " : "+   ") + member.modelData.name +
-                                        (member.modelData.name === member.modelData.key ? "" : " (" + member.modelData.key + ")")
-                                    hint: member.modelData.key
-                                    primary: member.chosen
-                                    focusPolicy: Qt.StrongFocus
-                                    Accessible.description: member.chosen ? Skin.t("Remove from route") : Skin.t("Add to route")
-                                    onClicked: editor.toggle(member.modelData.key)
-                                }
-                                Button {
-                                    objectName: "member-up-" + member.modelData.key
-                                    text: "↑"; hint: Skin.t("Move up"); padding: 4; width: 30
-                                    focusPolicy: Qt.StrongFocus
-                                    Accessible.name: "Move " + member.modelData.key + " up"
-                                    visible: member.chosen; enabled: member.position > 0
-                                    onClicked: editor.move(member.position,-1)
-                                }
-                                Button {
-                                    objectName: "member-down-" + member.modelData.key
-                                    text: "↓"; hint: Skin.t("Move down"); padding: 4; width: 30
-                                    focusPolicy: Qt.StrongFocus
-                                    Accessible.name: "Move " + member.modelData.key + " down"
-                                    visible: member.chosen; enabled: member.position + 1 < editor.members.length
-                                    onClicked: editor.move(member.position,1)
-                                }
-                            }
-                            ModelOptions {
-                                readonly property string key: member.modelData.key
-                                objectName: "route-model-" + key
-                                width: parent.width
-                                choices: editor.listings[key]?.choices || []
-                                inheritLabel: Skin.t("From integration") + " · " + (editor.cfg.targets[key]?.model || key)
-                                selectedId: editor.memberModels[key] || ""
-                                included: member.chosen
-                                onPicked: id => {
-                                    editor.setMemberModel(key, id)
-                                    if (!member.chosen) editor.toggle(key)
-                                }
-                            }
-                            Row {
-                                id: phaseRow
-                                readonly property string key: member.modelData.key
-                                readonly property var target: editor.cfg.targets[key]
-                                visible: member.chosen && !!editor.memberModels[key] && target?.kind !== "zai"
-                                width: parent.width; spacing: 5
-                                Repeater {
-                                    model: phaseRow.visible ? editor.phaseChoices : []
-                                    delegate: Column {
-                                        id: phaseEntry
-                                        required property var modelData
-                                        readonly property string phase: modelData[0]
-                                        readonly property string level: editor.memberEffort[phaseRow.key]?.[phase] || ""
-                                        readonly property var available: editor.routeLevels(phaseRow.key)
-                                        readonly property string fallback: editor.effectiveLevel(phaseRow.target, phase,
-                                            phaseRow.target?.kind, !!phaseRow.target?.codex_login)
-                                        readonly property bool valid: available.includes(level || fallback)
-                                        width: (phaseRow.width - 10) / 3; spacing: 3
-                                        Type { text: Skin.label(phaseEntry.phase); color: Skin.quiet; font.pixelSize: 11 }
-                                        Select {
-                                            objectName: "route-level-" + phaseRow.key + "-" + phaseEntry.phase
-                                            width: parent.width
-                                            model: [""].concat(phaseEntry.available)
-                                            currentIndex: model.indexOf(phaseEntry.level)
-                                            id: phasePicker
-                                            label: value => {
-                                                if (Skin.language === "en") return value || "Use " + phaseEntry.fallback
-                                                return value ? Skin.label(value) : "Как в интеграции · " + Skin.label(phaseEntry.fallback)
-                                            }
-                                            displayText: phaseEntry.valid ? phasePicker.label(phaseEntry.level) : Skin.t("Choose effort")
-                                            onActivated: i => editor.setMemberEffort(phaseRow.key, phaseEntry.phase, model[i])
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Options {
-                    id: policyControl; objectName: "review-policy"
-                    title: Skin.t("Review policy")
-                    capitalize: true; options: ["always", "manual"]
+                HostChoice {
+                    id: routeHost
+                    objectName: "route-host-choice"
+                    text: Skin.t("Let the host choose agents, models and effort")
                     visible: editor.routes
-                    note: editor.reviewPolicy === "manual"
-                        ? "Review runs only when explicitly requested."
-                        : "The host launches a separate review after implementation."
                 }
-                Options {
-                    id: modeControl; objectName: "review-mode"
-                    title: Skin.t("Review mode")
-                    capitalize: true; options: ["independent", "specialized"]
+                Type {
+                    visible: editor.routes && editor.routeHostChoice
+                    width: parent.width; font.pixelSize: 12; color: Skin.quiet
+                    wrapMode: Text.Wrap; text: Skin.t("Only these members are available. Required reviews still include everyone.")
+                }
+                Grid {
+                    id: requirements
                     visible: editor.routes
-                    note: editor.reviewMode === "specialized"
-                        ? "Everyone sees the same full diff. Roles add focus without filtering files."
-                        : "Everyone reviews the full diff against the same goal."
-                }
-                Column {
-                    visible: editor.routes && editor.reviewMode === "specialized"
-                    width: parent.width; spacing: 10
-                    Type { text: Skin.t("Member review roles"); color: Skin.quiet; font.pixelSize: 12 }
-                    Type {
-                        visible: !editor.members.length
-                        width: parent.width; wrapMode: Text.Wrap
-                        color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
-                        text: Skin.t("Choose at least one integration above to assign review roles.")
+                    width: parent.width; columns: width >= 390 ? 2 : 1
+                    columnSpacing: 10; rowSpacing: fields.spacing
+                    readonly property real fieldWidth: (width - (columns - 1) * columnSpacing) / columns
+                    Options {
+                        id: policyControl; objectName: "review-policy"
+                        title: Skin.t("Review policy")
+                        capitalize: true; options: ["always", "manual"]
+                        width: requirements.fieldWidth
+                        note: editor.reviewPolicy === "manual"
+                            ? "Review runs only when explicitly requested."
+                            : "The host launches a separate review after implementation."
                     }
-                    Repeater {
-                        model: editor.members
-                        delegate: Column {
-                            id: roleEntry
-                            required property int index
-                            required property string modelData
-                            readonly property string currentRole: typeof editor.reviewRoles[roleEntry.modelData] === "string" ? editor.reviewRoles[roleEntry.modelData] : ""
-                            width: fields.width; spacing: 6
-                            Type {
-                                width: parent.width; font.pixelSize: 12; font.weight: Font.Medium
-                                text: (roleEntry.index + 1) + "   " +
-                                    (editor.cfg.targets[roleEntry.modelData]?.name || roleEntry.modelData)
-                            }
-                            Grid {
-                                id: roleGrid
-                                width: parent.width; columns: 3; columnSpacing: 4; rowSpacing: 4
-                                Repeater {
-                                    model: editor.roleChoices
-                                    delegate: Button {
-                                        id: roleButton
-                                        required property var modelData
-                                        readonly property string roleKey: roleButton.modelData
-                                        objectName: "member-role-" + roleEntry.modelData + "-" + (roleButton.roleKey || "general")
-                                        width: (roleGrid.width - 8) / 3
-                                        implicitHeight: 28
-                                        padding: 4
-                                        text: Skin.roleLabel(roleButton.roleKey) || (Skin.language === "ru" ? Skin.t("General review") : "General")
-                                        primary: roleEntry.currentRole === roleButton.roleKey
-                                        onClicked: editor.setRole(roleEntry.modelData, roleButton.roleKey)
-                                    }
-                                }
-                            }
-                        }
+                    Options {
+                        id: modeControl; objectName: "review-mode"
+                        title: Skin.t("Review mode")
+                        capitalize: true; options: ["independent", "specialized"]
+                        width: requirements.fieldWidth
+                        note: editor.reviewMode === "specialized"
+                            ? "Everyone sees the same full diff. Roles add focus without filtering files."
+                            : "Everyone reviews the full diff against the same goal."
                     }
                 }
-                Column {
-                    objectName: "route-effort-overrides"
-                    visible: editor.routes && editor.overrideMembers.length > 0
-                    width: parent.width; spacing: 8
-                    Type { text: Skin.t("Route effort overrides"); color: Skin.quiet; font.pixelSize: 12 }
-                    Type {
-                        width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
-                        color: Skin.quiet; font.pixelSize: 12; lineHeight: 1.3
-                        text: Skin.t("These efforts override integration defaults in this route.")
-                    }
-                    Repeater {
-                        model: editor.overrideMembers
-                        delegate: Rectangle {
-                            id: effortEntry
-                            required property string modelData
-                            readonly property var eff: editor.memberEffort[effortEntry.modelData] || ({})
-                            readonly property string targetName: editor.cfg.targets?.[effortEntry.modelData]?.name || ""
-                            objectName: "route-effort-" + effortEntry.modelData
-                            width: fields.width
-                            height: effortBody.implicitHeight + 16
-                            radius: 8; color: Skin.paper
-                            border.color: Skin.hair
-                            Column {
-                                id: effortBody
-                                x: 10; y: 8; width: parent.width - 20; spacing: 4
-                                Type {
-                                    width: parent.width; font.pixelSize: 12; font.weight: Font.Medium
-                                    text: effortEntry.targetName
-                                        ? effortEntry.targetName + " (" + effortEntry.modelData + ")"
-                                        : effortEntry.modelData
-                                }
-                                Type {
-                                    objectName: "route-effort-text-" + effortEntry.modelData
-                                    width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
-                                    mono: true; font.pixelSize: 11; color: Skin.quiet
-                                    text: editor.formatMemberEffort(effortEntry.eff)
-                                }
-                                Button {
-                                    objectName: "clear-effort-" + effortEntry.modelData
-                                    text: Skin.t("Use integration efforts")
-                                    focusPolicy: Qt.StrongFocus
-                                    onClicked: editor.clearMemberEffort(effortEntry.modelData)
-                                }
-                            }
-                        }
-                    }
+                RouteMembers {
+                    id: routeMembers
+                    routeEditor: editor
+                    width: parent.width
+                    visible: editor.routes
                 }
                 Column {
                     objectName: "route-public-instructions"

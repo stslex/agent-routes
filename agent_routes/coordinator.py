@@ -23,6 +23,11 @@ from . import (
 )
 
 NAME = "route-coordinator-v1"
+_CHOICES = """For host_choice rows select an approved model per member in node.models, and node.review_models
+for required follow-up reviewers. Choose according to the task, workload and cost. For delegated
+inherit or choose modes use selectable levels in node.effort and node.review_efforts. Omit fixed
+effort. Keep every reserved review model and effort when calling the full review.
+"""
 SKILL = """---
 name: route-coordinator-v1
 description: Coordinate an explicitly requested v1 workflow or an authorized automatic project in Codex.
@@ -42,7 +47,7 @@ Process completion is distinct from valid full reports and resolved findings. Af
 local verification and renewal of the stale mandatory review. Preview again with a fresh request ID.
 Never claim acceptance based on a report import, agent text or historical review alone. Use routes_check_plan for a dry run.
 Use routes_preview with one typed node and one task. Set task paths equal to node writes.
-Use one member per routed implementation or investigation. No competing or repeated investigation.
+""" + _CHOICES + """Use one member per routed implementation or investigation. No competing or repeated investigation.
 For self/native use route coordinator with no members. Start with preview_id and stable request_id.
 In hybrid mode you may use one built-in read-only subagent for a narrow independent question when
 access and cost permit. Register before spawn_agent. Include [reservation HANDLE] in its message.
@@ -80,7 +85,9 @@ def instructions(action):
                 folder.is_symlink()
                 or (folder / "agents").is_symlink()
                 or any(
-                    p.is_symlink() or p.exists() and p.read_bytes() != data for p, data in files.items()
+                    p.is_symlink() or p.exists() and p.read_bytes() not in (
+                        data, SKILL.replace(_CHOICES, "").encode() if p.name == "SKILL.md" else data
+                    ) for p, data in files.items()
                 )
             ):
                 raise ValueError("Move the edited or unrelated skill aside first.")
@@ -316,7 +323,10 @@ def local(project, action, data):
             issue = permissions.denial(settings, project, key, dest) or dest.issue
             if not issue and (not dest.fingerprint or dest.auth == "Antigravity sign-in (system keyring)"):
                 issue = "Unverified account. Coordination requires a verifiable recipient."
-            if key in approved and (issue or approved[key].quota_scope != dest.quota_scope):
+            if not target.model and key in approved:
+                dest = approved[key]
+                issue = ""
+            elif key in approved and (issue or approved[key].quota_scope != dest.quota_scope):
                 approved.pop(key)
             choices = listings[key]["choices"]
             info = models.evidence(key, target)
@@ -328,7 +338,7 @@ def local(project, action, data):
                     "integration": key,
                     "model": target.model,
                     "client": target.kind,
-                    "budget": dest.budget,
+                    "budget": dest.budget if target.model or key in approved else permissions.unbound_budget(target),
                     "quota": quota.summary({key: approved[key]} if key in approved else {}),
                     "canRefreshQuota": bool(key in approved and approved[key].quota_scope),
                     "choices": choices,

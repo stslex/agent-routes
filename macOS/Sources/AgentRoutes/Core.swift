@@ -19,6 +19,7 @@ struct Integration: Codable, Equatable {
     var name = ""
     var kind = "hermes"
     var model = ""
+    var host_choice = false
     var profile = "work"
     var codex_login: Bool?
     var google_login: Bool?
@@ -68,13 +69,14 @@ struct Integration: Codable, Equatable {
 }
 
 extension Integration {
-    private enum CodingKeys: CodingKey { case name, kind, model, profile, codex_login, google_login, proxy, effort, deep, phase_effort }
+    private enum CodingKeys: CodingKey { case name, kind, model, host_choice, profile, codex_login, google_login, proxy, effort, deep, phase_effort }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         name = try fields.decode(String.self, forKey: .name)
         kind = try fields.decode(String.self, forKey: .kind)
-        model = try fields.decode(String.self, forKey: .model)
+        model = try fields.decodeIfPresent(String.self, forKey: .model) ?? ""
+        host_choice = try fields.decodeIfPresent(Bool.self, forKey: .host_choice) ?? false
         profile = try fields.decode(String.self, forKey: .profile)
         codex_login = try fields.decodeIfPresent(Bool.self, forKey: .codex_login)
         google_login = try fields.decodeIfPresent(Bool.self, forKey: .google_login)
@@ -90,6 +92,7 @@ struct Route: Codable, Equatable {
     var members: [String] = []
     var limit = Route.defaultWorkerLimit
     var enabled = true
+    var host_choice = false
     var review_policy = "always"
     var review_mode = "independent"
     var review_roles: [String: String] = [:]
@@ -107,6 +110,10 @@ struct Route: Codable, Equatable {
         return limit
     }
 
+    func delegates(_ id: String, to target: Integration) -> Bool {
+        host_choice || (target.host_choice && member_models[id] == nil)
+    }
+
     mutating func addMember(_ id: String) {
         guard !members.contains(id) else { return }
         members.append(id)
@@ -122,7 +129,7 @@ struct Route: Codable, Equatable {
 
 extension Route {
     private enum CodingKeys: CodingKey {
-        case name, members, limit, enabled, review_policy, review_mode, review_roles, member_models, member_effort, public_instructions
+        case name, members, limit, enabled, host_choice, review_policy, review_mode, review_roles, member_models, member_effort, public_instructions
     }
 
     init(from decoder: Decoder) throws {
@@ -131,6 +138,7 @@ extension Route {
         members = try fields.decode([String].self, forKey: .members)
         limit = try fields.decode(Int.self, forKey: .limit)
         enabled = try fields.decode(Bool.self, forKey: .enabled)
+        host_choice = try fields.decodeIfPresent(Bool.self, forKey: .host_choice) ?? false
         review_policy = try fields.decodeIfPresent(String.self, forKey: .review_policy) ?? "always"
         review_mode = try fields.decodeIfPresent(String.self, forKey: .review_mode) ?? "independent"
         review_roles = try fields.decodeIfPresent([String: String].self, forKey: .review_roles) ?? [:]

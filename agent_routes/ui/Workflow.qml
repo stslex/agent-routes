@@ -49,8 +49,10 @@ C.Popup {
     function toggle(list,k) { return list.includes(k) ? list.filter(v=>v!==k) : list.concat([k]) }
     function routeModel(k) {
         const routes=(policy?.routes || []).map(r=>app.cfg.routes[r]).filter(r=>r?.members.includes(k))
-        const ids=Array.from(new Set(routes.map(r=>r.member_models?.[k] || app.cfg.targets[k]?.model)))
-        return ids.length ? ids.join(" / ") : app.cfg.targets[k]?.model || Skin.t("Unbound")
+        const target=app.cfg.targets[k]
+        const base=target?.host_choice ? Skin.t("Host choice") : target?.model || Skin.t("Unbound model")
+        const ids=routes.map(r=>r.host_choice ? Skin.t("Host choice") : r.member_models?.[k] || base)
+        return ids.length ? Array.from(new Set(ids)).join(" / ") : base
     }
     function inherited(k, usePolicy) {
         if(usePolicy && policy?.targets[k]?.model) return Skin.t("From policy")+" · "+policy.targets[k].model

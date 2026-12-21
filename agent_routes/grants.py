@@ -99,7 +99,7 @@ def _policy(settings, root, recipients, legacy):
             for k, item in recipients.items()
             if k in legacy and item.fingerprint
             and not item.issue
-            and not permissions.denial(settings, root, k.partition("@")[0], item)
+            and not permissions.denial(settings, root, k.partition("@")[0], item, target=legacy[k])
         },
     )
 
@@ -151,7 +151,7 @@ def _plan(settings, pick):
         for key, model in route.member_models.items():
             variant = settings.targets[key].with_model(model)
             targets[variant.grant_id(key)] = variant
-    legacy = set(targets)
+    legacy = targets.copy()
     for root in roots.keys() & settings.policies.keys():
         for pin in settings.policies[root].workers:
             key, _, model = pin.partition("@")
@@ -255,7 +255,7 @@ def _plan(settings, pick):
             if key in legacy and existing
             and not strict
             and key not in before.workers
-            and not permissions.denial(settings, root, key.partition("@")[0], item)
+            and not permissions.denial(settings, root, key.partition("@")[0], item, target=legacy[key])
         }
         if unresolved:
             lines.append("Legacy access without a usable pin · " + _names(unresolved))

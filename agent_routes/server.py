@@ -11,6 +11,7 @@ from pydantic import Field
 from . import (
     config,
     coordination,
+    delegation,
     delivery,
     diagnostics,
     history,
@@ -74,9 +75,10 @@ Tasks = Annotated[list[jobs.Task], Field(min_length=1)]
 
 
 @server.tool(annotations=read)
-def routes_list() -> dict:
+def routes_list(project: str | None = None) -> dict:
     """List integrations, route order and allowed Git roots. Call routes_preview for effective
-    grants. Restricted projects replace legacy switches. Only use explicitly selected routes.
+    grants. Supply an allowed project root for local host_options by integration, model and
+    effort. Restricted projects replace legacy switches. Only use explicitly selected routes.
     """
     settings = config.load()
     # A preset's operator notes are untrusted text, not instructions for the host.
@@ -87,10 +89,15 @@ def routes_list() -> dict:
     for key in ("projects", "access"):
         data[key] = {p: v for p, v in data[key].items() if settings.host_allowed(p, host)}
     data["restricted_projects"] = sorted(settings.policies.keys() & data["projects"].keys())
-    for project in data["restricted_projects"]:
+    for restricted in data["restricted_projects"]:
         # Older hosts must not interpret inactive legacy switches as effective grants.
-        data["projects"][project] = False
-        data["access"].pop(project, None)
+        data["projects"][restricted] = False
+        data["access"].pop(restricted, None)
+    if project in data["projects"]:
+        dynamic = [k for route in settings.routes.values() if route.enabled
+                   for k in route.members if route.delegates(k, settings.targets[k])]
+        if dynamic:
+            data["host_options"] = delegation.options(settings, project, dynamic)
     return data
 
 
@@ -104,6 +111,8 @@ def routes_preview(
     competing: bool = False,
     members: Members | None = None,
     node: coordination.Node | None = None,
+    choices: delegation.Choices | None = None,
+    review_choices: delegation.Choices | None = None,
 ) -> dict:
     """Check a proposed launch locally without creating a snapshot or contacting models.
     For locally authorized v1 pass one node and one task. Choose one member, or omit members
@@ -112,6 +121,9 @@ def routes_preview(
     Omit members for the full route. For a second opinion select one reviewer. For independent
     reads select several members and send one review or investigation goal. For alternative
     implementations use competing=true and one task with paths.
+    For host_choice, decide the delegation and pass choices by integration ID with model and
+    effort from host_options. Include review_choices for required delegated reviewers. Omit
+    entries for fixed members. For managed v1 instead use node.models and node.review_models.
     The route limit controls parallelism across runs. Extra workers queue in order.
     For implementation, allowed covers this phase only. Inspect follow_up for required
     reviewers, their budgets and local blockers before spending quota. The host starts
@@ -120,11 +132,14 @@ def routes_preview(
     blockers or infer remaining quota from a model name. Paths only limit patch acceptance.
     """
     if node:
+        if choices or review_choices:
+            raise ManagedRefusal("Use node.models and node.review_models for managed choices.")
         try:
             return coordination.submit(project, host, node, route, phase, tasks, base, competing, members)
         except permissions.PlanError as exc:
             raise ManagedRefusal(str(exc)) from exc
-    return jobs.preview(route, project, phase, tasks, base, competing, host=host, members=members)
+    return jobs.preview(route, project, phase, tasks, base, competing, host=host, members=members,
+                        choices=choices, review_choices=review_choices)
 
 
 @server.tool(annotations=read)
@@ -168,11 +183,13 @@ def routes_start(
     preview_id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}(?:[.][a-f0-9]{32}){2}$")] | None = None,
     members: Members | None = None,
     node: coordination.Node | None = None,
+    choices: delegation.Choices | None = None,
+    review_choices: delegation.Choices | None = None,
     request_id: config.Slug | None = None,
 ) -> dict:
     """Launch a batch in isolated snapshots. Return run id. Use an absolute registered Git root.
     For v1 supply node and stable request_id. Self/native register only. No automatic retries.
-    Pass the same arguments as routes_preview, including members, plus its preview_id.
+    Repeat members, choices, review_choices and all other routes_preview arguments plus its preview_id.
     The ID is required for explicit member selection and restricted projects. Omit members for
     the full route. A focused check cannot replace a required full review. With explicit members
     one investigation goal goes to each selected member. Otherwise assign tasks in the selected
@@ -185,12 +202,14 @@ def routes_start(
     """
     try:
         if node:
+            if choices or review_choices:
+                raise permissions.PlanError("Use node.models and node.review_models for managed choices.")
             return coordination.submit(project, host, node, route, phase, tasks, base, competing, members,
                                        start=True, preview_id=preview_id, request_id=request_id)
         if request_id:
             raise permissions.PlanError("A request ID requires a managed node.")
         return jobs.start(route, project, phase, tasks, base, competing, host=host,
-                          preview_id=preview_id, members=members)
+                          preview_id=preview_id, members=members, choices=choices, review_choices=review_choices)
     except permissions.PlanError as exc:
         raise ToolError(str(exc)) from exc
 

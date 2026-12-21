@@ -2,6 +2,39 @@ import XCTest
 @testable import AgentRoutes
 
 final class ModelPickerTests: XCTestCase {
+    func testOptionalDefaultsAndHostChoiceRoundTrip() throws {
+        for kind in Integration.kinds {
+            var target = Integration()
+            target.kind = kind
+            target.resetUnsupportedEffort()
+            XCTAssertTrue(ModelRules.canSave(target, choice: nil, routes: [:], member: nil))
+            target.model = "not valid"
+            XCTAssertFalse(ModelRules.canSave(target, choice: nil, routes: [:], member: nil))
+        }
+        let legacy = #"{"name":"Agent","kind":"codex","profile":"work","effort":"high","deep":"xhigh"}"#
+        var target = try JSONDecoder().decode(Integration.self, from: Data(legacy.utf8))
+        XCTAssertEqual(target.model, "")
+        XCTAssertFalse(target.host_choice)
+        var route = Route()
+        route.addMember("one")
+        target.host_choice = true
+        XCTAssertTrue(route.delegates("one", to: target))
+        route.member_models["one"] = "fixed"
+        XCTAssertFalse(route.delegates("one", to: target))
+        route.host_choice = true
+        route.member_effort["one"] = ["review": "high"]
+        let saved = try JSONDecoder().decode(Route.self, from: JSONEncoder().encode(route))
+        XCTAssertTrue(saved.delegates("one", to: target))
+        XCTAssertEqual(saved.member_models["one"], "fixed")
+        XCTAssertEqual(saved.member_effort["one"]?["review"], "high")
+        XCTAssertTrue(try JSONDecoder().decode(Integration.self, from: JSONEncoder().encode(target)).host_choice)
+        XCTAssertNil(ModelRules.routeIssue(saved, member: "one", integration: target,
+                                           choices: [choice("fixed", levels: ["low"])]))
+        route.host_choice = false
+        XCTAssertNotNil(ModelRules.routeIssue(route, member: "one", integration: target,
+                                              choices: [choice("fixed", levels: ["low"])]))
+    }
+
     func testSharedPickerFixtureAndLongIDRoundTrip() throws {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../tests/fixtures/model-choices.json")
@@ -198,7 +231,7 @@ final class ModelPickerTests: XCTestCase {
             target.model = id
             XCTAssertNil(ModelRules.modelIssue(target))
         }
-        for id in ["", " provider/Exact", "provider//Exact", "provider/Exact\n", "/Exact", "Exact", "zai/Exact", "zai-coding-plan/Exact"] {
+        for id in [" provider/Exact", "provider//Exact", "provider/Exact\n", "/Exact", "Exact", "zai/Exact", "zai-coding-plan/Exact"] {
             target.model = id
             XCTAssertNotNil(ModelRules.modelIssue(target), id)
         }

@@ -76,6 +76,14 @@ class BulkAccess(unittest.TestCase):
         result = self.preview(**kw)
         return self.session.commit(self.settings, result["token"])
 
+    def test_legacy_migration_preserves_pinned_route_without_base_model(self):
+        self.settings.targets["glm"].model = ""
+        self.settings.routes["work-glm"].member_models["glm"] = "bound"
+        config.save(self.settings)
+        after = self.apply()
+        self.assertEqual(after.policies[self.work].workers.get("glm@bound"), "a" * 64)
+        self.assertNotIn("glm", after.policies[self.work].workers)
+
     def test_scan_nested_aliases_and_future_roots(self):
         nested = self.repo("work/nested")
         alias = self.home / "alias"

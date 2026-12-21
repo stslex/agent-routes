@@ -4,7 +4,7 @@ For optional per-project Codex delegation, see [Coordination v1](docs/COORDINATI
 
 Ask Hermes, Codex and Antigravity to review the same Git diff. Run two at a time, watch the third wait in the queue, then compare their findings in your chat.
 
-Agent Routes connects your coding assistant to local worker CLIs through a stdio MCP server. Your **host** (Codex, Antigravity, OpenCode 2 or ZCode) plans the work, checks reports, applies patches and runs tests. Each **integration** describes a worker, its account and a default model. [Choose a different model](docs/GUIDE.md#choose-a-model) for an individual route, project policy or workflow node without duplicating the integration. A **route** gives a group of integrations a command, an assignment order and a concurrency limit.
+Agent Routes connects your coding assistant to local worker CLIs through a stdio MCP server. Your **host** (Codex, Antigravity, OpenCode 2 or ZCode) plans the work, checks reports, applies patches and runs tests. Each **integration** describes a worker, its account and an optional default model. [Choose a different model](docs/GUIDE.md#choose-a-model) for an individual route, project policy or workflow node without duplicating the integration. A **route** gives a group of integrations a command, an assignment order and a concurrency limit.
 
 [Install](#install) · [First review](#run-your-first-review) · [Three reviewers, two slots](#run-three-reviewers-in-two-slots) · [Other workflows](#choose-how-the-agents-work) · [Troubleshooting](#troubleshooting)
 
@@ -43,7 +43,7 @@ For system prerequisites, a Python installation or a persistent launcher, see [L
 
 This example uses Codex as both the chat host and a separate worker. The route IDs below are examples you create. Existing users can edit a saved route instead.
 
-1. **Integrations** — Add a Codex worker. Check `codex login status`, choose an [available model ID](docs/GUIDE.md#choose-a-model) and select supported effort levels for implementation, investigation and review.
+1. **Integrations** — Add a Codex worker. Check `codex login status`. [Choose a default model](docs/GUIDE.md#choose-a-model), leave it blank until you edit a route or workflow, or check **Let the host choose model and effort**.
 2. **Routes** — Create `work-solo`, add your Codex integration, set the concurrent worker limit to **1**, enable and save. Use **Sync Route Skills** on macOS or `agent-routes sync` on Linux to refresh commands in `~/.agents/skills`.
 3. **Projects** — Add the exact Git root you want to review. The default policy allows the Codex host. Enable **Codex · OpenAI** for the worker. Save, reopen the project and use **Check route** with `work-solo` and the review phase. [Restricted projects](docs/GUIDE.md#preview-and-restrict-a-project) need individual host and integration grants.
 4. **MCP Hosts** — Choose **Install MCP** for Codex. Start a fresh chat in that project. Installing MCP leaves project grants unchanged.

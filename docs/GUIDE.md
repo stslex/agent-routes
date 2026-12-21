@@ -89,7 +89,7 @@ Use `agent-routes hosts` to inspect detection. The installer preserves unrelated
 
 - **[Antigravity](https://antigravity.google/docs/ide/extensions/acp/)** runs through `agy acp`. On macOS choose [Google login (agy) or Gemini API key](MACOS.md#antigravity-with-google-sign-in). On Linux use the native login with the desktop keyring. Check the model and effort available to that specific account.
 - **[Hermes](https://hermesagent.com/docs/user-guide/features/acp) with Codex login** on macOS uses the [Codex account relay](MACOS.md#run-codex-and-hermes-together). This shares ChatGPT quota with Codex. For API billing, turn off **Use Codex CLI login** and select the intended profile.
-- **Hermes with a profile** supports a named custom HTTPS Chat Completions provider with a key variable. For OpenAI Responses, select the profile whose `model` uses `provider: openai-api`, `api_mode: codex_responses` and `base_url: https://api.openai.com/v1`. Copy the actual `model.default` value into the integration. Provide `OPENAI_API_KEY` in the profile's `.env` or the MCP environment. This spends OpenAI API credit. Choose effort levels supported by your model for both implementation and review. For example, [GPT-5.2](https://developers.openai.com/api/docs/models/gpt-5.2) accepts `high` and `xhigh` and rejects `max`. A missing named profile blocks the launch. The OpenAI API relay respects `NO_PROXY` and supports a loopback HTTP CONNECT proxy via `HTTPS_PROXY`.
+- **Hermes with a profile** supports a named custom HTTPS Chat Completions provider with a key variable. For OpenAI Responses, select the profile whose `model` uses `provider: openai-api`, `api_mode: codex_responses` and `base_url: https://api.openai.com/v1`. You can use the profile’s `model.default` as a default for the integration. Provide `OPENAI_API_KEY` in the profile's `.env` or the MCP environment. This spends OpenAI API credit. Choose effort levels supported by your model for both implementation and review. For example, [GPT-5.2](https://developers.openai.com/api/docs/models/gpt-5.2) accepts `high` and `xhigh` and rejects `max`. A missing named profile blocks the launch. The OpenAI API relay respects `NO_PROXY` and supports a loopback HTTP CONNECT proxy via `HTTPS_PROXY`.
 
 - **[Codex](https://developers.openai.com/codex/noninteractive/)** uses `codex exec --json`, a file-backed Codex login, the selected model ID and explicit effort through xhigh. The isolated client mounts the login file read-only. Its shell is denied access to that directory and the network. Refresh your login in Codex if needed.
 - **OpenCode 2** uses `opencode run --standalone --format json`. Choose `provider/model` from a global OpenAI-compatible provider with an HTTPS base URL. The worker uses one Chat Completions endpoint. Provider plugins, aliases, OAuth and arbitrary request overrides are unsupported. Use default effort unless your endpoint accepts `reasoning_effort`. An extra CA bundle can be supplied with `AGENT_ROUTES_OPENCODE_CA`.
@@ -160,14 +160,20 @@ In **Integrations**, choose effort separately for implementation, investigation 
 
 ## Choose a model
 
-Open **Integrations** and choose the client and login method. Available IDs appear directly in the editor. Choose a row to set the default or paste an exact ID into **Model ID**. The overview lists other known IDs under the integration. Long lists in the editor scroll. In Qt, focus the list and use the arrow keys, Home or End.
+Open **Integrations** and choose the client and login method. You can save immediately with an empty model, then select one in a route or workflow. Available IDs appear directly in the editor. Choose a row to set the default or paste an exact ID into **Model ID**. The overview lists other known IDs under the integration. Long lists in the editor scroll. In Qt, focus the list and use the arrow keys, Home or End.
 
-One integration can use different models for different work. Pick a model directly below its integration to add the member and set its model in one step. The **Auto** row follows changes to the indicated setting. **Pin** keeps an exact model ID, even when it happens to match the current default.
+In **Routes**, add integrations with the search field. Select a member to open its model, phase efforts and specialized review role together. Use the arrows to change assignment order. The other members stay collapsed.
+
+- **Leave the model blank** when the route or workflow will supply it. An unresolved assignment stops before a worker can run.
+- **Let the host choose model and effort** on an integration lets the invoking assistant decide for each task. A model pinned on a route overrides this integration setting.
+- **Let the host choose agents, models and effort** on a route applies to the whole team. The host can divide work among the listed members. Previous model and effort settings return when you uncheck the box. Required full-team reviews still apply.
+
+The host uses local model choices and project grants. Use **Refresh models** if no suitable IDs appear. Review the actual workers, accounts, models and effort before launch. The settings editor can show candidates in advance. It cannot predict how the host will split a particular request.
 
 | Where you choose | What changes |
 | --- | --- |
 | **Integrations** | The default model for this client and login. |
-| **Routes → Edit route** | This member in this route. Review the phase efforts below the model. **Auto · From integration** follows the integration default. |
+| **Routes → Edit route** | This member in this route. Review the phase efforts below the model. **From integration** follows the integration setting. |
 | **Workflow → Policy** | This project's managed assignments for the integration across permitted routes. **Auto · From route** follows the selected route. |
 | **Workflow → Graph → Agents** | This node's choice for the integration. **Auto · From policy** or **Auto · From route** restores the inherited setting. Save the graph, choose **Bind saved template**, review and approve locally before using it. |
 

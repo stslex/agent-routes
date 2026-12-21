@@ -107,7 +107,8 @@ extension WorkflowView {
             if catalog.targets[key] != nil {
                 quotaLabel(key)
                 InlineModels(choices: listings[key]?.choices ?? [], selected: node.models?[key] ?? "",
-                             inheritLabel: fallback, included: included) { id in
+                             inheritLabel: fallback, included: included,
+                             manualEntry: catalog.targets[key]?.model.isEmpty == true) { id in
                     change { $0.chooseModel(id, for: key) }
                 }
             }

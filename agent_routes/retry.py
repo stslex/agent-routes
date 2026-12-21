@@ -11,7 +11,16 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import config, history, identity, jobs, permissions, sandbox, workspace
+from . import (
+    config,
+    delegation,
+    history,
+    identity,
+    jobs,
+    permissions,
+    sandbox,
+    workspace,
+)
 
 INVALID = "Cannot verify the original assignment. Start a new run with separate approval."
 NOTICE = "The original request may already have incurred charges. Retrying consumes additional quota or money."
@@ -86,7 +95,7 @@ def _parent(run_id, worker, task, host):
 def _check(run, saved, task, batch, *, prepare=False):
     # Compare against the original scheduling limit in all three stages.
     # Admission still reads the current live limit.
-    settings = config.load().for_route(run["route"])
+    settings = delegation.restore(config.load(), run, {saved["integration"]})
     project, key = run["project"], saved["integration"]
     route = settings.routes.get(run["route"])
     if not settings.host_allowed(project, run["host"]) or not route or not route.enabled or key not in route.members:

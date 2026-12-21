@@ -30,12 +30,18 @@ Item {
         if (page === 1) {
             const specialized = item.review_mode === "specialized"
             const roles = item.review_roles || ({})
-            return (item.members || []).map(m => {
-                const name = cfg.targets[m]?.name ?? m
+            const members = (item.members || []).map(m => {
+                const target = cfg.targets[m]
+                const name = target?.name || m
                 const role = specialized ? Skin.roleLabel(roles[m]) : ""
-                const model = item.member_models?.[m] || cfg.targets[m]?.model
-                return (role ? name + " (" + role + ")" : name) + (model ? " · " + model : "")
+                const member = role ? name + " (" + role + ")" : name
+                if (item.host_choice) return member
+                const pin = item.member_models?.[m]
+                const model = !pin && target?.host_choice ? Skin.t("Host choice")
+                    : pin || target?.model || Skin.t("Unbound model")
+                return member + " · " + model
             }).join("    →    ")
+            return item.host_choice ? [Skin.t("Host choice"), members].filter(Boolean).join(" · ") : members
         }
         if (page === 2) {
             if (item.kind === "hermes") return item.codex_login ? "Hermes · " + Skin.t("Codex login") : "Hermes · " + Skin.t("Profile") + " " + item.profile
@@ -58,7 +64,7 @@ Item {
             if (Skin.language === "ru") return "Параллельных агентов до " + limit
             return "Max " + limit + (limit === 1 ? " concurrent worker" : " concurrent workers")
         }
-        if (page === 2) return item.model ?? ""
+        if (page === 2) return item.host_choice ? Skin.t("Host choice") : item.model || Skin.t("Unbound model")
         if (page === 3) {
             const policy = cfg.policies?.[key]
             if (policy) {
@@ -83,6 +89,7 @@ Item {
             const network = !item.proxy || item.proxy === "default" ? "" :
                 item.proxy === "direct" ? Skin.t(" · Direct") :
                 item.proxy.startsWith("@") ? " · " + item.proxy : Skin.t(" · Local proxy")
+            if (item.host_choice) return network.slice(3)
             if (item.kind === "zai") return Skin.t("Model default") + network
             const impl = targetEffort(item, "implement")
             const inv = targetEffort(item, "investigate")
@@ -147,7 +154,7 @@ Item {
             id: intro
             y: 70; width: parent.width; color: Skin.quiet; wrapMode: Text.Wrap
             text: Skin.t(["","A connected host coordinates the route. Set the number of workers that can run at once, the integration order, and the review policy.",
-                   "Choose the worker, exact model ID and effort for each phase. Login and remaining quota are unverified.",
+                   "Choose a worker and set model and effort defaults, or let the host choose.",
                    "Register the exact Git root and choose which hosts and workers may use it. Connect hosts on the MCP hosts page.",
                    "Changes apply to new runs. Active workers keep their settings.",""][library.page])
         }
@@ -219,12 +226,12 @@ Item {
                         id: alternatives
                         objectName: "library-models-" + entry.modelData
                         x: 46; y: 73; width: parent.width - x - 40
-                        visible: library.page === 2 && !!text
+                        visible: library.page === 2 && !entry.dataRow.host_choice && !!text
                         wrapMode: Text.Wrap
                         elide: Text.ElideNone
                         mono: true; color: Skin.quiet
                         text: (library.listings[entry.modelData]?.choices || [])
-                            .filter(c => c.id !== entry.dataRow.model).map(c => c.id).join("   ·   ")
+                            .filter(c => c.id && c.id !== entry.dataRow.model).map(c => c.id).join("   ·   ")
                     }
                     Column {
                         id: meta

@@ -319,6 +319,11 @@ def _cache_path(key, target):
 def refresh_target(key):
     """User action only. Keep successful catalog absence distinct from probe failure."""
     target = config.load().targets[key]
+    if not target.model:
+        result = discover(target.kind, profile=target.profile, codex_login=target.codex_login,
+                          google_login=target.google_login, refresh=True)
+        return {"available": "unknown", "catalog": [r for r in result["choices"] if r["source"] != "example"],
+                "reason": result["reason"]}
     path = _cache_path(key, target)
     if target.kind == "agy":
         result = agy_probe.probe(target, confirm=False)
@@ -363,7 +368,7 @@ def _saved(settings, context, editing=None):
     """Match the client, profile and login. Saved IDs supply no provider evidence."""
     keys = {k for k, t in settings.targets.items() if _context(t) == context}
     for key, target in settings.targets.items():
-        if key in keys and key != editing:
+        if target.model and key in keys and key != editing:
             yield target.model
     for route in settings.routes.values():
         for key, model in route.member_models.items():
@@ -393,7 +398,7 @@ def catalog(settings):
                                google_login=context[3])
             found[context] = editor_choices(settings, listing, *context)
         listing = found[context]
-        rows = {target.model: _choice(target.model, "saved")}
+        rows = {target.model: _choice(target.model, "saved")} if target.model else {}
         for row in listing["choices"]:
             if row["source"] != "example" and not (row["id"] == target.model and row["source"] == "hint"):
                 rows[row["id"]] = row

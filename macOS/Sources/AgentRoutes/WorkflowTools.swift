@@ -51,7 +51,8 @@ extension WorkflowView {
                 if catalog.targets[key] != nil {
                     quotaLabel(key)
                     InlineModels(choices: listings[key]?.choices ?? [], selected: member?.model ?? "",
-                                 inheritLabel: inheritedModel(key), included: member != nil) { id in
+                                 inheritLabel: inheritedModel(key), included: member != nil,
+                                 manualEntry: catalog.targets[key]?.model.isEmpty == true) { id in
                         recipient = key
                         let budget = overview?.catalog.first { $0.integration == key }?.budget
                         var entry = member ?? WorkflowRecipient(group: budget == "ChatGPT account" ? "chatgpt" : "shared")

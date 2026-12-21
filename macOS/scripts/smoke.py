@@ -213,6 +213,8 @@ def main(home):
     )
     data["targets"]["test"] = {"name": "Fixture", "kind": "codex", "model": "fixture"}
     data["routes"]["test"] = {"name": "Test", "members": ["test"]}
+    data["targets"]["later"] = {"name": "Later", "kind": "codex"}
+    data["routes"]["delegate"] = {"name": "Delegate", "members": ["later"], "host_choice": True}
     data["targets"]["fail"] = {"name": "Failure", "kind": "codex", "model": "fixture-fail"}
     data["routes"]["pair"] = {"name": "Pair", "members": ["test", "fail"]}
     data["targets"]["other"] = {"name": "Other", "kind": "codex", "model": "fixture"}
@@ -298,6 +300,18 @@ def main(home):
                     )
                     run("git", "apply", "--check", str(patch))
             assert source.read_text() == "dirty\n"
+        options = tool("list", project=str(project))["host_options"]["later"]
+        assert "medium" in options["fixture"]
+        args = {"route": "delegate", "project": str(project), "phase": "review",
+                "tasks": [{"goal": "review fixture"}], "members": ["later"]}
+        assert not tool("preview", **args)["allowed"]
+        args["choices"] = {"later": {"model": "fixture", "effort": "medium"}}
+        preview = tool("preview", **args)
+        assert preview["allowed"], preview
+        batch = finish(tool, tool("start", **args, preview_id=preview["preview_id"]))
+        worker = batch["workers"][0]
+        assert (worker["state"], worker["model"], worker["effort"]) == ("done", "fixture", "medium"), batch
+        assert tool("list")["targets"]["later"]["model"] == ""
         selected_members(tool, project)
         queued_review(tool, project, members)
         assert source.read_text() == "dirty\n"

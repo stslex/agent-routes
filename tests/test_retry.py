@@ -161,6 +161,45 @@ class RetryTest(unittest.TestCase):
     def confirm(self, preview_id, **kwargs):
         return retry.confirm(self.parent_id, self.failed_worker, self.task, preview_id, **kwargs)
 
+    def test_host_selected_model_and_effort_survive_retry(self):
+        target = self.settings.targets["neon"]
+        target.host_choice = True
+        target.model = ""
+        other = self.settings.targets["other"] = config.Target(name="Saved", kind="agy", model="selected")
+        args = (self.route, self.project, "review", [self.task])
+        kwargs = {"members": ["neon"], "choices": {"neon": {"model": other.model, "effort": "low"}}}
+        self.settings.policies[str(self.project)].workers["neon@selected"] = self.recipient.fingerprint
+        plan = jobs.preview(*args, **kwargs)
+        self.assertTrue(plan["allowed"], plan)
+        run = jobs.start(*args, **kwargs, preview_id=plan["preview_id"])
+        self.parent_id = run["id"]
+        self.failed_worker = 1
+        self.launch.reset_mock()
+        asyncio.run(jobs.work(self.parent_id))
+        child = self.confirm(self.allowed_preview(), confirmed=True)
+        asyncio.run(jobs.work(child["id"]))
+        worker = jobs.status(child["id"])["workers"][0]
+        self.assertEqual((worker["state"], worker["model"], worker["effort"]), ("done", "selected", "low"))
+
+    def test_retry_ignores_catalog_drift_of_successful_sibling(self):
+        from agent_routes import models
+
+        self.settings.routes[self.route].host_choice = True
+        args = (self.route, self.project, "review", [self.task])
+        choices = {k: {"model": t.model, "effort": "high"} for k, t in self.settings.targets.items()}
+        plan = jobs.preview(*args, choices=choices)
+        self.assertTrue(plan["allowed"], plan)
+        run = jobs.start(*args, choices=choices, preview_id=plan["preview_id"])
+        self.parent_id = run["id"]
+        self.launch.reset_mock()
+        asyncio.run(jobs.work(self.parent_id))
+        catalog = models.catalog(self.settings)
+        catalog["glm"]["choices"] = []
+        with patch.object(models, "catalog", return_value=catalog):
+            child = self.confirm(self.allowed_preview(), confirmed=True)
+            asyncio.run(jobs.work(child["id"]))
+        self.assertEqual(jobs.status(child["id"])["completed"], 1)
+
     def test_retry_keeps_selected_reviewer_even_when_it_was_second_in_the_route(self):
         args = (self.route, self.project, "review", [self.task])
         plan = jobs.preview(*args, members=["neon"])

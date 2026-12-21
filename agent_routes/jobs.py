@@ -18,6 +18,7 @@ from . import (
     activity,
     clients,
     config,
+    delegation,
     discovery,
     history,
     identity,
@@ -134,9 +135,10 @@ def _assign(settings, project, route, phase, tasks, competing, *, members=None, 
     return planned, permissions.assess(settings, str(project), planned, prepare=prepare)
 
 
-def plan(settings, project, route, phase, tasks, competing=False, *, members=None):
+def plan(settings, project, route, phase, tasks, competing=False, *, members=None, choices=None, review_choices=None):
     """Check assignments and grants independently of the coordinating host."""
-    specs, recipients = _assign(settings.for_route(route), project, route, phase, tasks, competing, members=members)
+    scoped = delegation.bind(settings, str(project), route, phase, members, choices, review_choices)
+    specs, recipients = _assign(scoped, project, route, phase, tasks, competing, members=members)
     permissions.require(recipients, grants_only=True)
     return specs
 
@@ -171,6 +173,8 @@ def _evaluate(settings, project, route, phase, tasks, base, competing, host, *, 
         # A selected run must never silently become a full-route launch, even
         # when both happen to resolve to the same workers today.
         request.append(members)
+    if decisions := delegation.decisions(settings.routes[route]):
+        request.append(decisions)
     sections = (
         request,
         [settings.routes[route].model_dump(exclude={"public_instructions"}),
@@ -198,11 +202,17 @@ def _review_plan(settings, route, phase):
             "parallelism": selected.limit}
     if phase == "implement":
         # A follow-up is a separate host decision and needs its own permissions check.
-        plan["reviewers"] = [
-            {"integration": key, "review_role": selected.role(key),
-             "effort": selected.level(key, settings.targets[key], "review")}
-            for key in selected.members
-        ]
+        plan["reviewers"] = []
+        for key in selected.members:
+            target = settings.targets[key]
+            row = {"integration": key, "review_role": selected.role(key)}
+            if choice := selected._choices.get("review", {}).get(key):
+                row.update(model=choice.model, effort=choice.effort)
+            elif selected.delegates(key, target):
+                row.update(model=None, effort=None)
+            else:
+                row["effort"] = selected.level(key, target, "review")
+            plan["reviewers"].append(row)
     return plan
 
 
@@ -211,8 +221,19 @@ def _follow_up(settings, project, plan, *, local=False, observed=None):
     if plan["review_policy"] == "manual":
         return {"required": False, "checked": False, "count": 0}
     reviewers = plan["reviewers"]
-    specs = [{"integration": row["integration"], "level": row["effort"]} for row in reviewers]
+    targets = settings.targets.copy()
+    for row in reviewers:
+        if model := row.get("model"):
+            key = row["integration"]
+            targets[key] = targets[key].with_model(model)
+    settings = settings.model_copy(update={"targets": targets})
+    specs = [{"integration": row["integration"], "level": row["effort"]} for row in reviewers if row["effort"]]
     recipients = permissions.assess(settings, project, specs)
+    for row in reviewers:
+        if not row["effort"]:
+            recipients[row["integration"]] = permissions.Recipient(
+                "Unknown", "Unknown", issue="No available review model. Refresh models or check Projects.", denied=True
+            )
     if observed is not None:
         observed.update({k: v for k, v in recipients.items() if not v.issue})
     rows, blockers = [], []
@@ -220,7 +241,7 @@ def _follow_up(settings, project, plan, *, local=False, observed=None):
         key = row["integration"]
         item = recipients[key]
         rows.append({
-            **row, "model": settings.targets[key].model,
+            **row, "model": row.get("model", settings.targets[key].model),
             "network": item.local_network if local else item.network,
             "auth": item.auth, "budget": item.budget,
             "recipient_id": item.fingerprint[:12] or None,
@@ -241,9 +262,9 @@ def _follow_up(settings, project, plan, *, local=False, observed=None):
 
 
 def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host="codex", catalog=None,
-            members=None):
+            members=None, choices=None, review_choices=None):
     """Read local configuration only. A preview never authorizes a worker."""
-    settings = (catalog or config.load()).for_route(route)
+    settings = catalog or config.load()
     response = {
         "route": route, "project": project, "phase": phase, "host": host,
         "workers": [], "count": 0, "blockers": [], "allowed": False, "preview_id": None,
@@ -258,6 +279,8 @@ def preview(route, project, phase, tasks, base="HEAD", competing=False, *, host=
         project = str(_root(project))
         # A bad assignment can block a known route without changing its policy.
         if route in settings.routes and settings.host_allowed(project, host):
+            settings = delegation.bind(settings, project, route, phase, members, choices, review_choices,
+                                       preview=response)
             response.update(_review_plan(settings, route, phase))
             mode = response["review_mode"]
             if phase == "implement":
@@ -331,9 +354,14 @@ def launch_cli(*args):
 
 
 def start(route, project, phase, tasks, base="HEAD", competing=False, *, host="codex", preview_id=None,
-          members=None):
-    settings = config.load().for_route(route)
+          members=None, choices=None, review_choices=None):
+    settings = config.load()
     project = _root(project)
+    if not settings.host_allowed(str(project), host):
+        raise permissions.PlanError("This host has no access to the project. Check Projects.")
+    settings = delegation.bind(settings, str(project), route, phase, members, choices, review_choices)
+    if settings.routes[route]._choices and not preview_id:
+        raise permissions.PlanError("For host choices call routes_preview and supply preview_id.")
     jobs, recipients, identity = _evaluate(
         settings, str(project), route, phase, tasks, base, competing, host, members=members
     )
@@ -401,6 +429,7 @@ def _publish(settings, project, route, phase, jobs, recipients, plan_id, host, b
             },
         )
     review = _review_plan(settings, route, phase)
+    decisions = delegation.decisions(settings.routes[route])
     if managed and managed["follow_up"]:
         review["reviewers"] = [
             {"integration": w["integration"], "review_role": w["role"], "effort": w["computed"]}
@@ -422,6 +451,7 @@ def _publish(settings, project, route, phase, jobs, recipients, plan_id, host, b
             **({"members": members} if members is not None else {}),
             "base": base if phase == "review" else None,
             **review,
+            **({"host_choices": decisions} if decisions else {}),
             **(parent or {}),
             **({"managed": managed} if managed else {}),
         },
@@ -743,12 +773,11 @@ def failure(exc):
     return f"{type(exc).__name__}. Check configuration, client login and available disk space."
 
 
-def _launch_settings(info, settings=None):
+def _launch_settings(info, settings=None, *, live=None):
     """Pin only the scheduling field for comparison with the approved plan."""
     if settings is None:
-        settings = config.load()
+        settings = delegation.restore(config.load(), info, live)
     key = info["route"]
-    settings = settings.for_route(key)
     route = settings.routes.get(key)
     if route and route.limit != info.get("parallelism", route.limit):
         routes = {**settings.routes, key: route.model_copy(update={"limit": info["parallelism"]})}
@@ -770,9 +799,9 @@ def _refresh(job, info):
         if spec != info["spec"]:
             raise permissions.PlanError("Assignment changed.")
         return recipients[spec["integration"]].credentials
-    settings = _launch_settings(info)
     project, spec = info["project"], info["spec"]
     key = spec["integration"]
+    settings = _launch_settings(info, live={key})
     route = settings.routes.get(info["route"])
     if (not settings.host_allowed(project, info["host"]) or not route or not route.enabled
             or key not in route.members or settings.targets[key].worker_settings() != spec["target"]):
@@ -859,9 +888,9 @@ def _prepare_group(info, folders):
             info, spec, recipients[spec["integration"]], settings, batch)} for spec in specs]
     shared = info["phase"] == "review" or info["competing"]
     tasks = [Task.model_validate(spec["task"]) for spec in (saved[:1] if shared else saved)]
-    settings = _launch_settings(info)
     needed = {row["integration"] for row, folder in zip(saved, folders, strict=True)
               if not _cancelled(folder)}
+    settings = _launch_settings(info, live=needed)
     # Keep the original preview binding for a cancelled-only recipient, even
     # if its login has disappeared. Never exempt a live sibling using that ID.
     cancelled = {row["integration"]: row["recipient_fingerprint"] for row in saved

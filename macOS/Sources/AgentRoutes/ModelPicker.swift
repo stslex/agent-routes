@@ -108,7 +108,7 @@ enum ModelRules {
     }
 
     static func modelIssue(_ target: Integration) -> String? {
-        if target.model.isEmpty { return "Choose a model or enter its exact ID." }
+        if target.model.isEmpty { return nil }
         // Validate the literal ID, not a trimmed or case-normalized spelling.
         guard target.model.range(of: #"\A[\w./:+-]{1,100}\z"#, options: .regularExpression) != nil else {
             return "Use an exact model ID (up to 100 characters, no spaces)."
@@ -142,6 +142,25 @@ enum ModelRules {
         return allowedLevels(for: scoped, choice: choice)
     }
 
+    static func routeIssue(_ route: Route, member: String, integration: Integration,
+                           choices: [ModelChoice]) -> String? {
+        var scoped = integration
+        if let model = route.member_models[member] {
+            scoped.model = model
+            if let issue = modelIssue(scoped) { return issue }
+        }
+        guard !route.delegates(member, to: integration) else { return nil }
+        let levels = routeLevels(route, member: member, integration: integration, choices: choices)
+        for phase in Integration.Phase.allCases {
+            let override = route.member_effort[member]?[phase.rawValue]
+            if (override != nil || route.member_models[member] != nil)
+                && !levels.contains(override ?? integration.effectiveEffort(for: phase)) {
+                return "Check phase efforts for this model."
+            }
+        }
+        return nil
+    }
+
     static func unsupportedPhases(for target: Integration, levels: [String]) -> [Integration.Phase] {
         Integration.Phase.allCases.filter { !levels.contains(target.effectiveEffort(for: $0)) }
     }
@@ -149,7 +168,7 @@ enum ModelRules {
     static func unsupportedRouteEfforts(in routes: [String: Route], member: String?, levels: [String]) -> [String] {
         guard let member else { return [] }
         return routes.keys.sorted().flatMap { id -> [String] in
-            guard let route = routes[id], route.members.contains(member), route.member_models[member] == nil,
+            guard let route = routes[id], !route.host_choice, route.members.contains(member), route.member_models[member] == nil,
                   let overrides = route.member_effort[member] else {
                 return []
             }
@@ -161,7 +180,7 @@ enum ModelRules {
     }
 
     static func canSave(_ target: Integration, choice: ModelChoice?, routes: [String: Route], member: String?) -> Bool {
-        let levels = allowedLevels(for: target, choice: choice)
+        let levels = target.host_choice ? target.levels : allowedLevels(for: target, choice: choice)
         // The engine also validates both stored fallbacks, even when every phase overrides them.
         return profileIsValid(target.profile) && modelIssue(target) == nil
             && (target.codex_login != true || target.kind == "hermes")
@@ -180,26 +199,34 @@ struct ModelPicker: View {
     let state: ModelPickerState
     let loading, canRefresh: Bool
     let refresh: () -> Void
+    var hostChoice = false
 
     var body: some View {
         let selected = state.choice(for: model)
         Section(ui("Model")) {
-            if !state.choices.isEmpty {
-                InlineModels(choices: state.choices, selected: model) { model = $0 }
-            }
-            TextField(ui(["opencode", "zai"].contains(kind) ? "Provider/model" : "Model ID"), text: $model,
-                      prompt: Text(ui("Enter ID manually")))
-                .autocorrectionDisabled()
-                .help(ui("Enter an exact model ID manually or choose one from the list."))
-            if !model.isEmpty {
-                let origin = savedID?.utf8.elementsEqual(model.utf8) == true ? ui("Saved integration ID") : nil
-                let provenance = selected?.label(savedLocally: state.isSavedLocally(model)) ?? ui("Entered ID")
-                note([origin, provenance].compactMap { $0 }.joined(separator: " · "))
-                if savedID != model {
-                    let origin = savedID.map { $0 + " → " } ?? ui("New integration") + " · "
-                    note(origin + model + ". " + ui("Review grants in Projects and renew any workflow policy after saving."))
+            if hostChoice {
+                note(ui("The host chooses from available models for each task."))
+            } else {
+                if !state.choices.isEmpty {
+                    InlineModels(choices: state.choices, selected: model) { model = $0 }
                 }
-                if selected?.levels.isEmpty != false { note(ui("Model-specific reasoning levels are unknown.")) }
+                TextField(ui(["opencode", "zai"].contains(kind) ? "Provider/model" : "Model ID"), text: $model,
+                          prompt: Text(ui("Enter ID manually")))
+                    .autocorrectionDisabled()
+                    .help(ui("Enter an exact model ID manually or choose one from the list."))
+                if model.isEmpty {
+                    note(ui("Leave the model blank to set it later in a route or workflow."))
+                } else {
+                    Button(ui("Clear model")) { model = "" }
+                    let origin = savedID?.utf8.elementsEqual(model.utf8) == true ? ui("Saved integration ID") : nil
+                    let provenance = selected?.label(savedLocally: state.isSavedLocally(model)) ?? ui("Entered ID")
+                    note([origin, provenance].compactMap { $0 }.joined(separator: " · "))
+                    if savedID != model {
+                        let origin = savedID.flatMap { $0.isEmpty ? nil : $0 }.map { $0 + " → " } ?? ui("New integration") + " · "
+                        note(origin + model + ". " + ui("Review grants in Projects and renew any workflow policy after saving."))
+                    }
+                    if selected?.levels.isEmpty != false { note(ui("Model-specific reasoning levels are unknown.")) }
+                }
             }
             if loading {
                 ProgressView(ui(state.pending?.refresh == true ? "Refreshing models…" : "Reading local model choices…"))
@@ -212,8 +239,8 @@ struct ModelPicker: View {
                 } else if reply.cache != nil && reply.reason.isEmpty {
                     note(ui("Listing cached for one hour."))
                 }
-                if !reply.reason.isEmpty { note(reply.reason) }
-                if state.choices.isEmpty { note(ui("No model choices found. Enter an exact ID manually.")) }
+                if !reply.reason.isEmpty { note(ui(reply.reason)) }
+                if state.choices.isEmpty { note(ui("No model choices available.")) }
             }
             note(ui("Opening this editor or changing client settings reads local choices only. Refresh may contact your client or provider and use quota. No project files or prompts are sent."))
             Button(ui("Refresh models"), action: refresh).disabled(!canRefresh)
@@ -234,7 +261,19 @@ struct InlineModels: View {
     let selected: String
     var inheritLabel: String? = nil
     var included = true
+    var manualEntry = false
     let pick: (String) -> Void
+    @State private var draft = ""
+
+    private var canPin: Bool {
+        draft.range(of: #"\A[\w./:+-]{1,100}\z"#, options: .regularExpression) != nil
+    }
+
+    private func pinDraft() {
+        guard canPin else { return }
+        pick(draft)
+        draft = ""
+    }
 
     private var ids: [String] {
         var values = choices.map(\.id)
@@ -305,6 +344,14 @@ struct InlineModels: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 modelList
+                if manualEntry {
+                    HStack {
+                        TextField(ui("Exact model ID"), text: $draft)
+                            .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                            .onSubmit { pinDraft() }
+                        Button(ui("Pin")) { pinDraft() }.disabled(!canPin)
+                    }
+                }
             }
         } else {
             modelList

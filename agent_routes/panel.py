@@ -41,6 +41,22 @@ def preview(project, route, host, phase, *, catalog=None, members=None):
         for i in range(count)
     ]
     result = jobs.preview(route, project, phase, tasks, host=host, catalog=settings, members=members)
+    if options := result.get("host_options"):
+        # A local illustration cannot choose on the host's behalf. Check fixed
+        # members and display the eligible destinations for each delegated member.
+        scoped = settings.for_route(route)
+        keys = selected.members if members is None else members
+        fixed = [{"integration": k, "level": selected.level(k, scoped.targets[k], phase)}
+                 for k in keys if k not in options["choices"]]
+        manual = permissions.assess(scoped, project, fixed)
+        rows = [f"{k} · {scoped.targets[k].model or '—'}" for k in manual]
+        rows.extend(f"{k} · " + (", ".join(ids) or "—") for k, ids in options["models"].items())
+        blocked = any(r.issue for r in manual.values()) or any(not v for v in options["models"].values())
+        message = ("Check project access and refresh the available models." if blocked else
+                   "The host chooses at launch. Check recipients, models and effort in the launch preview.")
+        return {"allowed": False, "pending": not blocked, "summary": "\n".join([
+            message, *rows, result["read_scope"], result["write_scope"],
+        ])}
     count = result["count"]
     lines = [f"{host} · {phase} · {count} {'worker' if count == 1 else 'workers'}"]
     lines.append(f"Up to {selected.limit} at once across this route. Extra workers wait in order.")

@@ -61,9 +61,9 @@ import SwiftUI
     }
 
     func routeModel(_ key: String) -> String {
-        let base = catalog.targets[key]?.model ?? ui("Unbound")
+        let base = catalog.targets[key]?.modelLabel ?? ui("Unbound")
         let routes = policy.routes.compactMap { catalog.routes[$0] }.filter { $0.members.contains(key) }
-        let ids = routes.map { $0.member_models[key] ?? base }
+        let ids = routes.map { $0.modelLabel(key, target: catalog.targets[key]) }
         return ids.isEmpty ? base : Set(ids).sorted().joined(separator: " / ")
     }
 

@@ -87,7 +87,63 @@ class PanelTest(unittest.TestCase):
             self.assertEqual(picker.property("selectedId"), "one")
             probe.assert_awaited_once()
 
+    def test_optional_model_and_host_choice_round_trip(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        self.panel.resize(870, 540)
+        self.click("nav-targets")
+        self.root.edit("")
+        self.click_in_form("client-Codex")
+        self.slug.setProperty("text", "later")
+        self.label.setProperty("text", "Later")
+        self.assertEqual(self.find_item("model", self.editor).property("text"), "")
+        self.editor.commit(False)
+        self.assertEqual(self.editor.property("issue"), "")
+        self.assertEqual(config.load().targets["later"].model, "")
+        self.root.edit("glm")
+        self.click_in_form("clear-model")
+        self.assertTrue(self.find_item("unbound-model-note").isVisible())
+        self.click_in_form("integration-host-choice")
+        self.assertFalse(self.find_item("effort-implement").isVisible())
+        self.assertTrue(self.find_item("refresh-models").isVisible())
+        self.editor.setProperty("codexLogin", True)
+        self.editor.commit(False)
+        self.assertEqual(self.editor.property("issue"), "")
+        target = config.load().targets["glm"]
+        self.assertEqual(target.model, "")
+        self.assertTrue(target.host_choice)
+        self.assertTrue(target.codex_login)
+        self.assertEqual(target.level("review"), "xhigh")
+        self.click("nav-routes")
+        self.root.edit("work-mixed")
+        self.click_in_form("route-inspect-glm")
+        self.assertFalse(self.find_item("route-effort-glm").isVisible())
+        self.editor.setMemberModel("glm", "fixed")
+        self.editor.setMemberEffort("glm", "review", "medium")
+        self.assertTrue(self.find_item("route-effort-glm").isVisible())
+        self.click_in_form("route-inspect-neon")
+        self.assertIsNone(self.find_item("route-inspector-glm"))
+        self.click_in_form("route-host-choice")
+        self.assertIsNone(self.find_item("route-inspector-neon"))
+        self.editor.commit(False)
+        self.assertEqual(self.editor.property("issue"), "")
+        route = config.load().routes["work-mixed"]
+        self.assertTrue(route.host_choice)
+        self.assertEqual(route.member_models, {"glm": "fixed"})
+        self.assertEqual(route.member_effort, {"glm": {"review": "medium"}})
+        self.root.edit("work-mixed")
+        self.assertTrue(self.editor.property("routeHostChoice"))
+        self.find_item("route-host-choice").forceActiveFocus()
+        QTest.keyClick(self.panel.view, Qt.Key_Space)
+        self.assertFalse(self.editor.property("routeHostChoice"))
+        self.click_in_form("route-inspect-glm")
+        self.assertEqual(self.find_item("route-level-glm-review").property("displayText"), "medium")
+        self.editor.commit(False)
+        self.assertFalse(config.load().routes["work-mixed"].host_choice)
+
     def test_route_model_rows_visible_add_inherit_and_persist(self):
+        from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
 
         from agent_routes import models
@@ -109,7 +165,12 @@ class PanelTest(unittest.TestCase):
             self.click("nav-routes")
             self.root.edit("work-mixed")
             QTest.qWait(100)
-            self.click_in_form("route-model-alpha-model-beta")
+            self.click_in_form("member-toggle-alpha")
+            self.click_in_form("route-inspect-alpha")
+            picker = self.find_item("route-model-alpha")
+            picker.forceActiveFocus()
+            QTest.keyClick(self.panel.view, Qt.Key_End)
+            self.app.processEvents()
             self.assertEqual(self.qml_value(self.editor, "memberModels"), {"alpha": "model-beta"})
             self.assertEqual(self.qml_value(self.editor, "members")[-1], "alpha")
             level = self.find_item("route-level-alpha-review", self.editor)
@@ -120,9 +181,15 @@ class PanelTest(unittest.TestCase):
             self.assertEqual(saved.routes["work-mixed"].member_models, {"alpha": "model-beta"})
             self.assertEqual(saved.targets["alpha"].model, "model-alpha")
             self.root.edit("work-mixed")
-            self.click_in_form("route-model-alpha-inherit")
+            self.click_in_form("route-inspect-alpha")
+            self.find_item("route-model-alpha").forceActiveFocus()
+            QTest.keyClick(self.panel.view, Qt.Key_Home)
+            self.app.processEvents()
             self.assertEqual(self.qml_value(self.editor, "memberModels"), {})
-            self.click_in_form("route-model-alpha-model-beta")
+            picker = self.find_item("route-model-alpha")
+            picker.forceActiveFocus()
+            QTest.keyClick(self.panel.view, Qt.Key_End)
+            self.app.processEvents()
             self.click_in_form("member-toggle-alpha")
             self.assertEqual(self.qml_value(self.editor, "memberModels"), {})
             self.editor.commit(False)
@@ -594,6 +661,34 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(value()["graph"], fixture["graph"])
         editor.close()
 
+    def test_workflow_empty_integration_accepts_exact_model(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+
+        self.panel.resize(1160, 770)
+        self.panel.settings.targets["glm"].model = ""
+        config.save(self.panel.settings)
+        self.panel.catalogChanged.emit()
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        editor.request("demo", "{}")
+        QTest.qWait(120)
+
+        def item(key):
+            return self.find_item("workflow-" + key, editor.property("contentItem"))
+
+        item("add").clicked.emit()
+        item("section-1").clicked.emit()
+        self.app.processEvents()
+        exact = item("exact-glm")
+        self.assertTrue(exact.isVisible())
+        exact.setProperty("text", "manual")
+        item("pin-glm").clicked.emit()
+        node = self.qml_value(editor, "document")["graph"]["nodes"][-1]
+        self.assertEqual(node["models"], {"glm": "manual"})
+        self.assertEqual(node["alternatives"], ["glm"])
+        self.assertEqual(config.load().targets["glm"].model, "")
+
     def test_workflow_native_fields_ports_and_policy(self):
         from PySide6.QtCore import QObject, QPointF, Qt
         from PySide6.QtTest import QTest
@@ -1039,7 +1134,8 @@ class PanelTest(unittest.TestCase):
         self.click_in_form("route-member-search-input")
         QTest.keyClicks(self.panel.view, ids[-1])
         self.app.processEvents()
-        self.assertIsNone(self.find_item("member-toggle-" + ids[0], self.editor))
+        self.assertIsNotNone(self.find_item("route-inspect-" + ids[0], self.editor))
+        self.assertIsNone(self.find_item("member-toggle-" + ids[7], self.editor))
         self.click_in_form("member-toggle-" + ids[-1])
         self.click_in_form("member-up-" + ids[-1])
         order = [*ids[:6], ids[-1], ids[6]]
@@ -1433,7 +1529,9 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(self.editor.property("reviewPolicy"), "manual")
         self.click_in_form("review-mode-specialized")
         self.assertEqual(self.editor.property("reviewMode"), "specialized")
+        self.click_in_form("route-inspect-glm")
         self.click_in_form("member-role-glm-security")
+        self.click_in_form("route-inspect-neon")
         self.click_in_form("member-role-neon-testing")
         self.assertEqual(
             self.qml_value(self.editor, "reviewRoles"),
@@ -1474,6 +1572,7 @@ class PanelTest(unittest.TestCase):
 
         # General clears a role and removing a member removes dangling role entries.
         self.root.edit("work-mixed")
+        self.click_in_form("route-inspect-neon")
         self.click_in_form("member-role-neon-general")
         self.click_in_form("member-toggle-glm")
         self.assertEqual(self.qml_value(self.editor, "members"), ["neon"])

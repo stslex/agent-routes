@@ -11,6 +11,7 @@ from pydantic import Field, model_serializer, model_validator
 from . import (
     advice,
     config,
+    delegation,
     discovery,
     evidence,
     history,
@@ -48,17 +49,29 @@ class Node(config.Schema):
     reads: list[str] = Field(default_factory=list)
     writes: list[str] = Field(default_factory=list)
     reviews: config.Slug | None = None
+    models: dict[config.Slug, config.ModelID] = Field(default_factory=dict)
+    review_models: dict[config.Slug, config.ModelID] = Field(default_factory=dict)
     effort: config.Level | None = None
     review_efforts: dict[config.Slug, config.Level] = Field(default_factory=dict)
     separation: str = Field(default="", max_length=160)
     recipe: config.Slug | None = None
 
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        row = handler(self)
+        for key in ("models", "review_models"):
+            if not row.get(key):
+                row.pop(key, None)
+        return row
+
     @model_validator(mode="after")
     def validate_node(self):
         if self.task_id in self.requires or self.reviews and self.reviews not in self.requires:
             raise Error("Review an accepted dependency. Self dependencies are invalid.")
-        if self.owner != "route" and (self.effort or self.review_efforts or self.recipe):
-            raise Error("Choose effort and recipes only for a route.")
+        if self.owner != "route" and (
+            self.effort or self.review_efforts or self.models or self.review_models or self.recipe
+        ):
+            raise Error("Choose effort, models and recipes only for a route.")
         if self.owner == "native" and self.writes:
             raise Error("Native investigations are read-only.")
         if any(not workspace.safe(p) for p in self.reads + self.writes):
@@ -132,15 +145,38 @@ def path(project):
     return config.CONFIG.parent / "coordination-v1" / (digest(project) + ".json")
 
 
-def effective(settings, policy, route, step=None):
-    """Only locally approved bindings and the saved template can override a route."""
-    overrides = {k: b.model for k, b in policy.targets.items() if b.model}
+def effective(settings, policy, route, step=None, chosen=None):
+    """Node and policy pins always take precedence over a host decision."""
+    overrides = dict(chosen or {})
+    overrides.update({k: b.model for k, b in policy.targets.items() if b.model})
     if step:
         overrides.update(step.models)
     return settings.for_route(route, overrides)
 
 
-def destinations(settings, policy, graph, phase=None):
+def _delegated(settings, policy, route, step, key):
+    binding = policy.targets.get(key)
+    return (binding and not binding.model and not (step and key in step.models)
+            and route.delegates(key, settings.targets[key]))
+
+
+def _bind_models(settings, project, policy, name, step, keys, chosen):
+    route = settings.routes[name]
+    dynamic = [k for k in keys if _delegated(settings, policy, route, step, k)]
+    if set(dynamic) != chosen.keys():
+        raise Error(f"Choose models only for delegated members {dynamic} from routes_capabilities.")
+    available = delegation.options(settings, project, dynamic)
+    efforts = {}
+    for key in dynamic:
+        if chosen[key] not in available[key]:
+            raise Error(f"Choose an approved model for {key} from routes_capabilities.")
+        efforts[key] = available[key][chosen[key]]
+    return effective(settings, policy, name, step, chosen), efforts
+
+
+def destinations(settings, policy, graph, project, phase=None):
+    """Enumerate every eligible model separately for local consent and quota checks."""
+    eligible = {}
     for name in policy.routes:
         route = settings.routes[name]
         for step in graph.nodes if graph else [None]:
@@ -153,7 +189,15 @@ def destinations(settings, policy, graph, phase=None):
                     continue
                 if step and key not in step.alternatives:
                     continue
-                yield name, key, scoped, step
+                if not _delegated(settings, policy, route, step, key):
+                    yield name, key, scoped, step, None
+                    continue
+                if key not in eligible:
+                    eligible.update(delegation.options(settings, project, [key]))
+                if not eligible[key]:
+                    raise Error(f"{key} needs a model list and project access. Refresh models or check Projects.")
+                for model, levels in eligible[key].items():
+                    yield name, key, effective(settings, policy, name, step, {key: model}), step, levels
 
 
 def _template(project, policy):
@@ -185,9 +229,14 @@ def seal(settings, project, policy, *, resolved=None, labels=None, graph=None, a
     for key in policy.targets:
         if key not in settings.targets or not any(key in settings.routes[r].members for r in routes):
             raise Error("Choose a saved integration in an approved route.")
-    for _, key, scoped, _ in destinations(settings, policy, graph):
+    choices = {}
+    for _, key, scoped, _, levels in destinations(settings, policy, graph, project):
         target = scoped.targets[key]
         pin = target.grant_id(key)
+        if levels is not None:
+            choices[pin] = levels
+        if not target.model:
+            raise Error(f"{key} · {permissions.UNBOUND}")
         if pin in pins:
             continue
         item = permissions.resolve(key, target)
@@ -207,6 +256,10 @@ def seal(settings, project, policy, *, resolved=None, labels=None, graph=None, a
         if labels is not None:
             labels[pin] = permissions.label(target, item)
         pins[pin] = [item.fingerprint, target.model_dump()]
+    for pin, levels in choices.items():
+        pins[pin].append(levels)
+        if labels is not None:
+            labels[pin] += " · Host chooses model"
     grant = settings.policies.get(project)
     access = grant.model_dump() if grant else [settings.projects[project], settings.access.get(project)]
     return digest(
@@ -246,7 +299,7 @@ def access(project, host, workflow=None):
     return _access(project, host, workflow)[:3]
 
 
-def options(key, target, binding, default):
+def options(key, target, binding, default, host_levels=None):
     row, freshness, availability = models.evidence(key, target)
     if not discovery.which("opencode" if target.kind == "zai" else target.kind):
         availability = "unavailable"
@@ -254,7 +307,16 @@ def options(key, target, binding, default):
     if target.kind == "codex" or target.codex_login:
         levels = [v for v in levels if v != "max"]
     allowed = [v for v in binding.levels if v in levels]
+    if host_levels is not None:
+        if binding.mode == "inherit":
+            # Adapter limits alone are not evidence of supported reasoning levels.
+            # "default" asks the provider to decide and sends no reasoning parameter.
+            allowed = [v for v in host_levels if v in levels or v == "default"]
+            default = None
+        else:
+            allowed = [v for v in allowed if v in host_levels]
     return {
+        **({"host_choice": True} if host_levels is not None else {}),
         "integration": key,
         "client": target.kind,
         "model": target.model,
@@ -277,14 +339,15 @@ def capabilities(project, host, phase):
     settings, policy, _, graph = _access(project, host, approved=approved)
     rows = []
     permitted = {}
-    for name, key, scoped, step in destinations(settings, policy, graph, phase):
+    for name, key, scoped, step, levels in destinations(settings, policy, graph, project, phase):
         route = settings.routes[name]
         target = scoped.targets[key]
         permitted[key] = approved[key]
-        row = options(key, target, policy.targets[key], route.level(key, target, phase))
+        row = options(key, target, policy.targets[key], route.level(key, target, phase), levels)
         if step:
             row["task"] = step.id
-            row["selectable"] = [v for v in row["selectable"] if v in step.levels]
+            if step.effort != "inherit":
+                row["selectable"] = [v for v in row["selectable"] if v in step.levels]
         rows.append(
             {
                 **row,
@@ -327,18 +390,18 @@ def capabilities(project, host, phase):
     }
 
 
-def assignment(settings, policy, route, key, phase, requested):
+def assignment(settings, policy, route, key, phase, requested, host_levels=None):
     binding = policy.targets.get(key)
     if not binding or phase not in binding.phases:
         raise Error("Recipient or phase outside policy. Check the full mandatory review.")
     target = settings.targets[key]
     default = route.level(key, target, phase)
-    row = options(key, target, binding, default)
+    row = options(key, target, binding, default, host_levels)
     if row["availability"] == "unavailable":
         raise Error(f"{key} client unavailable.")
     if row["availability"] == "absent":
         raise Error(f"{key} is missing from the refreshed catalog.")
-    if binding.mode == "choose":
+    if binding.mode == "choose" or (host_levels is not None and binding.mode == "inherit"):
         if requested not in row["selectable"]:
             raise Error(f"{key} requires a verified level from {row['selectable']}.")
         level = requested
@@ -346,6 +409,8 @@ def assignment(settings, policy, route, key, phase, requested):
         if requested is not None:
             raise Error(f"{key} has {binding.mode} effort. Omit the override.")
         level = binding.levels[0] if binding.mode == "fixed" else default
+    if host_levels is not None and level not in host_levels:
+        raise Error(f"{key} needs an allowed effort for this model.")
     if row["supported"] and level not in row["supported"]:
         raise Error(f"{key} supports {row['supported']}.")
     target.check_effort({phase: level})
@@ -389,7 +454,6 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
         selected = settings.routes[route]
         raw = settings
         step = next((s for s in graph.nodes if s.id == node.task_id), None) if graph else None
-        settings = effective(raw, policy, route, step)
         if phase == "review":
             if members is not None:
                 raise Error("Managed reviews require the full team. Omit members.")
@@ -400,6 +464,9 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
             keys = members
         if not set(keys) <= set(selected.members):
             raise Error("Select an approved member.")
+        settings, host_levels = _bind_models(raw, project, policy, route, step, keys, node.models)
+        if node.review_models and (phase != "implement" or selected.review_policy != "always"):
+            raise Error("Supply review_models only when reserving a mandatory review.")
         if node.review_efforts and (
             phase == "investigate"
             or phase == "implement"
@@ -417,15 +484,19 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
                 key,
                 phase,
                 node.review_efforts.get(key, node.effort) if phase == "review" else node.effort,
+                host_levels.get(key),
             )
             for key in keys
         ]
         if phase == "implement" and selected.review_policy == "always":
             if graph:
                 review = graph.required_review(node.task_id, selected.members)
-            review_settings = effective(raw, policy, route, review)
+            review_settings, review_levels = _bind_models(
+                raw, project, policy, route, review, selected.members, node.review_models
+            )
             follow = [
-                assignment(review_settings, policy, selected, k, "review", node.review_efforts.get(k))
+                assignment(review_settings, policy, selected, k, "review", node.review_efforts.get(k),
+                           review_levels.get(k))
                 for k in selected.members
             ]
             follow_recipients = permissions.assess(
@@ -437,10 +508,11 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
             selected_quota.update(follow_recipients)
         for key in keys:
             binding = policy.targets[key]
-            if binding.mode == "choose":
-                item = options(key, settings.targets[key], binding, None)
+            if binding.mode == "choose" or (binding.mode == "inherit" and key in host_levels):
+                item = options(key, settings.targets[key], binding, None, host_levels.get(key))
                 levels = [
-                    v for v in models.LEVELS if v in item["selectable"] and (not step or v in step.levels)
+                    v for v in models.LEVELS if v in item["selectable"]
+                    and (not step or step.effort == "inherit" or v in step.levels)
                 ]
                 if levels:
                     choices[key] = levels
@@ -970,8 +1042,28 @@ def dry_run(project, host, graph, choices, accepted):
                 continue
             members = route.members if step.phase == "review" else [key]
             try:
+                dynamic = [m for m in members if _delegated(settings, policy, route, step, m)]
+                available = delegation.options(settings, project, dynamic)
                 for member in members:
                     binding = policy.targets[member]
+                    if member in available:
+                        variants = {}
+                        for model, levels in available[member].items():
+                            variant = settings.targets[member].with_model(model)
+                            info = options(member, variant, binding, None, levels)
+                            if info["availability"] in ("absent", "unavailable"):
+                                continue
+                            allowed = info["selectable"]
+                            if binding.mode == "fixed":
+                                allowed = [v for v in binding.levels if v in levels]
+                            if step.levels:
+                                allowed = [v for v in allowed if v in step.levels]
+                            if allowed:
+                                variants[model] = allowed
+                        if not variants:
+                            raise Error(f"{member} needs an approved model and effort.")
+                        available[member] = variants
+                        continue
                     target = scoped.targets[member]
                     capability = options(member, target, binding, route.level(member, target, step.phase))
                     if capability["availability"] in ("absent", "unavailable"):
@@ -988,7 +1080,9 @@ def dry_run(project, host, graph, choices, accepted):
                     recipients.update({m: verified[m] for m in route.members})
                 row["quota"] = quota.summary(recipients)
                 row["members"] = members
-                row["models"] = {m: scoped.targets[m].model for m in members}
+                row["models"] = {m: scoped.targets[m].model for m in members if m not in available}
+                if available:
+                    row["host_options"] = available
                 break
             except ValueError as exc:
                 problems.append(str(exc))
