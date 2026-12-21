@@ -93,13 +93,47 @@ final class PanelGeometryTests: XCTestCase {
 extension PanelGeometryTests {
     @MainActor
     func testDashboardSettingsAndSidebar() async throws {
-        guard let app = ProcessInfo.processInfo.environment["TEST_APP"] else {
+        let env = ProcessInfo.processInfo.environment
+        guard let app = env["TEST_APP"] else {
             throw XCTSkip("Set TEST_APP to test the dashboard against the packaged engine.")
         }
-        _ = NSApplication.shared
+        if let root = env["TEST_DASHBOARD_HOME"] {
+            let home = URL(fileURLWithPath: root)
+            try await exerciseDashboard(app: app, home: home)
+            try Data().write(to: home.appendingPathComponent("completed"))
+            return
+        }
+
+        // Isolate the window, AppKit event loop and defaults from the rest of the
+        // suite. A stalled UI must fail this test without blocking the CI runner.
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: home) }
+        let test = Process()
+        test.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        test.arguments = ["xctest", "-XCTest", "\(String(reflecting: Self.self))/\(#function.dropLast(2))",
+                          Bundle(for: Self.self).bundlePath]
+        test.environment = ["HOME": home.path, "CFFIXED_USER_HOME": home.path, "PATH": "/usr/bin:/bin",
+                            "TEST_APP": app, "TEST_DASHBOARD_HOME": home.path]
+        let exited = XCTestExpectation(description: "Dashboard XCTest exited")
+        test.terminationHandler = { _ in exited.fulfill() }
+        try test.run()
+        defer { if test.isRunning { test.terminate() } }
+        guard await XCTWaiter.fulfillment(of: [exited], timeout: 60) == .completed else {
+            return XCTFail("Dashboard XCTest timed out after 60 seconds.")
+        }
+        XCTAssertEqual(test.terminationStatus, 0)
+        // An unmatched XCTest selector can also exit successfully.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appendingPathComponent("completed").path))
+    }
+
+    @MainActor
+    private func exerciseDashboard(app: String, home: URL) async throws {
+        func step(_ label: String) {
+            FileHandle.standardError.write(Data("Dashboard test: \(label)\n".utf8))
+        }
+        step("create window")
+        _ = NSApplication.shared
         let helper = URL(fileURLWithPath: app).appendingPathComponent("Contents/Resources/engine/agent-routes")
         let engine = Engine(executable: helper, environment: [
             "HOME": home.path, "PATH": "/usr/bin:/bin", "XDG_STATE_HOME": home.path, "XDG_CONFIG_HOME": home.path
@@ -129,13 +163,16 @@ extension PanelGeometryTests {
 
         XCTAssertFalse(store.hasCatalog)
         XCTAssertEqual(window.toolbar?.isVisible, true)
+        step("load settings")
         await store.load()
         XCTAssertTrue(store.hasCatalog)
+        step("display settings")
         try await Task.sleep(for: .milliseconds(350))
         XCTAssertEqual(window.contentLayoutRect, layout)
 
         // Locate the bound control by its response to a catalog change, without
         // relying on its title, position, or the user's login item status.
+        step("toggle Allow all")
         let switches = descendants(NSSwitch.self, in: content)
         let initiallyOff = switches.filter { $0.state == .off }
         store.catalog.allowAll = true
@@ -153,6 +190,7 @@ extension PanelGeometryTests {
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(toggle.state, .on)
         XCTAssertFalse(store.catalog.allowAll)
+        step("save settings")
         let save = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "s",
             charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1))
@@ -163,6 +201,7 @@ extension PanelGeometryTests {
         }
         XCTAssertNil(store.issue)
         XCTAssertTrue(store.catalog.allowAll)
+        step("reload settings")
         await store.load()
         XCTAssertTrue(store.loaded)
         XCTAssertNil(store.issue)
@@ -170,6 +209,7 @@ extension PanelGeometryTests {
         store.notice = nil
 
         for page in [Page.activity, .routes, .targets, .preferences, .projects, .hosts, .preferences, .activity] {
+            step(page.rawValue)
             store.page = page
             try await Task.sleep(for: .milliseconds(350))
             XCTAssertEqual(window.frame, original)
@@ -182,6 +222,7 @@ extension PanelGeometryTests {
             XCTAssertEqual(list.convert(list.rect(ofRow: settingsRow), to: nil), settingsFrame, page.rawValue)
             if page == .preferences { XCTAssertEqual(list.selectedRow, settingsRow) }
         }
+        step("close window")
     }
 
     @MainActor
