@@ -28,7 +28,7 @@ Move the extracted app or `dist/Agent Routes.app` to a stable location such as `
 
 ### Linux
 
-With Nix flakes on x86_64 Linux, launch the [Linux release](https://github.com/stslex/agent-routes/releases/tag/nix-v0.5.1) with `nix run github:stslex/agent-routes/nix-v0.5.1 -- panel`. To build a local checkout, run these commands from the repository root.
+With Nix flakes on x86_64 Linux, launch the [Linux release](https://github.com/stslex/agent-routes/releases/tag/nix-v0.5.2) with `nix run github:stslex/agent-routes/nix-v0.5.2 -- panel`. To build a local checkout, run these commands from the repository root.
 
 ```sh
 nix build .#agent-routes
