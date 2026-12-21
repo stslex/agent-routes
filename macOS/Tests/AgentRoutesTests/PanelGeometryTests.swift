@@ -120,11 +120,30 @@ extension PanelGeometryTests {
         try test.run()
         defer { if test.isRunning { test.terminate() } }
         guard await XCTWaiter.fulfillment(of: [exited], timeout: 60) == .completed else {
+            await reportStalledDashboard(test, in: home)
             return XCTFail("Dashboard XCTest timed out after 60 seconds.")
         }
         XCTAssertEqual(test.terminationStatus, 0)
         // An unmatched XCTest selector can also exit successfully.
         XCTAssertTrue(FileManager.default.fileExists(atPath: home.appendingPathComponent("completed").path))
+    }
+
+    // A blocked AppKit main thread cannot report its own stack. Limit diagnostics
+    // to the failing child and the first part of its call graph.
+    private func reportStalledDashboard(_ test: Process, in home: URL) async {
+        guard test.isRunning else { return }
+        let report = home.appendingPathComponent("dashboard.sample")
+        let sample = Process()
+        sample.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+        sample.arguments = [String(test.processIdentifier), "1", "10", "-file", report.path]
+        let done = XCTestExpectation(description: "Sample collected")
+        sample.terminationHandler = { _ in done.fulfill() }
+        do { try sample.run() } catch { return }
+        defer { if sample.isRunning { sample.terminate() } }
+        guard await XCTWaiter.fulfillment(of: [done], timeout: 5) == .completed,
+              let text = try? String(contentsOf: report, encoding: .utf8),
+              let graph = text.range(of: "Call graph:") else { return }
+        FileHandle.standardError.write(Data(text[graph.lowerBound...].prefix(16000).utf8))
     }
 
     @MainActor
@@ -207,11 +226,14 @@ extension PanelGeometryTests {
         XCTAssertNil(store.issue)
         XCTAssertTrue(store.catalog.allowAll)
         store.notice = nil
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(window.contentLayoutRect, layout)
 
         for page in [Page.activity, .routes, .targets, .preferences, .projects, .hosts, .preferences, .activity] {
             step(page.rawValue)
             store.page = page
             try await Task.sleep(for: .milliseconds(350))
+            step("measure \(page.rawValue)")
             XCTAssertEqual(window.frame, original)
             XCTAssertEqual(window.frame.height, 575, accuracy: 1)
             XCTAssertEqual(window.title, ui(page.rawValue))

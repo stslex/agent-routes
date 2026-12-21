@@ -94,11 +94,12 @@ struct Activity: View {
 
     @ViewBuilder private var content: some View {
         if store.snapshot.workers.isEmpty {
-            GeometryReader { viewport in
-                ScrollView {
-                    welcome.frame(maxWidth: .infinity).frame(minHeight: viewport.size.height)
-                }
-            }
+            // Switching out of Settings also changes the toolbar. Avoid feeding
+            // the changing viewport height back into the scroll content's size.
+            ViewThatFits(in: .vertical) {
+                welcome.fixedSize(horizontal: false, vertical: true)
+                ScrollView { welcome.frame(maxWidth: .infinity) }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             let rows = store.snapshot.workers.filter {
                 search.isEmpty || [$0.origin, $0.name, $0.task, $0.state].joined(separator: " ")
@@ -137,9 +138,16 @@ struct Activity: View {
         }
     }
 
+    // Load the bundled icon once, independently of the host process's Dock tile.
+    private static let welcomeIcon: Image = {
+        guard let url = Bundle.main.url(forResource: "AgentRoutes", withExtension: "icns"),
+              let icon = NSImage(contentsOf: url) else { return Image(systemName: "arrow.triangle.branch") }
+        return Image(nsImage: icon)
+    }()
+
     private var welcome: some View {
         VStack(spacing: 24) {
-            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96)
+            Self.welcomeIcon.resizable().frame(width: 96, height: 96)
             VStack(spacing: 8) {
                 Text(ui("Ready for your first run")).font(.title.weight(.semibold))
                 Text(ui("Set up a route, then call it from your MCP host.")).foregroundStyle(.secondary)
