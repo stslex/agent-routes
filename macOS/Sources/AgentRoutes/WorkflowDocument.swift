@@ -16,6 +16,16 @@ struct WorkflowStep: Codable, Equatable, Identifiable {
     var reviews: String?
     var optional = false
 
+    // Model IDs use byte identity, just like the picker and the engine. Swift's
+    // normal String comparison treats two Unicode spellings as equivalent.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.outcome == rhs.outcome && lhs.acceptance == rhs.acceptance &&
+            lhs.phase == rhs.phase && lhs.owners == rhs.owners && lhs.alternatives == rhs.alternatives &&
+            lhs.requires == rhs.requires && lhs.reads == rhs.reads && lhs.writes == rhs.writes &&
+            lhs.effort == rhs.effort && lhs.levels == rhs.levels && lhs.reviews == rhs.reviews &&
+            lhs.optional == rhs.optional && lhs.models?.mapValues { Array($0.utf8) } == rhs.models?.mapValues { Array($0.utf8) }
+    }
+
     mutating func setPrerequisite(_ id: String, enabled: Bool) {
         if enabled {
             if !requires.contains(id) { requires.append(id) }
@@ -89,9 +99,13 @@ struct WorkflowDocument: Codable, Equatable {
 }
 
 struct WorkflowHistory {
-    private(set) var value = WorkflowDocument()
+    private(set) var value: WorkflowDocument
     private(set) var past: [WorkflowDocument] = []
     private(set) var future: [WorkflowDocument] = []
+
+    init(_ value: WorkflowDocument = WorkflowDocument()) {
+        self.value = value
+    }
 
     mutating func edit(_ change: (inout WorkflowDocument) -> Void) {
         let previous = value
@@ -129,6 +143,7 @@ struct WorkflowPolicy: Codable, Equatable {
     var workflow: String? = "workflow"
     var native = "managed"
     var graph: String?
+    var library: String?
     var routes: [String] = []
     var targets: [String: WorkflowRecipient] = [:]
     var groups: [String: Int] = [:]
@@ -173,6 +188,7 @@ struct WorkflowOverview: Decodable {
 
 struct WorkflowInspection: Decodable {
     let stamp, project, scope: String
+    let revision: String?
     let current: WorkflowPolicy?
     let proposed: WorkflowPolicy
     let recipients: [String: String]

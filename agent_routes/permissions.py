@@ -219,17 +219,26 @@ def recipients(settings, project=None):
     choices = {k: (k, t) for k, t in settings.targets.items()}
     policy = settings.policies.get(project)
     if project:
-        from . import models, process
+        from . import models, process, workflows
 
         extra = {k: [r["id"] for r in v["choices"]] for k, v in models.catalog(settings).items()}
+        # A saved model can be granted before the first approval, even when
+        # model discovery is unavailable. Showing an option never grants access.
+        graphs = []
+        try:
+            graphs.extend(entry.graph for entry in workflows.read().items.values())
+        except (OSError, ValueError):
+            pass  # An unreadable library must not prevent revocation.
         if process.paths(project)[0].is_file():
             try:
-                for step in process.load(project).nodes:
-                    for key, model in step.models.items():
-                        if key in extra:
-                            extra[key].append(model)
+                graphs.append(process.load(project))
             except (OSError, ValueError):
-                pass  # An unreadable draft must not prevent revocation.
+                pass
+        for graph in graphs:
+            for step in graph.nodes:
+                for key, model in step.models.items():
+                    if key in extra:
+                        extra[key].append(model)
         if policy:
             for pin in policy.workers:
                 key, _, model = pin.partition("@")

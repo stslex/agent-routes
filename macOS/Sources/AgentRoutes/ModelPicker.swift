@@ -248,19 +248,26 @@ struct InlineModels: View {
     }
 
     private func title(_ id: String) -> String {
-        if id.isEmpty { return inheritLabel ?? "" }
-        guard let item = choices.first(where: { $0.id.utf8.elementsEqual(id.utf8) }) else { return id }
+        if id.isEmpty { return ui("Auto") + " · " + (inheritLabel ?? "") }
+        let prefix = inheritLabel == nil ? "" : ui(included && selected.utf8.elementsEqual(id.utf8) ? "Pinned" : "Pin") + " · "
+        guard let item = choices.first(where: { $0.id.utf8.elementsEqual(id.utf8) }) else { return prefix + id }
         if inheritLabel == nil { return item.label(savedLocally: item.savedDefault == true) }
-        return (item.name == id ? id : id + " · " + item.name) + (item.source == .hint ? " · " + ui("unverified") : "")
+        return prefix + (item.name == id ? id : id + " · " + item.name) + (item.source == .hint ? " · " + ui("unverified") : "")
     }
 
     private func row(_ id: String) -> some View {
         let active = included && selected.utf8.elementsEqual(id.utf8)
+        let inherited = inheritLabel != nil && id.isEmpty
+        let hint = inheritLabel == nil ? "" : ui(inherited ? "Follows the source as it changes." : "Pins this exact model ID.")
         return Button { pick(id) } label: {
             HStack {
                 Image(systemName: active ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(active ? Color.accentColor : Color.secondary)
-                Text(verbatim: title(id)).lineLimit(1).truncationMode(.middle)
+                if inherited {
+                    Image(systemName: "arrow.turn.down.right").accessibilityHidden(true)
+                }
+                Text(verbatim: title(id)).fontWeight(inherited ? .semibold : nil)
+                    .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 7).frame(height: 27)
@@ -269,11 +276,12 @@ struct InlineModels: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).help(title(id)).accessibilityValue(active ? "Selected" : "")
+        .accessibilityHint(Text(verbatim: hint))
     }
 
-    var body: some View {
+    private var modelList: some View {
         let values = ids
-        ScrollViewReader { reader in
+        return ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
                     ForEach(Array(values.enumerated()), id: \.offset) { index, id in
@@ -287,6 +295,19 @@ struct InlineModels: View {
                     reader.scrollTo(index)
                 }
             }
+        }
+    }
+
+    var body: some View {
+        if inheritLabel != nil {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: ui("Automatic follows settings. Pin a model to keep using its ID."))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                modelList
+            }
+        } else {
+            modelList
         }
     }
 }

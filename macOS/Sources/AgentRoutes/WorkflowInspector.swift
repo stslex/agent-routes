@@ -96,8 +96,8 @@ extension WorkflowView {
 
     private func integration(_ key: String, _ node: WorkflowStep) -> some View {
         let included = node.alternatives.contains(key)
-        let fallback = policy.targets[key]?.model.map { ui("Use policy") + " · " + $0 }
-            ?? ui("Use route") + " · " + routeModel(key)
+        let fallback = policy.targets[key]?.model.map { ui("From policy") + " · " + $0 }
+            ?? inheritedModel(key)
         let name = catalog.targets[key]?.name ?? ui("Unbound")
         return VStack(alignment: .leading, spacing: 6) {
             HStack {

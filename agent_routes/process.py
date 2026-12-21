@@ -245,12 +245,17 @@ def load(project):
     return Graph.model_validate(history.read_json(paths(project)[0]))
 
 
+def coordinates(ids, layout):
+    coords = {k: [int(x), int(y)] for k, (x, y) in layout.items() if k in ids}
+    if any(not 0 <= v <= MAX_LAYOUT_COORDINATE for pair in coords.values() for v in pair):
+        raise ValueError(f"Keep node coordinates between 0 and {MAX_LAYOUT_COORDINATE}.")
+    return coords
+
+
 def save(project, graph, layout):
     data, positions = paths(project)
     with ownership.locked(project):
-        coords = {k: [int(x), int(y)] for k, (x, y) in layout.items() if k in graph.ids}
-        if any(not 0 <= v <= MAX_LAYOUT_COORDINATE for pair in coords.values() for v in pair):
-            raise ValueError(f"Keep node coordinates between 0 and {MAX_LAYOUT_COORDINATE}.")
+        coords = coordinates(graph.ids, layout)
         config.write_json(data, graph.model_dump())
         config.write_json(positions, coords)
 

@@ -8,7 +8,15 @@ import SwiftUI
     @State var session: UUID?
     @State var catalog = Catalog()
     @State var section = 0
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dismiss) var dismiss
+    @State var libraryVisible = true
+    @State var librarySearch = ""
+    @State var libraryItems: [WorkflowLibraryItem] = []
+    @State var libraryRefresh = 0
+    @State var libraryLoading = false
+    @State var libraryError = ""
+    @State var libraryPrompt: WorkflowLibraryPrompt?
+    @State var workflow: WorkflowLibraryEdit?
     @State var document = WorkflowHistory()
     @State var project = ""
     @State var selected = ""
@@ -59,22 +67,32 @@ import SwiftUI
         return ids.isEmpty ? base : Set(ids).sorted().joined(separator: " / ")
     }
 
+    func inheritedModel(_ key: String) -> String {
+        let routed = policy.routes.contains { catalog.routes[$0]?.members.contains(key) == true }
+        return ui(routed ? "From route" : "From integration") + " · " + routeModel(key)
+    }
+
     func label(_ key: String, node: WorkflowStep? = nil) -> String {
         guard let t = catalog.targets[key] else { return key + " · " + ui("Unbound") }
         let model = node?.models?[key] ?? policy.targets[key]?.model ?? routeModel(key)
         return "\(key) · \(model) / \(t.kind)"
     }
 
-    private func send(_ action: String, _ body: [String: Any]) async throws -> String {
+    func send(_ action: String, _ body: [String: Any], project: String, session: UUID) async throws -> String {
+        guard store.session == session else { throw CancellationError() }
+        try Task.checkCancellation()
         let payload = String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
-        return try await store.engine.call("coordinate", [
+        let text: String = try await store.engine.call("coordinate", [
             "project": project, "operation": action, "payload": payload
-        ], session: store.session)
+        ], session: session)
+        guard store.session == session else { throw CancellationError() }
+        try Task.checkCancellation()
+        return text
     }
 
-    private func loadOverview(reset: Bool) async throws {
+    private func loadOverview(reset: Bool, project: String, session: UUID) async throws {
         if project.isEmpty { return }
-        let text = try await send("overview", [:])
+        let text = try await send("overview", [:], project: project, session: session)
         let updated = try JSONDecoder().decode(WorkflowOverview.self, from: Data(text.utf8))
         delivery = nil
         overview = updated
@@ -83,27 +101,46 @@ import SwiftUI
     }
 
     func request(_ action: String, _ body: [String: Any] = [:]) {
+        if action == "transfer", let text = body["text"] as? String, let bindings = body["bindings"] as? [String] {
+            switchWorkflow(.transfer(text, bindings))
+        } else {
+            perform(action, body)
+        }
+    }
+
+    func perform(_ action: String, _ body: [String: Any] = [:]) {
         guard !busy else { return }
+        guard let session = store.session else {
+            output = ui("Reload settings before using the local engine.")
+            return
+        }
+        let project = self.project
+        let global = action.hasPrefix("library-") || ["demo", "transfer", "export", "structure"].contains(action)
         busy = true
-        output = ""
+        if action != "overview" { output = "" }
         Task { @MainActor in
-            defer { busy = false }
+            defer {
+                busy = false
+                if store.session != session && store.session != nil && !self.project.isEmpty && overview == nil {
+                    request("overview")
+                }
+            }
             do {
                 let encoder = JSONEncoder()
                 var args = body
-                if ["check", "structure", "save", "export", "review-policy", "confirm-policy"].contains(action) {
+                if ["check", "structure", "library-save", "export", "review-policy", "confirm-policy"].contains(action) {
                     args["graph"] = try JSONSerialization.jsonObject(with: encoder.encode(document.value.graph))
                 }
-                if action == "save" { args["layout"] = document.value.layout }
+                if action == "library-save" { args["layout"] = document.value.layout }
                 if action.hasSuffix("-policy") {
                     args["policy"] = try JSONSerialization.jsonObject(with: encoder.encode(policy))
                     args["stamp"] = inspection?.stamp
                 }
                 if action == "overview" {
-                    try await loadOverview(reset: true)
+                    try await loadOverview(reset: true, project: project, session: session)
                     return
                 }
-                let text = try await send(action, args)
+                let text = try await send(action, args, project: global ? "" : project, session: session)
                 let data = Data(text.utf8)
                 let decoder = JSONDecoder()
                 switch action {
@@ -114,16 +151,26 @@ import SwiftUI
                     slots = info.slots
                     bindings = slots.map { _ in "" }
                     output = "\(info.count) " + ui("nodes · choose local integrations")
-                case "load", "demo", "transfer":
+                case "demo", "transfer":
                     let decoded = try decoder.decode(WorkflowDocument.self, from: data)
-                    document.edit { $0 = decoded }
-                    select(nodes.first?.id ?? "")
-                    section = 0
-                    source = ""; replacing = nil
-                    opened += 1
-                    tab = "Graph"
-                    accepted = []; choices = [:]
-                    output = action == "transfer" ? ui("Fill in outcomes, acceptance criteria and patch paths.") : ui("Opened") + " " + decoded.graph.id
+                    openDraft(decoded, imported: action == "transfer")
+                    if action == "transfer" { output = ui("Fill in outcomes, acceptance criteria and patch paths.") }
+                case "library-load":
+                    let record = try decoder.decode(WorkflowLibraryRecord.self, from: data)
+                    setWorkflow(record.document, name: record.item.name, saved: record.item)
+                case "library-save":
+                    let record = try decoder.decode(WorkflowLibraryRecord.self, from: data)
+                    recordWorkflowSave(record)
+                    output = ui(record.item.draft ? "Draft saved" : "Saved locally")
+                case "library-delete":
+                    if let id = args["id"] as? String { recordWorkflowDelete(id) }
+                    output = ui("Workflow deleted")
+                case "library-install":
+                    if let id = args["id"] as? String, workflow?.saved?.id == id, workflow?.saved?.version == args["version"] as? String {
+                        workflow?.saved?.installed = true
+                    }
+                    libraryRefresh += 1
+                    output = ui("Updated local Codex instructions. Restart Codex.")
                 case "instructions":
                     let info = try decoder.decode([String: String].self, from: data)
                     instructions = (info["skill"] ?? "") + (info["fragment"] ?? "")
@@ -141,7 +188,7 @@ import SwiftUI
                     output = ui("Checked locally")
                 case "quota-refresh":
                     let result = try decoder.decode(WorkflowQuota.self, from: data)
-                    try await loadOverview(reset: false)
+                    try await loadOverview(reset: false, project: project, session: session)
                     output = result.label
                 case "review-policy":
                     inspection = try decoder.decode(WorkflowInspection.self, from: data)
@@ -154,67 +201,97 @@ import SwiftUI
                         .map { "\($0.client) · \(String(format: "%.1f", $0.elapsed)) s" }.joined(separator: " / ")
                 default:
                     proposal = nil
-                    try await loadOverview(reset: ["confirm-policy", "pause", "resume", "revoke"].contains(action))
-                    output = ui(action == "save" ? "Saved locally" : "Updated locally")
+                    try await loadOverview(reset: ["confirm-policy", "pause", "resume", "revoke"].contains(action),
+                                           project: project, session: session)
+                    output = ui("Updated locally")
                 }
             } catch {
+                guard store.session == session else {
+                    if ["library-save", "library-delete", "library-install"].contains(action) {
+                        output = ui("Settings changed while updating the library. Reload the library before retrying.")
+                    }
+                    return
+                }
                 if action == "delivery-panel" { delivery = nil }
-                output = error.localizedDescription
+                output = ui(error.localizedDescription)
             }
         }
     }
 
     private var board: some View {
-        WorkflowBoard(document: $document, selected: $selected, rename: $rename, source: $source,
-                      replacing: $replacing, section: $section, opened: opened, controls: boardControls)
+        WorkflowBoard(document: Binding(get: { document }, set: { value in
+            if !busy && !libraryVisible { document = value }
+        }), selected: $selected, rename: $rename, source: $source,
+        replacing: $replacing, section: $section, opened: opened, controls: boardControls)
+            .allowsHitTesting(!busy)
+    }
+
+    private func resetProject() {
+        delivery = nil; overview = nil; inspection = nil; proposal = nil; simulation = nil
+        policy = WorkflowPolicy()
+        recipient = ""; first = ""; second = ""; confirm = ""
+        if !project.isEmpty && store.session != nil { request("overview") }
+    }
+
+    private var editor: some View {
+        VStack(alignment: .leading) {
+            workflowHeader
+            workflowProjectPicker
+            VStack(alignment: .leading) {
+                Picker(ui("Workflow"), selection: $tab) {
+                    ForEach(["Graph", "Check plan", "Policy", "Runs", "Recipes", "Transfer", "Host"], id: \.self) { Text(ui($0)).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden()
+                Text(ui("Workers read the full filtered tree including untracked files. Paths limit patches only. Shared ChatGPT quota for Codex login. Native by host instruction."))
+                    .foregroundStyle(.secondary)
+                if tab == "Graph" {
+                    HStack(alignment: .top, spacing: 16) { board; Divider(); inspector }
+                } else {
+                    tools
+                }
+            }.disabled(busy)
+        }
     }
 
     var body: some View {
+        let refresh = WorkflowLibraryRefresh(session: session, revision: libraryRefresh)
         VStack(alignment: .leading) {
+            if libraryVisible { libraryPane }
+            else { editor }
             HStack {
-                Picker(ui("Project"), selection: $project) {
-                    Text(ui("Choose a root")).tag("")
-                    ForEach(catalog.projects.keys.sorted(), id: \.self) { Text($0) }
-                }.onChange(of: project) { _, _ in
-                    delivery = nil
-                    document = WorkflowHistory()
-                    opened += 1
-                    select("")
-                    tab = "Graph"; section = 0; source = ""; replacing = nil; overview = nil; inspection = nil
-                    proposal = nil; recipient = ""; template = ""; accepted = []; choices = [:]
-                    first = ""; second = ""; confirm = ""; output = ""
-                    if !project.isEmpty { request("overview") }
-                }
-                Text(ui("Template ID")).foregroundStyle(.secondary)
-                TextField(ui("Template ID"), text: Binding(get: { document.value.graph.id }, set: { v in
-                    document.edit { $0.graph.id = v }
-                })).frame(width: 128)
-                Button(ui("Android demo")) { request("demo") }
-                Button(ui("Open")) { request("load") }.disabled(project.isEmpty)
-                Button(ui("Save")) { request("save") }.disabled(project.isEmpty)
-                Button(ui("Close")) { dismiss() }
+                if busy { ProgressView().controlSize(.small) }
+                Text(output).textSelection(.enabled).lineLimit(4)
+                Spacer()
+                Button(ui("Close")) {
+                    if workflowDirty { libraryPrompt = .close } else { dismiss() }
+                }.keyboardShortcut(.cancelAction).disabled(busy)
             }
-            Picker(ui("Workflow"), selection: $tab) {
-                ForEach(["Graph", "Check plan", "Policy", "Runs", "Recipes", "Transfer", "Host"], id: \.self) { Text(ui($0)).tag($0) }
-            }.pickerStyle(.segmented).labelsHidden()
-            Text(ui("Workers read the full filtered tree including untracked files. Paths limit patches only. Shared ChatGPT quota for Codex login. Native by host instruction."))
-                .foregroundStyle(.secondary)
-            if tab == "Graph" {
-                HStack(alignment: .top, spacing: 16) { board; Divider(); inspector }
-            } else {
-                tools
-            }
-            Text(output).textSelection(.enabled).lineLimit(4)
         }
-        .padding(20).frame(minWidth: 1000, minHeight: 680).disabled(busy)
+        .padding(20).frame(minWidth: 1000, minHeight: 680)
+        .interactiveDismissDisabled(busy || workflowDirty)
+        .alert(libraryPrompt?.title ?? "", isPresented: Binding(get: { libraryPrompt != nil }, set: {
+            if !$0 { libraryPrompt = nil }
+        }), presenting: libraryPrompt) { prompt in
+            workflowPromptButtons(prompt)
+        } message: { prompt in
+            workflowPromptMessage(prompt)
+        }
         .onReceive(store.$catalog.removeDuplicates()) { if catalog != $0 { catalog = $0 } }
         .onReceive(store.$session.removeDuplicates()) { if session != $0 { session = $0 } }
+        .onChange(of: project) { _, _ in resetProject() }
+        .onChange(of: session) { _, current in
+            if current == nil { libraryLoading = false }
+            resetProject()
+        }
+        .task(id: refresh) { await loadLibrary(refresh) }
         .task(id: session) {
+            listings = [:]
             guard let session else { return }
             do {
                 let rows: [String: ModelDiscovery] = try await store.engine.call("modelOptions", session: session)
-                if !Task.isCancelled { listings = rows }
-            } catch { if !Task.isCancelled { output = error.localizedDescription } }
+                if !Task.isCancelled && store.session == session { listings = rows }
+            } catch {
+                if !Task.isCancelled && store.session == session && output.isEmpty { output = ui(error.localizedDescription) }
+            }
         }
         .onChange(of: tab) { _, _ in delivery = nil }
         .onChange(of: nodes.flatMap(\.alternatives), initial: true) { _, ids in

@@ -15,6 +15,15 @@ RowLayout {
         const d=view.clone(policy)
         d[key]=value
         if(key==="mode") d.workflow=value==="manual" ? view.document.graph.id : null
+        if(key==="graph") {
+            if(value && !view.savedKey) {
+                view.report(Skin.t("Save a complete workflow before binding it."),true)
+                return
+            }
+            if(value) d.library=view.savedKey
+            else delete d.library
+            if(value && d.mode==="manual") d.workflow=value
+        }
         view.policy=d
         view.inspection=null
     }
@@ -41,7 +50,8 @@ RowLayout {
         const rows = [
             [Skin.label(value.mode), value.workflow, Skin.label(value.native)].filter(Boolean).join(" · "),
             Skin.t("Simultaneous workers") + " · " + value.parallel + "     " + Skin.t("Calls per workflow") + " · " + value.calls,
-            Skin.t("Template") + " · " + (value.graph || Skin.t("Any valid plan")),
+            value.library ? Skin.t("Library")+" · $workflow-"+value.graph :
+                value.graph ? Skin.t("Project template")+" · "+value.graph : Skin.t("Any valid plan"),
             Skin.t("Routes") + " · " + (value.routes.join(", ") || Skin.t("None")),
             Skin.t("Recipes") + " · " + (value.recipes.join(", ") || Skin.t("None"))
         ]
@@ -57,6 +67,7 @@ RowLayout {
         if (!info) return ""
         const rows = [info.project, Skin.t("Currently saved"), describe(info.current), "",
             Skin.t("Proposed"), describe(info.proposed), ""]
+        if(info.revision) rows.push(Skin.t("Graph revision")+" · "+info.revision.slice(0,12))
         const keys = Object.keys(info.recipients).sort()
         if (keys.length) rows.push(Skin.t("Recipients"))
         for (const key of keys) rows.push(key + " · " + info.recipients[key])
@@ -90,12 +101,16 @@ RowLayout {
                 objectName:"workflow-mode"; label:k=>Skin.label(k); options:["manual","auto"]; values:[page.policy?.mode]
                 onPicked:k=>{ if(k!==page.policy.mode) page.update("mode",k) }
             }
-            WorkInput {
-                visible:page.policy?.mode==="manual"; placeholderText:Skin.t("Single workflow ID")
-                text:page.policy?.workflow || ""
-                onTextEdited:page.update("workflow",text)
+            RowLayout {
+                visible:page.policy?.mode==="manual"
+                Type {text:Skin.t("Run ID"); color:Skin.quiet}
+                WorkInput {
+                    placeholderText:Skin.t("Run ID")
+                    text:page.policy?.workflow || ""
+                    onTextEdited:page.update("workflow",text)
+                }
             }
-            WorkNote {text:Skin.t(page.policy?.mode==="auto" ? "Future tasks for this root and Codex until paused or revoked." : "One named workflow on explicit request.")}
+            WorkNote {text:Skin.t(page.policy?.mode==="auto" ? "Future tasks for this root and Codex until paused or revoked." : "Use a new run ID for a different task. The workflow command stays the same.")}
             WorkChecks {
                 label:k=>Skin.label(k); options:["managed","hybrid"]; values:[page.policy?.native]
                 onPicked:k=>page.update("native",k)
@@ -106,7 +121,7 @@ RowLayout {
                 values:[page.policy?.graph ? "Bind saved template" : "Any plan"]
                 onPicked:k=>page.update("graph",k==="Any plan" ? null : page.view.document.graph.id)
             }
-            WorkNote { visible:!!page.policy?.graph; text:Skin.t("Template")+" · "+(page.policy?.graph || "")+" · "+Skin.t("Save changes first") }
+            WorkNote { visible:!!page.policy?.graph; text:Skin.t(page.policy?.library ? "Library" : "Project template")+" · "+(page.policy?.graph || "") }
             WorkNote {
                 visible:!page.policy?.graph && page.view.nodes.some(n=>!!n.models)
                 text:Skin.t("Bind the saved template to use its node models. Any plan uses policy and route defaults.")

@@ -51,7 +51,7 @@ extension WorkflowView {
                 if catalog.targets[key] != nil {
                     quotaLabel(key)
                     InlineModels(choices: listings[key]?.choices ?? [], selected: member?.model ?? "",
-                                 inheritLabel: ui("Use route") + " · " + routeModel(key), included: member != nil) { id in
+                                 inheritLabel: inheritedModel(key), included: member != nil) { id in
                         recipient = key
                         let budget = overview?.catalog.first { $0.integration == key }?.budget
                         var entry = member ?? WorkflowRecipient(group: budget == "ChatGPT account" ? "chatgpt" : "shared")
@@ -88,7 +88,9 @@ extension WorkflowView {
         var rows = [
             [uiLabel(value.mode), value.workflow, uiLabel(value.native)].compactMap { $0 }.joined(separator: " · "),
             ui("Simultaneous workers") + " · \(value.parallel)     " + ui("Calls per workflow") + " · \(value.calls)",
-            ui("Template") + " · " + (value.graph ?? ui("Any valid plan")),
+            value.graph.map { id in
+                value.library != nil ? ui("Library") + " · $workflow-" + id : ui("Project template") + " · " + id
+            } ?? ui("Any valid plan"),
             ui("Routes") + " · " + (value.routes.isEmpty ? ui("None") : value.routes.joined(separator: ", ")),
             ui("Recipes") + " · " + (value.recipes.isEmpty ? ui("None") : value.recipes.joined(separator: ", "))
         ]
@@ -111,6 +113,9 @@ extension WorkflowView {
                 Text(verbatim: describe(inspection.current))
                 Text(ui("Proposed")).font(.headline)
                 Text(verbatim: describe(inspection.proposed))
+                if let revision = inspection.revision {
+                    Text(verbatim: ui("Graph revision") + " · " + revision.prefix(12))
+                }
                 if !inspection.recipients.isEmpty {
                     Text(ui("Recipients")).font(.headline)
                     ForEach(inspection.recipients.keys.sorted(), id: \.self) { key in
@@ -134,7 +139,9 @@ extension WorkflowView {
                     Text(ui("Automatic for future tasks")).tag("auto")
                 }
                 if policy.mode == "manual" {
-                    TextField(ui("Workflow ID"), text: Binding(get: { policy.workflow ?? "" }, set: { policy.workflow = $0 }))
+                    TextField(ui("Run ID"), text: Binding(get: { policy.workflow ?? "" }, set: { policy.workflow = $0 }))
+                    Text(ui("Use a new run ID for a different task. The workflow command stays the same."))
+                        .foregroundStyle(.secondary)
                 }
                 Picker(ui("Native agents"), selection: $policy.native) {
                     Text(ui("Managed only")).tag("managed")
@@ -142,7 +149,19 @@ extension WorkflowView {
                 }
                 Toggle(ui("Bind saved template") + " · " + (policy.graph ?? document.value.graph.id),
                        isOn: Binding(get: { policy.graph != nil },
-                                     set: { policy.graph = $0 ? document.value.graph.id : nil }))
+                                     set: { bound in
+                                         if bound && readyWorkflow == nil {
+                                             output = ui("Save a complete workflow before binding it.")
+                                             return
+                                         }
+                                         policy.library = bound ? readyWorkflow?.key : nil
+                                         policy.graph = bound ? readyWorkflow?.id : nil
+                                         if bound && policy.mode == "manual" { policy.workflow = policy.graph }
+                                     }))
+                if let graph = policy.graph {
+                    Text(ui(policy.library != nil ? "Library" : "Project template") + " · " + graph)
+                        .foregroundStyle(.secondary)
+                }
                 if policy.graph == nil && nodes.contains(where: { $0.models != nil }) {
                     Text(ui("Bind the saved template to use its node models. Any plan uses policy and route defaults."))
                         .foregroundStyle(.secondary)

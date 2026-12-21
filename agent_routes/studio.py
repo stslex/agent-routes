@@ -2,7 +2,16 @@
 
 import time
 
-from . import config, coordination, coordinator, delivery, ownership, process, recipes
+from . import (
+    config,
+    coordination,
+    coordinator,
+    delivery,
+    ownership,
+    process,
+    recipes,
+    workflows,
+)
 
 
 def _describe(policy):
@@ -24,7 +33,7 @@ def _describe(policy):
 def _inspect(project, data):
     policy = coordination.Policy.model_validate(data["policy"])
     info = coordinator.local(project, "inspect", data["policy"])
-    if policy.graph and process.Graph.model_validate(data["graph"]) != process.load(project):
+    if policy.graph and process.Graph.model_validate(data["graph"]).revision != info["revision"]:
         raise ValueError("Save the edited template before approving this policy.")
     current = coordination.Policy.model_validate(info["current"]) if info["current"] else None
     previous = _describe(current) if current else "Off"
@@ -35,6 +44,7 @@ def _inspect(project, data):
         "project": str(project),
         "current": current.model_dump() if current else None,
         "proposed": info["policy"],
+        "revision": info["revision"],
         "recipients": info["recipients"],
         "scope": info["scope"],
         "stamp": info["stamp"],
@@ -333,6 +343,8 @@ def _delivery(project, data):
 
 
 def editor(project, action, data):
+    if action.startswith("library-"):
+        return workflows.editor(action, data)
     if action == "delivery-panel":
         return _delivery(project, data)
     if action == "check":
@@ -343,6 +355,10 @@ def editor(project, action, data):
             data.get("choices", {}),
             data.get("accepted", []),
         )
+    if action in ("structure", "export") and not data["graph"].get("id"):
+        # The command is generated from the name at save time. Neither local
+        # preview nor anonymous export requires a final, unique library ID.
+        data = {**data, "graph": {**data["graph"], "id": "workflow"}}
     if action == "structure":
         graph = process.Graph.model_validate(data["graph"])
         result = graph.dry(data["accepted"], data["choices"])
@@ -361,6 +377,6 @@ def editor(project, action, data):
         if data.get("stamp") != inspection["stamp"]:
             raise ValueError("Settings changed. Review the policy again.")
         return coordination.approve(
-            project, coordination.Policy.model_validate(data["policy"]), expected=inspection["stamp"]
+            project, coordination.Policy.model_validate(inspection["proposed"]), expected=inspection["stamp"]
         )
     return coordinator.local(project, action, data)

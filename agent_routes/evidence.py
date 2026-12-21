@@ -87,7 +87,7 @@ def execute(project, spec, argv, *, imported=False):
     request = digest([spec.model_dump(), argv, imported])
     key = spec.request_id or uuid.uuid4().hex
     with ownership.locked(project):
-        _, policy, consent = coordination.access(project, "codex", spec.workflow)
+        _, _, consent, graph = coordination._access(project, "codex", spec.workflow)
         db = load(project, spec.workflow, consent)
         for previous in db["checks"]:
             if previous["id"] == key:
@@ -112,7 +112,7 @@ def execute(project, spec, argv, *, imported=False):
             "artifacts": [],
             "criteria": {},
             "attempts": [],
-            "graph": coordination.process.load(project).revision if policy.graph else None,
+            "graph": graph.revision if graph else None,
         }
         for k, c in criteria(db).items():
             if any((v["name"], v["variant"]) == (spec.check, spec.variant) for v in c["checks"]):

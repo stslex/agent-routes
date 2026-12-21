@@ -425,6 +425,141 @@ class PanelTest(unittest.TestCase):
             editor.undo()
         editor.close()
 
+    def test_workflow_library_no_project_draft_reopen_and_delete(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+
+        from agent_routes import workflows
+
+        self.panel.setLanguage("ru")
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        content = editor.property("contentItem")
+
+        def press(name):
+            QTest.qWait(45)
+            action = self.find_item("workflow-" + name, content)
+            self.assertTrue(action and action.isVisible() and action.isEnabled(), name)
+            action.clicked.emit()
+
+        self.assertTrue(editor.property("browsing"))
+        self.assertFalse(editor.property("root"))
+        press("new")
+        editor.addNode()
+        library = self.find_item("workflow-library", content)
+        library.setProperty("name", "Моя проверка")
+        press("save")
+        self.assertEqual(editor.property("feedback"), "Черновик сохранён")
+        self.assertEqual(editor.property("savedID"), "moya-proverka")
+        editor.close()
+        self.root.openWorkflow()
+        press("open-moya-proverka")
+        self.assertEqual(library.property("name"), "Моя проверка")
+        self.assertEqual(self.qml_value(editor, "past"), [])
+        editor.change("outcome", "Check outcome")
+        editor.change("acceptance", "Check evidence")
+        updated = self.qml_value(editor, "document")
+        editor.setProperty("root", str(self.home))
+        editor.setProperty("root", "")
+        self.assertEqual(self.qml_value(editor, "document"), updated)
+        press("save")
+        self.assertFalse(workflows.editor("library-load", {"id": "moya-proverka"})["draft"])
+        press("back")
+        press("command-moya-proverka")
+        self.assertTrue(workflows.editor("library-list", {})["items"][0]["installed"])
+        press("delete-moya-proverka")
+        QTest.qWait(45)
+        editor.findChild(QObject, "workflow-cancel").clicked.emit()
+        self.assertTrue(workflows.read().items)
+        press("delete-moya-proverka")
+        QTest.qWait(45)
+        editor.findChild(QObject, "workflow-confirm").clicked.emit()
+        self.assertFalse(workflows.read().items)
+        editor.close()
+
+    def test_workflow_library_discard_and_bind(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+
+        from agent_routes import coordination, workflows
+
+        self.panel.settings.projects[str(self.home)] = False
+        config.save(self.panel.settings)
+        self.panel.catalogChanged.emit()
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        content = editor.property("contentItem")
+
+        def press(name):
+            QTest.qWait(50)
+            self.find_item("workflow-" + name, content).clicked.emit()
+
+        press("demo")
+        press("back")
+        editor.findChild(QObject, "workflow-cancel").clicked.emit()
+        self.assertFalse(editor.property("browsing"))
+        press("save")
+        press("bind")
+        self.assertEqual(editor.property("tab"), 2)
+        policy = self.qml_value(editor, "policy")
+        self.assertEqual(policy["graph"], "android")
+        self.assertEqual(policy["library"], workflows.read().items["android"].key)
+        self.assertEqual(policy["workflow"], "android")
+        self.assertFalse(coordination.path(str(self.home)).exists())
+        press("back")
+        press("demo")
+        press("save")
+        self.assertEqual(set(workflows.read().items), {"android", "android-2"})
+        press("tab-4")
+        document = self.qml_value(editor, "document")
+        editor.setProperty("root", "")
+        self.assertEqual(editor.property("tab"), 0)
+        self.assertEqual(self.qml_value(editor, "document"), document)
+        editor.close()
+
+    def test_named_workflow_approval_requires_explicit_binding(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+
+        from agent_routes import coordination, process, server
+
+        self.panel.resize(1160, 770)
+        root = str(self.home)
+        self.panel.settings.projects[root] = False
+        self.panel.settings.access[root] = ["codex"]
+        config.save(self.panel.settings)
+        self.panel.catalogChanged.emit()
+        step = process.Step(
+            id="read", outcome="Open notes", acceptance="Confirm", phase="investigate", owners=["self"]
+        )
+        process.save(root, process.Graph(version=1, id="notes", nodes=[step]), {})
+        policy = coordination.Policy(version=1, host="codex", mode="manual", workflow="notes",
+                                     graph="notes", targets={}, groups={}, routes=[])
+        coordination.approve(root, policy)
+        consent = coordination.access(root, "codex")[2]
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        content = editor.property("contentItem")
+
+        def press(name):
+            QTest.qWait(45)
+            action = self.find_item("workflow-" + name, content)
+            self.assertTrue(action and action.isVisible() and action.isEnabled(), name)
+            action.clicked.emit()
+
+        press("open-notes")
+        press("tab-2")
+        press("inspect")
+        self.assertIn("Project template", self.find_item("workflow-policy-preview", content).property("text"))
+        press("approve")
+        self.assertEqual(coordination.access(root, "codex")[2], consent)
+        press("bind")
+        press("inspect")
+        self.assertIn("Library · $workflow-notes", self.find_item("workflow-policy-preview", content).property("text"))
+        press("approve")
+        self.assertEqual(server.routes_workflow(root, "notes")["workflow_id"], "notes")
+        editor.close()
+
     def test_workflow_editor_connections(self):
         from PySide6.QtCore import QObject
 

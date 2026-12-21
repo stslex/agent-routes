@@ -3,7 +3,7 @@
 import time
 import uuid
 
-from . import coordination, evidence, ownership, process, requirements, reviews
+from . import coordination, evidence, ownership, requirements, reviews
 from .permissions import PlanError, digest
 
 SCOPE = (
@@ -512,8 +512,7 @@ def _edited_checks(db, old, data):
 def local(project, action, data, *, host="codex"):
     workflow = data["workflow"]
     with ownership.locked(project):
-        _, policy, consent = coordination.access(project, host, workflow)
-        graph = process.load(project) if policy.graph else None
+        _, _, consent, graph = coordination._access(project, host, workflow)
         db = evidence.load(project, workflow, consent)
         if action == "spec":
             return requirements.propose(project, data["path"])

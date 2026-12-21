@@ -189,7 +189,7 @@ C.ScrollView {
             Button {
                 visible:!!page.transfer; primary:true; text:Skin.t("Open as draft")
                 enabled:!!page.transfer && page.transfer.slots.every((v,i)=>!!page.slots[i])
-                onClicked:page.view.request("transfer",{text:page.transferText,bindings:page.slots})
+                onClicked:page.view.importDraft({text:page.transferText,bindings:page.slots})
             }
         }
         ColumnLayout {

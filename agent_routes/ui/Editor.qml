@@ -1072,7 +1072,7 @@ FocusScope {
                                 objectName: "route-model-" + key
                                 width: parent.width
                                 choices: editor.listings[key]?.choices || []
-                                inheritLabel: Skin.t("Use integration") + " · " + (editor.cfg.targets[key]?.model || key)
+                                inheritLabel: Skin.t("From integration") + " · " + (editor.cfg.targets[key]?.model || key)
                                 selectedId: editor.memberModels[key] || ""
                                 included: member.chosen
                                 onPicked: id => {

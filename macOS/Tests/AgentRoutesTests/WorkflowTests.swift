@@ -2,6 +2,39 @@ import XCTest
 @testable import AgentRoutes
 
 final class WorkflowTests: XCTestCase {
+    func testWorkflowModelPinsTrackExactIDChanges() {
+        var step = WorkflowStep(id: "test")
+        step.chooseModel("caf\u{00E9}", for: "agent")
+        let initial = WorkflowDocument(graph: .init(nodes: [step]))
+        var history = WorkflowHistory(initial)
+        let edit = WorkflowLibraryEdit(name: "Check", document: initial)
+        history.edit { $0.graph.nodes[0].chooseModel("cafe\u{0301}", for: "agent") }
+        XCTAssertTrue(edit.isDirty(history.value))
+        history.undo()
+        XCTAssertFalse(edit.isDirty(history.value))
+    }
+
+    func testWorkflowLibraryDraftAndHistoryIsolation() throws {
+        let value = WorkflowDocument(graph: .init(id: "alpha", nodes: [.init(id: "test")]))
+        var history = WorkflowHistory(value)
+        var edit = WorkflowLibraryEdit(name: "Первый", document: value)
+        XCTAssertFalse(edit.isDirty(history.value))
+        edit.name = "Второй"
+        XCTAssertTrue(edit.isDirty(history.value))
+        edit.name = "Первый"
+        history.edit { $0.layout["test"] = [5, 6] }
+        XCTAssertTrue(edit.isDirty(history.value))
+        history.undo()
+        XCTAssertFalse(edit.isDirty(history.value))
+        XCTAssertTrue(WorkflowLibraryEdit(name: "Demo", document: nil).isDirty(value))
+        let replacement = WorkflowHistory(WorkflowDocument())
+        XCTAssertTrue(replacement.past.isEmpty && replacement.future.isEmpty)
+        let catalog = InterfaceCatalog.shared
+        for key in ["Install command", "New workflow", "Delete workflow?", "Run ID", "From route", "Pin"] {
+            XCTAssertNotNil(catalog.ru[key])
+        }
+    }
+
     func testAppearancePersistsWithoutEditingTheWorkflow() throws {
         let suite = "WorkflowTests-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

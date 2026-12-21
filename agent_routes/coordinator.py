@@ -214,8 +214,10 @@ def local(project, action, data):
         policy = coordination.Policy.model_validate(data)
         settings = config.load()
         recipients = {}
-        stamp = coordination.seal(settings, project, policy, labels=recipients)
+        graph = coordination._template(project, policy)
+        stamp = coordination.seal(settings, project, policy, labels=recipients, graph=graph)
         return {
+            "revision": graph.revision if graph else None,
             "scope": coordination.SCOPE,
             "policy": policy.model_dump(),
             "current": history.read_json(path)["policy"] if path.exists() else None,

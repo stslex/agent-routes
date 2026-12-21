@@ -23,6 +23,7 @@ from . import (
     recipes,
     reviews,
     sandbox,
+    workflows,
     workspace,
 )
 from .permissions import PlanError as Error
@@ -107,11 +108,21 @@ class Policy(config.Schema):
     calls: config.Parallelism = 4
     graph: config.Slug | None = None
     recipes: list[config.Slug] = Field(default_factory=list)
+    library: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        row = handler(self)
+        if self.library is None:
+            row.pop("library", None)  # Keep existing v1 consent digests valid.
+        return row
 
     @model_validator(mode="after")
     def check(self):
         if (self.mode == "manual") != bool(self.workflow):
             raise Error("Manual consent needs exactly one workflow ID. Automatic consent uses none.")
+        if self.library and not self.graph:
+            raise Error("Choose a saved workflow.")
         if any(b.group not in self.groups for b in self.targets.values()):
             raise Error("Set a concurrency limit for each budget group.")
         return self
@@ -145,6 +156,17 @@ def destinations(settings, policy, graph, phase=None):
                 yield name, key, scoped, step
 
 
+def _template(project, policy):
+    if not policy.graph:
+        return None
+    if policy.library:
+        return workflows.resolve(policy.graph, policy.library)
+    try:
+        return process.load(project)
+    except FileNotFoundError as exc:
+        raise Error("Open a saved workflow and choose Use in project.") from exc
+
+
 def seal(settings, project, policy, *, resolved=None, labels=None, graph=None, approved=None):
     if not settings.host_allowed(project, "codex") or str(Path(project).resolve()) != project:
         raise Error("Choose a registered canonical root and grant Codex access.")
@@ -156,7 +178,7 @@ def seal(settings, project, policy, *, resolved=None, labels=None, graph=None, a
         routes[key] = route.model_dump(exclude={"public_instructions"})
     revision = None
     if policy.graph:
-        graph = graph or process.load(project)
+        graph = graph or _template(project, policy)
         graph.check(settings, policy)
         revision = graph.revision
     pins = {}
@@ -214,7 +236,7 @@ def _access(project, host, workflow=None, *, resolved=None, approved=None):
     if data["paused"] or (workflow and policy.workflow and workflow != policy.workflow):
         raise Error("Coordination paused or outside the approved workflow.")
     settings = config.load()
-    graph = process.load(project) if policy.graph else None
+    graph = _template(project, policy)
     if data["stamp"] != seal(settings, project, policy, resolved=resolved, graph=graph, approved=approved):
         raise Error("Policy, route, recipient or grants changed. Renew local consent.")
     return settings, policy, digest(data), graph
@@ -477,7 +499,7 @@ def integrated(project, row):
     return reviews.integrated(project, row)
 
 
-def check(project, journal, node, policy, summary, route, consent):
+def check(project, journal, node, policy, summary, route, consent, task):
     view = reviews.View(project, journal, node.workflow_id, consent)
     deps = view.dependencies(node.requires, node.reviews)
     last = view.latest.get(node.task_id)
@@ -521,7 +543,8 @@ def check(project, journal, node, policy, summary, route, consent):
                 else last.get("retry_approved", False)
             )
     key, words = ownership.logical(node.outcome)
-    generation = ownership.check(project, journal, node, key, words, summary["inputs"], renew=renew)
+    goal = digest(ownership.normalize(task.goal).split()) if policy.library and policy.workflow else None
+    generation = ownership.check(project, journal, node, key, words, summary["inputs"], renew=renew, goal=goal)
     spent = sum(len(r["workers"]) for r in journal["attempts"] if r["workflow"] == node.workflow_id)
     reserve = view.reserve(node.reviews)
     if spent + reserve + len(summary["workers"]) + len(summary["follow_up"]) > policy.calls:
@@ -531,7 +554,7 @@ def check(project, journal, node, policy, summary, route, consent):
         )
     summary.update(generation=generation, calls_used=spent, calls_limit=policy.calls)
     summary["preview_id"] = bind(summary["preview_id"], generation, deps)
-    return key, words
+    return key, words, goal
 
 
 def bind(proof, generation, deps):
@@ -571,7 +594,7 @@ def submit(
         _, policy, _, _, summary, consent = evaluate(*args)
         journal = ownership.load(project)
         ownership.reconcile(journal)
-        check(project, journal, node, policy, summary, route, consent)
+        check(project, journal, node, policy, summary, route, consent, tasks[0])
         summary["recommendation"] = advice.recommend(
             project,
             journal,
@@ -620,7 +643,7 @@ def submit(
         ownership.reconcile(journal)
         settings, policy, specs, recipients, summary, consent = evaluate(*args)
         try:
-            key, words = check(project, journal, node, policy, summary, route, consent)
+            key, words, goal = check(project, journal, node, policy, summary, route, consent, tasks[0])
         except ownership.Duplicate as exc:
             duplicate = exc.row
             duplicate["conflicts"] = duplicate.get("conflicts", 0) + 1
@@ -633,6 +656,7 @@ def submit(
         row = {
             "handle": handle,
             "task_digest": digest(tasks[0].model_dump()),
+            **({"goal_digest": goal} if goal else {}),
             "revision": summary["revision"],
             "generation": generation,
             "workflow": node.workflow_id,
@@ -769,15 +793,21 @@ def visible(run, host):
         return False
 
 
-def progress(project, host, *, light=False):
+def progress(project, host, *, light=False, workflow=None):
     with ownership.locked(project):
-        _, policy, consent = access(project, host)
+        _, policy, consent, graph = _access(project, host)
+        if workflow is not None and (not policy.library or policy.graph != workflow):
+            raise Error("Approve this saved workflow in the project before calling it.")
         journal = ownership.load(project)
         before = digest(journal)
         ownership.reconcile(journal)
         if digest(journal) != before:
             ownership.save(project, journal)
-    journal["attempts"] = [r for r in journal["attempts"] if r["consent"] == consent]
+    run_id = (policy.workflow or workflow) if workflow is not None else None
+    journal["attempts"] = [
+        r for r in journal["attempts"]
+        if r["consent"] == consent and (run_id is None or r["workflow"] == run_id)
+    ]
     views = {
         name: reviews.View(project, journal, name, consent)
         for name in {r["workflow"] for r in journal["attempts"]}
@@ -810,18 +840,17 @@ def progress(project, host, *, light=False):
                 )
                 for w in workers
             ]
-    graph = process.load(project) if policy.graph else None
     stages = {}
     if graph:
-        for workflow in {a["workflow"] for a in journal["attempts"]}:
-            current = views[workflow].latest
+        for name in {a["workflow"] for a in journal["attempts"]}:
+            current = views[name].latest
             # Validate the historical order first. A stale or replacement review
             # changes readiness today, not the dependencies of past decisions.
             accepted = {
-                row["task"] for row in views[workflow].rows if row["state"] == "accepted"
+                row["task"] for row in views[name].rows if row["state"] == "accepted"
             }
-            stages[workflow] = graph.dry(accepted)["nodes"]
-            for step, node in zip(stages[workflow], graph.nodes, strict=True):
+            stages[name] = graph.dry(accepted)["nodes"]
+            for step, node in zip(stages[name], graph.nodes, strict=True):
                 if attempt := current.get(step["task"]):
                     step["state"] = attempt["state"]
                     if (
@@ -845,6 +874,7 @@ def progress(project, host, *, light=False):
                     step["reason"] = "Optional and not selected"
     return {
         "template": graph.model_dump() if graph else None,
+        **({"workflow_id": run_id} if run_id is not None else {}),
         "stages": stages,
         "attempts": [
             {
@@ -856,6 +886,7 @@ def progress(project, host, *, light=False):
                     "logical",
                     "consent",
                     "task_digest",
+                    "goal_digest",
                     "resolutions",
                     "renew",
                     "renew_for_delivery",
@@ -972,7 +1003,7 @@ def dry_run(project, host, graph, choices, accepted):
 def review_action(project, workflow, handle, generation, *, finding=None, reason=None):
     """Local only. Authorize one replacement, never dispatch or refund a review."""
     with ownership.locked(project):
-        _, policy, consent = access(project, "codex", workflow)
+        _, policy, consent, graph = _access(project, "codex", workflow)
         journal = ownership.load(project)
         ownership.reconcile(journal)
         row = ownership.lookup(journal, handle, generation)
@@ -996,7 +1027,7 @@ def review_action(project, workflow, handle, generation, *, finding=None, reason
             required = bool(impl["follow_up"]) and view.review(impl) is row
             additional = policy.graph and any(
                 n.id == row["task"] and n.reviews == impl["task"] and not n.optional
-                for n in process.load(project).nodes
+                for n in graph.nodes
             )
             mapped = not (required or additional) and evidence.requires_review(
                 evidence.load(project, workflow, consent), row

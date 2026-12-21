@@ -16,6 +16,10 @@ C.Popup {
     closePolicy: C.Popup.NoAutoClose
     padding: 14
     background: Rectangle { radius: 15; color: Skin.base; border.color: Skin.hair }
+    readonly property string savedID: library.current?.id || ""
+    readonly property string savedKey: library.ready ? library.current.key : ""
+    property bool browsing: true
+    property bool returning: false
     property var document: blank()
     property var past: []
     property var future: []
@@ -49,8 +53,9 @@ C.Popup {
         return ids.length ? ids.join(" / ") : app.cfg.targets[k]?.model || Skin.t("Unbound")
     }
     function inherited(k, usePolicy) {
-        if(usePolicy && policy?.targets[k]?.model) return Skin.t("Use policy")+" · "+policy.targets[k].model
-        return Skin.t("Use route")+" · "+routeModel(k)
+        if(usePolicy && policy?.targets[k]?.model) return Skin.t("From policy")+" · "+policy.targets[k].model
+        const route=(policy?.routes || []).some(r=>app.cfg.routes[r]?.members.includes(k))
+        return Skin.t(route ? "From route" : "From integration")+" · "+routeModel(k)
     }
     function modelName(k, step) {
         const t=app.cfg.targets[k]
@@ -109,6 +114,7 @@ C.Popup {
     function fit() { board.fit() }
     function select(i) { selected=i }
     function addNode() {
+        browsing=false
         const d=copy()
         let i=nodes.length+1
         while(nodes.some(n=>n.id==="task-"+i)) ++i
@@ -194,7 +200,7 @@ C.Popup {
     }
     function call(op,body) {
         const result=app.bridge.coordinate(root,op,typeof body==="string" ? body : JSON.stringify(body || {}))
-        if (result.error) { report(result.error,true); return null }
+        if (result.error) { report(Skin.t(result.error),true); return null }
         return JSON.parse(result.value)
     }
     function refresh(resetPolicy=false) {
@@ -204,23 +210,31 @@ C.Popup {
         overview=root ? (call("overview") || ({})) : ({})
         if(resetPolicy || !policy) policy=overview.policy || null
     }
+    function resetDocument(doc) {
+        past=[]; future=[]; inspection=null
+        show(doc)
+        choices={}; accepted=[]; simulation=null
+        tab=0; inspector.section=0; select(nodes.length ? 0 : -1)
+        fitAfterLayout.restart()
+    }
     function request(op, body) {
+        if(op==="save") { library.save(); return }
+        if(op==="load" && library.current) { library.openItem(library.current); return }
         const result=call(op,body)
         if(!result) return
-        if(["load","demo","transfer"].includes(op)) {
-            edit({graph:result.graph,layout:result.layout})
-            choices={}; accepted=[]; simulation=null; tab=0; inspector.section=0; select(0); fitAfterLayout.restart()
+        if(op==="demo" || op==="transfer") {
+            result.graph.id=library.unique(result.graph.id)
+            library.replace({graph:result.graph,layout:result.layout},null,true)
             if(op==="transfer") report(Skin.t("Fill in each outcome, acceptance criterion and patch path before saving."))
-        } else if(op==="save") {
-            report(Skin.t("Saved locally"))
-            refresh()
         }
     }
+    function importDraft(body) { library.guard(()=>request("transfer",body)) }
     function check(bound) {
         simulation=call(bound ? "check" : "structure",{graph:document.graph,accepted,choices})
         if(simulation) report(Skin.t(simulation.notice || "Valid against the approved policy · no workers started"))
     }
     function editSettings(group,key) {
+        returning=true
         app.workflowSettings(group,key)
     }
     onClosed: deliveryReady(null)
@@ -228,40 +242,86 @@ C.Popup {
         const keys=Object.keys(app.cfg.projects)
         if(!keys.includes(root)) root=keys[0] || ""
     }
-    onOpened: { refresh(!policy); if(zoom<=0) board.fit() }
+    onOpened: {
+        if(!returning) {
+            library.replace(blank())
+            library.show()
+        }
+        returning=false
+        refresh(!policy)
+    }
     onRootChanged: {
-        if(inspector) inspector.section=0
-        past=[]; future=[]; selected=-1; show(blank())
-        tab=0; policy=null; overview={}
+        // Destroy project-bound forms, including any pending recipe action.
+        if(tab>=2 && tab<=4) tab=0
+        report("")
+        policy=null; overview={}; inspection=null; simulation=null
         if(opened) refresh(true)
     }
-    onTabChanged: { report(""); if(tab>1) refresh() }
+    onTabChanged: { report(""); if(tab>0) browsing=false; if(tab>1) refresh() }
     contentItem: ColumnLayout {
         spacing: 9
+        WorkflowLibrary {
+            id:library; view:view; objectName:"workflow-library"
+            visible:view.browsing
+            Layout.fillWidth:true; Layout.fillHeight:true
+        }
         RowLayout {
-            Type { text: Skin.t("Workflows"); font.pixelSize:18; font.weight:Font.DemiBold }
+            visible:!view.browsing
+            Button {
+                objectName:"workflow-back"
+                text:"‹  "+Skin.t("Library")
+                onClicked:library.guard(()=>library.show())
+            }
+            Type { text:Skin.t("Name"); color:Skin.quiet }
+            WorkInput {
+                id:titleField
+                objectName:"workflow-name"; text:library.name; maximumLength:65
+                placeholderText:Skin.t("Workflow name")
+                onTextEdited:library.name=text
+            }
+            Type { text:"$workflow-"; mono:true; color:Skin.quiet }
+            WorkInput {
+                objectName:"workflow-id"
+                Layout.preferredWidth:142; Layout.fillWidth:false; maximumLength:40
+                placeholderText:Skin.t("From name"); text:view.document.graph.id
+                onTextEdited:{ const d=view.copy(); d.graph.id=text; view.edit(d) }
+            }
+            Type {
+                text:Skin.t(library.dirty ? "Unsaved" : library.current?.draft ? "Draft" : "Saved")
+                visible:library.dirty || !!library.current
+                color:Skin.quiet
+            }
+            Button { objectName:"workflow-save"; text:Skin.t("Save"); primary:true; onClicked:library.save() }
+            Button { text:Skin.t("Close"); onClicked:library.guard(()=>view.close()) }
+        }
+        RowLayout {
+            visible:!view.browsing
+            Type {text:Skin.t("Run in");color:Skin.quiet}
             Select {
-                id: project
-                objectName:"workflow-project"
-                Layout.fillWidth:true
+                id:project; objectName:"workflow-project"
+                Layout.fillWidth:true; Layout.minimumWidth:125
                 emptyText:Skin.t("Register a root in Projects")
                 model:Object.keys(view.app.cfg.projects)
                 currentIndex:model.indexOf(view.root)
                 onActivated:i=>view.root=model[i]
             }
-            Type { text: Skin.t("Template ID"); color: Skin.quiet }
-            WorkInput {
-                objectName: "workflow-id"
-                Layout.preferredWidth: 118; Layout.fillWidth: false
-                placeholderText: Skin.t("Template ID"); text: view.document.graph.id
-                onTextEdited: { const d = view.copy(); d.graph.id = text; view.edit(d) }
+            Button {
+                objectName:"workflow-bind"; visible:library.ready; enabled:!!view.policy && !!view.root
+                text:Skin.t("Use in project"); onClicked:library.useInProject()
             }
-            Button { text:Skin.t("Android demo"); onClicked:view.request("demo") }
-            Button { text:Skin.t("Open"); enabled:!!view.root; onClicked:view.request("load") }
-            Button { text:Skin.t("Save"); primary:true; enabled:!!view.root; onClicked:view.request("save",view.document) }
-            Button { text:Skin.t("Close"); onClicked:view.close() }
+            Button {
+                objectName:"workflow-install"; visible:library.ready
+                text:Skin.t(library.current?.installed ? "Copy command" : "Install command")
+                onClicked:library.current.installed ? library.copy(library.current) : library.install(library.current)
+            }
+            Type {
+                visible:!library.ready
+                text:Skin.t(library.current?.draft ? "Complete the draft and check the plan." : "You can save without a project.")
+                color:Skin.quiet
+            }
         }
         RowLayout {
+            visible:!view.browsing
             spacing:4
             Repeater {
                 model:["Graph","Check plan","Policy","Runs","Recipes","Transfer","Host"]
@@ -281,10 +341,11 @@ C.Popup {
             }
         }
         WorkNote {
+            visible:!view.browsing
             text:Skin.t("Workers read the full filtered tree, including untracked files. Paths limit patches only. Codex login shares ChatGPT quota. Native control relies on host instructions.")
         }
         RowLayout {
-            visible:view.tab===0
+            visible:!view.browsing && view.tab===0
             Layout.fillWidth:true; Layout.fillHeight:true
             WorkflowBoard {
                 id: board; objectName: "workflow-board"; view: view
@@ -302,7 +363,7 @@ C.Popup {
         }
         Loader {
             Layout.fillWidth:true; Layout.fillHeight:true
-            visible:active; active:view.tab!==0
+            visible:active; active:!view.browsing && view.tab!==0
             sourceComponent: view.tab===2 ? policyPage : toolsPage
         }
         Component { id:policyPage; WorkflowPolicy { view:view } }

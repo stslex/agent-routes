@@ -338,6 +338,35 @@ final class AppTests: XCTestCase {
         XCTAssertTrue(snapshot.workers.isEmpty)
         let hosts: [AgentRoutes.Host] = try await engine.call("hosts")
         XCTAssertEqual(hosts.count, 4)
+        func library(_ operation: String, _ body: [String: Any]) async throws -> Data {
+            let payload = String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
+            let response: String = try await engine.call("coordinate", [
+                "project": "", "operation": "library-" + operation, "payload": payload
+            ])
+            return Data(response.utf8)
+        }
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        let graph = WorkflowGraph(id: "", nodes: [WorkflowStep(id: "check")])
+        let saved = try await library("save", [
+            "name": "Проверка", "graph": try JSONSerialization.jsonObject(with: encoder.encode(graph)),
+            "layout": ["check": [98, 120]]
+        ])
+        let record = try decoder.decode(WorkflowLibraryRecord.self, from: saved)
+        XCTAssertEqual(record.item.command, "$workflow-proverka")
+        XCTAssertFalse(record.item.draft)
+        XCTAssertFalse(record.item.installed)
+        struct Listing: Decodable { let items: [WorkflowLibraryItem] }
+        let listing = try await library("list", [:])
+        let item = try XCTUnwrap(decoder.decode(Listing.self, from: listing).items.first)
+        XCTAssertEqual(item.name, "Проверка")
+        let reopened = try await library("load", ["id": item.id])
+        let opened = try decoder.decode(WorkflowLibraryRecord.self, from: reopened)
+        XCTAssertEqual(opened.document.layout["check"], [98, 120])
+        XCTAssertEqual(opened.document.graph.nodes, graph.nodes)
+        _ = try await library("delete", item.revision)
+        let empty = try await library("list", [:])
+        XCTAssertTrue(try decoder.decode(Listing.self, from: empty).items.isEmpty)
         let version = try XCTUnwrap(Bundle(url: bundle)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
         try release("macos-v" + version).validate(bundle, installed: bundle)
         XCTAssertThrowsError(try release("macos-v99.0.0").validate(bundle, installed: bundle))

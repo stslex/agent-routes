@@ -82,7 +82,7 @@ struct Library: View {
                 }
             }
             Button(ui("Sync Route Skills")) { store.perform("sync") }
-            Button(ui("Workflow…")) { workflow = true }
+            Button(ui("Workflows")) { workflow = true }
         }
         Text(ui("Enabled routes create explicit commands in ~/.agents/skills. Refresh your host session after changing a command.")).foregroundStyle(.secondary)
         Section(ui("Portable presets")) {
@@ -480,7 +480,7 @@ private struct Editor: View {
 
     private func modelRows(for id: String, included: Bool) -> some View {
         InlineModels(choices: listings[id]?.choices ?? [], selected: route.member_models[id] ?? "",
-                     inheritLabel: "Use integration · " + (store.catalog.targets[id]?.model ?? id),
+                     inheritLabel: ui("From integration") + " · " + (store.catalog.targets[id]?.model ?? id),
                      included: included) { model in
             route.addMember(id)
             route.member_models[id] = model.isEmpty ? nil : model

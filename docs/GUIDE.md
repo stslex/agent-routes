@@ -142,6 +142,8 @@ This [per-call choice](PORTING.md#mcp-contract) leaves saved routes and project 
 
 ## Choose a review workflow
 
+For an editable graph, open **Routes → Workflows**. [Save a reusable workflow and install its named command](COORDINATION.md#call-a-workflow-by-name). The library is shared across projects on this device. Each project keeps its own permission checks and history.
+
 In **Routes**, set when to review and how to divide attention. Existing routes keep **always** and **independent**.
 
 | Workflow | After implementation | Review mode |
@@ -160,14 +162,14 @@ In **Integrations**, choose effort separately for implementation, investigation 
 
 Open **Integrations** and choose the client and login method. Available IDs appear directly in the editor. Choose a row to set the default or paste an exact ID into **Model ID**. The overview lists other known IDs under the integration. Long lists in the editor scroll. In Qt, focus the list and use the arrow keys, Home or End.
 
-One integration can use different models for different work. Pick a model directly below its integration to add the member and set its model in one step. The first row restores inheritance. Selecting the current default by its exact ID instead keeps that ID even after the default changes.
+One integration can use different models for different work. Pick a model directly below its integration to add the member and set its model in one step. The **Auto** row follows changes to the indicated setting. **Pin** keeps an exact model ID, even when it happens to match the current default.
 
 | Where you choose | What changes |
 | --- | --- |
 | **Integrations** | The default model for this client and login. |
-| **Routes → Edit route** | This member in this route. Review the phase efforts below the model. **Use integration** follows the integration default. |
-| **Workflow → Policy** | This project's managed assignments for the integration across permitted routes. **Use route** follows the selected route. |
-| **Workflow → Graph → Agents** | This node's choice for the integration. **Use policy** or **Use route** restores the inherited setting. Save the graph, choose **Bind saved template**, review and approve locally before using it. |
+| **Routes → Edit route** | This member in this route. Review the phase efforts below the model. **Auto · From integration** follows the integration default. |
+| **Workflow → Policy** | This project's managed assignments for the integration across permitted routes. **Auto · From route** follows the selected route. |
+| **Workflow → Graph → Agents** | This node's choice for the integration. **Auto · From policy** or **Auto · From route** restores the inherited setting. Save the graph, choose **Bind saved template**, review and approve locally before using it. |
 
 For a managed run the most specific setting wins, starting with the node, then policy, route and integration. Ordinary explicit routes use only the last two. For instance, a quick investigation and a full review can share one integration and login while using distinct models. One member has one model in a given assignment. Separate integration IDs remain useful for parallel reviewers with different accounts, models or roles.
 
@@ -229,7 +231,7 @@ Refresh generated skills with `agent-routes sync` and restart the MCP client aft
 
 ## Check a workflow result and account limits
 
-Use [Delivery](DELIVERY.md) to record the original requirements and verify the actual integrated code. In **Routes → Workflow → Runs**, enter the workflow ID and click **Open delivery**. Expand a criterion for the result, check time, source, variant, stale reason and next action. Run the explicit CLI verification in your checkout, then reopen Delivery. Confirm only after inspecting the current evidence. Keep the corresponding run directories while you need to verify report and worker identities.
+Use [Delivery](DELIVERY.md) to record the original requirements and verify the actual integrated code. In **Routes → Workflows → Runs**, enter the workflow ID and click **Open delivery**. Expand a criterion for the result, check time, source, variant, stale reason and next action. Run the explicit CLI verification in your checkout, then reopen Delivery. Confirm only after inspecting the current evidence. Keep the corresponding run directories while you need to verify report and worker identities.
 
 For approved ChatGPT logins, Graph and Policy display cached limits and an explicit **Refresh quota** action. Check the observation time and reset before approving work. **Check project plan** includes the selected team and required review. A shared login has one set of windows. The local group limit still controls concurrent workers independently. A preview recommendation is advisory. Preview again after changing effort.
 

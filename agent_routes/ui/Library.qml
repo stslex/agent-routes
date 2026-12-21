@@ -116,7 +116,7 @@ Item {
         }
         Row {
             anchors.right: parent.right; y: 23; spacing: 8
-            Button { objectName: "routes-workflow"; visible: library.page === 1; text: Skin.t("Workflow"); onClicked: library.app.openWorkflow() }
+            Button { objectName: "routes-workflow"; visible: library.page === 1; text: Skin.t("Workflows"); onClicked: library.app.openWorkflow() }
             Button {
                 objectName: "routes-export-preset"
                 visible: library.page === 1

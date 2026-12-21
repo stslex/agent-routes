@@ -5,7 +5,7 @@ import time
 import uuid
 from types import SimpleNamespace
 
-from . import coordination, evidence, integration, ownership, process, reviews
+from . import coordination, evidence, integration, ownership, reviews
 from .permissions import PlanError, digest
 
 SCOPE_ERROR = (
@@ -71,12 +71,12 @@ def _active_dependents(view, task):
     return False
 
 
-def _reviews(project, view, row, policy, settings, db):
+def _reviews(graph, view, row, policy, settings, db):
     task = row["task"]
     related = {r["task"]: r for r in view.latest.values() if r["reviews"] == task}
     steps = (
-        {n.id: n for n in process.load(project).nodes if n.reviews == task}
-        if policy.graph
+        {n.id: n for n in graph.nodes if n.reviews == task}
+        if graph
         else {}
     )
     required = {key for key, step in steps.items() if not step.optional}
@@ -117,7 +117,7 @@ def _reviews(project, view, row, policy, settings, db):
     return related, costs
 
 
-def _plan(project, journal, view, row, policy, settings):
+def _plan(project, journal, view, row, policy, settings, graph):
     task = row["task"]
     if view.latest.get(task) is not row:
         raise PlanError("Superseded generation. Reload Delivery.")
@@ -147,7 +147,7 @@ def _plan(project, journal, view, row, policy, settings):
         workflow_id=row["workflow"], task_id=task, writes=row["writes"], separation=""
     )
     generation = ownership.check(
-        project, journal, node, row["logical"], row["words"], view.tree, renew=True
+        project, journal, node, row["logical"], row["words"], view.tree, renew=True, goal=row.get("goal_digest")
     )
     if generation != row["generation"] + 1:
         raise PlanError("Superseded generation. Reload Delivery.")
@@ -155,7 +155,7 @@ def _plan(project, journal, view, row, policy, settings):
         raise PlanError("Finish or resolve active dependent work first.")
 
     db = evidence.load(project, row["workflow"], row["consent"])
-    related, costs = _reviews(project, view, row, policy, settings, db)
+    related, costs = _reviews(graph, view, row, policy, settings, db)
     reserved = view.reserve(task) + sum(costs.values())
     used = sum(
         len(r["workers"])
@@ -232,7 +232,7 @@ def _plan(project, journal, view, row, policy, settings):
 def local(project, data, *, accept):
     workflow = data["workflow"]
     with ownership.locked(project):
-        settings, policy, consent = coordination.access(project, "codex", workflow)
+        settings, policy, consent, graph = coordination._access(project, "codex", workflow)
         journal = ownership.load(project)
         ownership.reconcile(journal)
         row = ownership.lookup(journal, data["handle"], data["generation"])
@@ -257,7 +257,7 @@ def local(project, data, *, accept):
                 ownership.save(project, journal)
                 return receipt["response"]
         view = reviews.View(project, journal, workflow, consent)
-        plan, pairs = _plan(project, journal, view, row, policy, settings)
+        plan, pairs = _plan(project, journal, view, row, policy, settings, graph)
         if not accept:
             return plan
         if (

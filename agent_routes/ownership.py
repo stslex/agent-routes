@@ -22,9 +22,15 @@ def load(project):
     return history.read_json(path) if path.exists() else {"attempts": [], "receipts": {}}
 
 
-@contextmanager
 def locked(project):
-    root = folder(project)
+    return locked_digest(permissions.digest(project))
+
+
+@contextmanager
+def locked_digest(key):
+    if not re.fullmatch("[a-f0-9]{64}", key):
+        raise ValueError("Invalid project key.")
+    root = history.RUNS.parent / "coordination-v1" / key
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (root / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -120,7 +126,7 @@ class Duplicate(Error):
         super().__init__("Duplicate result or overlapping writes. Join " + row["handle"])
 
 
-def check(project, journal, node, key, words, version, *, renew=False):
+def check(project, journal, node, key, words, version, *, renew=False, goal=None):
     for run in history.scan():
         if run and run["project"] == project and "managed" not in run and not run["finished"]:
             raise Error("Wait for the existing ordinary run to finish.")
@@ -128,6 +134,12 @@ def check(project, journal, node, key, words, version, *, renew=False):
     same_task = None
     for row in journal["attempts"]:
         same = (node.workflow_id, node.task_id) == (row["workflow"], row["task"])
+        # A library template fixes the outcome text. A freshly authorized
+        # manual run can request a different goal on the very same tree.
+        # Keep active reservations, retries and identical goals protected.
+        if (goal and row.get("goal_digest") and row["goal_digest"] != goal
+                and row["workflow"] != node.workflow_id and row["state"] == "accepted"):
+            continue
         if same and row["logical"] != key:
             raise Error("Task ID already describes a different result.")
         if same:

@@ -275,9 +275,9 @@ def routes_capabilities(project: str, phase: config.Phase, policy: Literal[1] = 
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
-def routes_workflow(project: str) -> dict:
-    """Reconcile local history and inspect reservations and required reviews. Unknown outcomes require local reconciliation."""
-    return coordination.progress(project, host)
+def routes_workflow(project: str, workflow: config.Slug | None = None) -> dict:
+    """Inspect the approved template, reservations and required reviews. Pass the saved command ID for an explicit named workflow. Stop on mismatch or unknown outcomes."""
+    return coordination.progress(project, host, workflow=workflow)
 
 
 @server.tool(annotations=start)
