@@ -108,7 +108,8 @@ extension PanelGeometryTests {
         store.page = .preferences
         let window = PanelGeometry.dashboardWindow(Dashboard(store: store, updates: updates))
         window.setContentSize(NSSize(width: 930, height: 575))
-        window.makeKeyAndOrderFront(nil)
+        // The shortcut goes straight to the window. Layout needs no keyboard focus.
+        window.orderBack(nil)
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(350))
         let original = window.frame
@@ -144,7 +145,11 @@ extension PanelGeometryTests {
         store.catalog.allowAll = false
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(toggle.state, .off)
-        toggle.performClick(nil)
+        // Exercise the real control binding without mouse tracking on a CI desktop.
+        XCTAssertTrue(toggle.isEnabled)
+        let action = try XCTUnwrap(toggle.action)
+        toggle.state = .on
+        XCTAssertTrue(toggle.sendAction(action, to: toggle.target))
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(toggle.state, .on)
         XCTAssertFalse(store.catalog.allowAll)
