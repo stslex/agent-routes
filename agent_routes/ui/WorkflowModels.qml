@@ -35,7 +35,7 @@ ColumnLayout {
     readonly property var recipient: view.overview.catalog?.find(t=>t.integration===key)
     WorkNote {
         visible: !!group.recipient
-        text: group.recipient?.quota?.label || Skin.t("Remaining quota unknown")
+        text: Skin.t(group.recipient?.quota?.label || "Remaining quota unknown")
     }
     Button {
         visible: !!group.recipient?.canRefreshQuota

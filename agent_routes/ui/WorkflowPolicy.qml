@@ -14,15 +14,9 @@ RowLayout {
     function update(key,value) {
         const d=view.clone(policy)
         d[key]=value
-        if(key==="mode") d.workflow=value==="manual" ? view.document.graph.id : null
-        if(key==="graph") {
-            if(value && !view.savedKey) {
-                view.report(Skin.t("Save a complete workflow before binding it."),true)
-                return
-            }
-            if(value) d.library=view.savedKey
-            else delete d.library
-            if(value && d.mode==="manual") d.workflow=value
+        if(key==="mode") {
+            d.workflow=value==="manual" ? "workflow" : null
+            if(value==="commands") { d.graph=null; delete d.library }
         }
         view.policy=d
         view.inspection=null
@@ -50,6 +44,7 @@ RowLayout {
         const rows = [
             [Skin.label(value.mode), value.workflow, Skin.label(value.native)].filter(Boolean).join(" · "),
             Skin.t("Simultaneous workers") + " · " + value.parallel + "     " + Skin.t("Calls per workflow") + " · " + value.calls,
+            value.mode==="commands" ? Skin.t("Installed commands only, including future installations. Project limits still apply.") :
             value.library ? Skin.t("Library")+" · $workflow-"+value.graph :
                 value.graph ? Skin.t("Project template")+" · "+value.graph : Skin.t("Any valid plan"),
             Skin.t("Routes") + " · " + (value.routes.join(", ") || Skin.t("None")),
@@ -75,20 +70,23 @@ RowLayout {
         return rows.join("\n")
     }
     function submit(approve) {
-        const data={policy,graph:view.document.graph,stamp:view.inspection?.stamp}
+        const data={policy,stamp:view.inspection?.stamp}
         const result=view.call(approve ? "confirm-policy" : "review-policy",data)
-        if(approve && result) {view.refresh(true); view.report(Skin.t("Approved locally")+" · "+result.approved)}
-        else view.inspection=result
+        if(approve && result) {view.refresh(true); view.report(Skin.t("Approved locally")+" · "+Skin.label(result.approved))}
+        else {
+            view.inspection=result
+            if(result) view.report("")
+        }
     }
     function control(action) {
-        if(view.call(action)) { view.refresh(true); view.report(Skin.t("Coordination")+" · "+Skin.label(view.overview.status)) }
+        if(view.call(action)) { view.refresh(true); view.report(Skin.t("Coordination")+" · "+Skin.message(Skin.label(view.overview.status || "off"))) }
     }
     component NumberEntry: WorkInput {
         validator:IntValidator {bottom:1; top:2147483647}
         signal changed(int value)
         onTextEdited:changed(acceptableInput ? Number(text) : 0)
     }
-    WorkNote { visible:!page.policy; text:Skin.t("Register a Git root in Projects before configuring a policy.") }
+    WorkNote { visible:!page.policy; text:Skin.t("Choose a registered project first.") }
     C.ScrollView {
         id:left
         visible:!!page.policy; clip:true; contentWidth:availableWidth
@@ -98,7 +96,7 @@ RowLayout {
             spacing:8
             Type { text:Skin.t("Project consent"); font.weight:Font.DemiBold }
             WorkChecks {
-                objectName:"workflow-mode"; label:k=>Skin.label(k); options:["manual","auto"]; values:[page.policy?.mode]
+                objectName:"workflow-mode"; label:k=>Skin.label(k); options:["commands","manual","auto"]; values:[page.policy?.mode]
                 onPicked:k=>{ if(k!==page.policy.mode) page.update("mode",k) }
             }
             RowLayout {
@@ -110,23 +108,14 @@ RowLayout {
                     onTextEdited:page.update("workflow",text)
                 }
             }
-            WorkNote {text:Skin.t(page.policy?.mode==="auto" ? "Future tasks for this root and Codex until paused or revoked." : "Use a new run ID for a different task. The workflow command stays the same.")}
+            WorkNote {text:Skin.t(page.policy?.mode==="commands" ? "Installed commands only, including future installations. Project limits still apply." :
+                page.policy?.mode==="auto" ? "Future tasks for this root and Codex until paused or revoked." : "Use a new run ID for a different task. The workflow command stays the same.")}
             WorkChecks {
                 label:k=>Skin.label(k); options:["managed","hybrid"]; values:[page.policy?.native]
                 onPicked:k=>page.update("native",k)
             }
             WorkNote { text:Skin.t("Managed excludes native by host instruction. Hybrid requires registration before use.") }
-            WorkChecks {
-                label:k=>Skin.label(k); options:["Any plan","Bind saved template"]
-                values:[page.policy?.graph ? "Bind saved template" : "Any plan"]
-                onPicked:k=>page.update("graph",k==="Any plan" ? null : page.view.document.graph.id)
-            }
             WorkNote { visible:!!page.policy?.graph; text:Skin.t(page.policy?.library ? "Library" : "Project template")+" · "+(page.policy?.graph || "") }
-            WorkNote {
-                visible:!page.policy?.graph && page.view.nodes.some(n=>!!n.models)
-                text:Skin.t("Bind the saved template to use its node models. Any plan uses policy and route defaults.")
-                color:Skin.accent
-            }
             WorkNote { text:Skin.t("Concurrent workers  /  calls per workflow") }
             RowLayout {
                 NumberEntry { text:String(page.policy?.parallel || ""); placeholderText:Skin.t("Parallel"); onChanged:v=>page.update("parallel",v) }
@@ -148,7 +137,7 @@ RowLayout {
             RowLayout {
                 Button { text:Skin.t("Pause"); onClicked:page.control("pause") }
                 Button { text:Skin.t("Resume"); onClicked:page.control("resume") }
-                Button { text:Skin.t("Revoke"); danger:true; onClicked:page.control("revoke") }
+                Button { objectName:"workflow-revoke"; text:Skin.t("Revoke"); danger:true; onClicked:page.control("revoke") }
             }
         }
     }
@@ -190,7 +179,7 @@ RowLayout {
                     WorkNote {
                         text:page.info ? page.view.modelName(page.target)+" · "+page.info.budget+"\n"+
                              Skin.t("Integration default")+" · "+page.info.freshness+" · "+page.info.availability+" · "+Skin.t("Effort")+" · "+(page.info.supported.map(k=>Skin.label(k)).join(", ") || Skin.t("unknown"))+
-                            (page.info.issue ? "\n"+page.info.issue : "") : Skin.t("Select an integration to configure it.")
+                            (page.info.issue ? "\n"+Skin.message(page.info.issue) : "") : Skin.t("Select an integration to configure it.")
                     }
                     RowLayout {
                         Button {text:Skin.t("+ Integration"); onClicked:page.view.editSettings("targets","")}

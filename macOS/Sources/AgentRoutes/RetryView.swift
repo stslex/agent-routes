@@ -18,7 +18,7 @@ struct RetryView: View {
                 summary(attempt)
             }
             if canShowPreview {
-                Button(showsPreview ? "Hide retry preview" : "Retry worker") { showsPreview.toggle() }
+                Button(ui(showsPreview ? "Hide retry preview" : "Retry preview")) { showsPreview.toggle() }
                     .accessibilityHint(showsPreview ? Text(ui("Hides the eligibility and scope preview.")) :
                         Text(ui("Shows the eligibility and scope preview without starting a retry.")))
                 if showsPreview {
@@ -37,7 +37,7 @@ struct RetryView: View {
     }
 
     private func summary(_ text: String) -> some View {
-        Text(verbatim: text)
+        Text(verbatim: uiMessage(text))
             .foregroundStyle(.secondary)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)

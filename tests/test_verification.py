@@ -412,6 +412,7 @@ if again: p.with_name("a.json").write_text({passed!r})
         editor = root.findChild(QObject, "workflow-editor")
         self.addCleanup(editor.close)
         editor.setProperty("tab", 3)
+        editor.setProperty("root", self.project)
         QTest.qWait(120)
 
         def item(key):

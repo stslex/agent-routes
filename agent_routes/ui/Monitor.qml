@@ -36,6 +36,36 @@ Item {
         && rows.some(w => w.run === row.run && w.live)
     readonly property bool canShowRetryPreview: row.state === "failed" && !row.live
     readonly property bool showReviewMeta: row.phase === "review"
+    readonly property string rawDiagnostic: {
+        const parts = [row.error, detail.issue]
+            .map(v => typeof v === "string" ? v.trim() : "")
+            .filter(Boolean)
+        return Array.from(new Set(parts)).join("\n")
+    }
+    readonly property var errorGuidance: row.guidance || (rawDiagnostic ? {
+        title: "Run data unavailable", action: "Refresh Activity to reload this run.", destination:"refresh"
+    } : null)
+    readonly property string errorContext: {
+        const workerLabel = [row.name || "", row.worker !== undefined && row.worker !== null ? "#" + row.worker : ""]
+            .filter(Boolean).join(" ")
+        const phaseLabel = row.phase ? Skin.label(row.phase) : ""
+        const routeLabel = row.route && row.route !== row.name ? row.route : ""
+        return [workerLabel, row.model || "", phaseLabel, routeLabel].filter(Boolean).join(" · ")
+    }
+    function errorActionLabel(destination) {
+        return ({
+            integrations: Skin.t("Open Integrations"),
+            projects: Skin.t("Open Projects"),
+            settings: Skin.t("Open Settings"),
+            refresh: Skin.t("Refresh")
+        })[destination] || ""
+    }
+    function runErrorAction(destination) {
+        if (destination === "integrations") view.app.page = 2
+        else if (destination === "projects") view.app.page = 3
+        else if (destination === "settings") view.app.page = 4
+        else if (destination === "refresh") view.inspectRevision += 1
+    }
     readonly property string reviewMetaText: {
         const role = Skin.roleLabel(row.review_role) || (Skin.language === "ru" ? Skin.t("General review") : "General")
         const size = formatBytes(row.diff_bytes)
@@ -88,7 +118,7 @@ Item {
         }
         if (error) {
             findingIssue = error
-            app.notify(error)
+            app.showError("Could not save the finding decision", errorContext, error)
         }
     }
     function requestStop(action) {
@@ -102,8 +132,11 @@ Item {
     }
     function run(action) {
         const stopMessage = queued ? "Cancellation requested for queued worker" : "Stop requested for this worker"
+        const context = errorContext
         const error = app.bridge.perform(row.run, row.worker, action)
-        if (error) app.notify(error)
+        if (error) app.showError(({copy:"Could not copy the patch path",stop:"Could not stop the worker",
+            stopRun:"Could not stop the run",accept:"Could not save the draft",reject:"Could not dismiss the draft"})[action],
+            context, error)
         else {
             if (action === "accept" || action === "reject") tab = 0
             app.notify(({copy:"Patch path copied",stop:stopMessage,
@@ -120,24 +153,21 @@ Item {
         height: parent.height
         Type {
             id: listTitle
-            x: 21; y: 22; width: Math.max(0, activityToolbar.x - x - 8)
-            text: Skin.t("Activity"); font.pixelSize: 21; font.weight: Font.DemiBold
+            x: 21; y: 12; width: Math.max(0, analyticsBtn.x - x - 8)
+            text: Skin.t("Activity"); font.pixelSize: list.width < 310 ? 18 : 21; font.weight: Font.DemiBold
         }
-        Row {
-            id: activityToolbar
-            anchors.right: parent.right; anchors.rightMargin: 16; y: 21; spacing: 10
-            Type {
-                height: analyticsBtn.height
-                text: view.app.running ? view.app.running + " " + Skin.t("live") : Skin.t("Idle"); caps: true
-                color: view.app.running ? Skin.accent : Skin.quiet
-            }
-            Button {
-                id: analyticsBtn
-                objectName: "open-analytics"
-                text: Skin.t("Analytics")
-                implicitHeight: 28; padding: 8
-                onClicked: view.app.openAnalytics()
-            }
+        Type {
+            x: listTitle.x; y: 40; width: listTitle.width
+            text: view.app.running ? view.app.running + " " + Skin.t("live") : Skin.t("Idle"); caps: true
+            color: view.app.running ? Skin.accent : Skin.quiet
+        }
+        Button {
+            id: analyticsBtn
+            anchors.right: parent.right; anchors.rightMargin: 16; y: 21
+            objectName: "open-analytics"
+            text: Skin.t("Analytics")
+            implicitHeight: 28; padding: 8
+            onClicked: view.app.openAnalytics()
         }
         Rectangle { y: 69; height: 1; width: parent.width; color: Skin.hair }
         Flickable {
@@ -284,7 +314,7 @@ Item {
                     width: Math.min(implicitWidth, controls.width)
                     focusPolicy: Qt.StrongFocus
                     text: view.queued ? (danger ? Skin.t("Confirm cancellation") : Skin.t("Cancel queued worker"))
-                        : (danger ? "Confirm stop worker" : "Stop worker")
+                        : (danger ? Skin.t("Confirm stop worker") : Skin.t("Stop worker"))
                     danger: view.pendingStop === "stop"
                     Accessible.description: view.queued ? "Cancels only the selected queued worker."
                         : "Stops only the selected worker. Other workers in this run are not stopped."
@@ -349,9 +379,9 @@ Item {
                     font.pixelSize: 11; wrapMode: Text.Wrap; elide: Text.ElideNone
                     color: view.progress.review_incomplete ? Skin.error : Skin.quiet
                     font.weight: view.progress.review_incomplete ? Font.DemiBold : Font.Normal
-                    text: view.progress.review_incomplete
-                        ? (view.progress.completed ?? 0) + " of " + (view.progress.count ?? 0) + " reviewers completed successfully"
-                        : (view.progress.completed ?? 0) + " of " + (view.progress.count ?? 0) + " workers done"
+                    text: Skin.t(view.progress.review_incomplete
+                        ? "%1 of %2 reviewers completed successfully" : "%1 of %2 workers done")
+                        .arg(view.progress.completed ?? 0).arg(view.progress.count ?? 0)
                     Accessible.role: Accessible.StaticText
                     Accessible.name: text
                 }
@@ -372,7 +402,9 @@ Item {
                     y: workerProgress.y + workerProgress.height + 4; width: parent.width
                     font.pixelSize: 11; color: Skin.error; wrapMode: Text.Wrap
                     maximumLineCount: 2; elide: Text.ElideRight; showFull: true
-                    text: Skin.t("Incomplete review") + (view.detail.missingReviewers ? " · " + Skin.t("Missing") + " · " + view.detail.missingReviewers : "")
+                    text: Skin.t("Incomplete review") + (view.detail.missingReviewers ? " · " + Skin.t("Missing") + " · " +
+                        view.detail.missingReviewers.replace(/\((failed|interrupted|cancelled)\)/g,
+                            (_, state) => "(" + Skin.state({state}) + ")") : "")
                     Accessible.role: Accessible.StaticText
                     Accessible.name: text
                 }
@@ -380,7 +412,7 @@ Item {
                     id: usage; objectName: "workerContext"; anchors.right: parent.right; y: 15
                     font.pixelSize: 11; color: Skin.quiet
                     text: view.row.size ? Skin.t("Context") + "   " + Number(view.row.used).toLocaleString(Qt.locale("en_US"),"f",0)
-                        + " / " + Number(view.row.size).toLocaleString(Qt.locale("en_US"),"f",0) : "Context unavailable"
+                        + " / " + Number(view.row.size).toLocaleString(Qt.locale("en_US"),"f",0) : Skin.t("Context unavailable")
                 }
                 Row {
                     anchors.right: parent.right; y: 38; spacing: 2
@@ -475,10 +507,112 @@ Item {
                     id: flow
                     objectName: "inspector-flow"
                     width: sheet.width; y: 11; spacing: 8
+                    Rectangle {
+                        id: errorCard
+                        objectName: "worker-error-card"
+                        visible: !!view.errorGuidance
+                        width: parent.width
+                        height: visible ? errorCardBody.implicitHeight + 18 : 0
+                        radius: 8
+                        color: Skin.alpha(Skin.error, 0.08)
+                        border.color: Skin.alpha(Skin.error, 0.28)
+                        Column {
+                            id: errorCardBody
+                            x: 11; y: 9; width: parent.width - 22; spacing: 6
+                            Type {
+                                objectName: "worker-error-title"
+                                width: parent.width
+                                wrapMode: Text.Wrap; elide: Text.ElideNone
+                                font.pixelSize: 14; font.weight: Font.DemiBold
+                                color: Skin.error
+                                text: view.errorGuidance ? Skin.t(view.errorGuidance.title) : ""
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: text
+                            }
+                            Type {
+                                objectName: "worker-error-context"
+                                visible: !!text
+                                width: parent.width
+                                wrapMode: Text.Wrap; elide: Text.ElideNone
+                                font.pixelSize: 11; color: Skin.quiet
+                                text: view.errorContext
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: text
+                            }
+                            Type {
+                                objectName: "worker-error-action"
+                                width: parent.width
+                                wrapMode: Text.Wrap; elide: Text.ElideNone
+                                font.pixelSize: 13; color: Skin.ink
+                                text: view.errorGuidance ? Skin.t(view.errorGuidance.action) : ""
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: text
+                            }
+                            Rectangle {
+                                visible: !!view.rawDiagnostic
+                                width: parent.width; height: 1
+                                color: Skin.alpha(Skin.error, 0.18)
+                            }
+                            Flow {
+                                visible: !!view.rawDiagnostic
+                                width: parent.width; spacing: 6
+                                Type {
+                                    height: 24; caps: true; color: Skin.quiet
+                                    text: Skin.t("Raw diagnostic")
+                                }
+                                Button {
+                                    objectName: "worker-error-copy"
+                                    text: Skin.t("Copy")
+                                    implicitHeight: 24; padding: 6
+                                    focusPolicy: Qt.StrongFocus
+                                    onClicked: {
+                                        view.app.bridge.copyTemplate(view.rawDiagnostic)
+                                        view.app.notify(Skin.t("Diagnostic copied"))
+                                    }
+                                }
+                                Button {
+                                    objectName: "worker-error-open-action"
+                                    visible: !!(view.errorGuidance && view.errorActionLabel(view.errorGuidance.destination))
+                                    text: view.errorGuidance ? view.errorActionLabel(view.errorGuidance.destination) : ""
+                                    plain: true; implicitHeight: 24; padding: 6
+                                    focusPolicy: Qt.StrongFocus
+                                    onClicked: if (view.errorGuidance) view.runErrorAction(view.errorGuidance.destination)
+                                }
+                            }
+                            TextEdit {
+                                objectName: "worker-error-raw"
+                                visible: !!text
+                                width: parent.width
+                                readOnly: true; selectByMouse: true; selectByKeyboard: true
+                                textFormat: TextEdit.PlainText
+                                wrapMode: TextEdit.Wrap
+                                font.family: Skin.mono; font.pixelSize: 11
+                                color: Skin.ink; selectionColor: Skin.accent; selectedTextColor: Skin.contrast
+                                text: view.rawDiagnostic
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: Skin.t("Raw diagnostic") + ": " + text
+                            }
+                        }
+                    }
                     Type {
-                        width: parent.width; visible: !!text; wrapMode: Text.Wrap; color: Skin.error
-                        text: [view.detail.issue,view.row.error,view.progress.locked && !view.row.live ? "Waiting for all reviewers" : "",
-                            view.row.blocked_requests ? "Blocked permission requests · "+view.row.blocked_requests : ""].filter(Boolean).join("\n")
+                        objectName: "worker-review-locked"
+                        width: parent.width
+                        visible: !!(view.progress.locked && !view.row.live)
+                        wrapMode: Text.Wrap; elide: Text.ElideNone
+                        color: Skin.quiet
+                        text: Skin.t("Waiting for all reviewers")
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                    }
+                    Type {
+                        objectName: "worker-blocked-requests"
+                        width: parent.width
+                        visible: (view.row.blocked_requests || 0) > 0
+                        wrapMode: Text.Wrap; elide: Text.ElideNone
+                        color: Skin.error
+                        text: Skin.t("Blocked permission requests") + " · " + (view.row.blocked_requests || 0)
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
                     }
                     Column {
                         width: parent.width; visible: view.tab === 0; spacing: 8
@@ -487,18 +621,18 @@ Item {
                             visible: view.canShowRetryPreview
                             width: Math.min(implicitWidth, parent.width)
                             focusPolicy: Qt.StrongFocus
-                            text: view.showsRetryPreview ? Skin.t("Hide retry preview") : Skin.t("Retry worker")
-                            Accessible.description: view.showsRetryPreview ? "Hides the eligibility and scope preview."
-                                : "Shows the eligibility and scope preview without starting a retry."
+                            text: Skin.t(view.showsRetryPreview ? "Hide retry preview" : "Retry preview")
+                            Accessible.description: Skin.t(view.showsRetryPreview ? "Hides the eligibility and scope preview."
+                                : "Shows the eligibility and scope preview without starting a retry.")
                             onClicked: view.showsRetryPreview = !view.showsRetryPreview
                         }
                         Type {
                             objectName: "retrySummary"
                             visible: !view.queued && (!view.canShowRetryPreview || view.showsRetryPreview)
                             width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
-                            text: view.canShowRetryPreview
-                                ? "Retry preview\n" + (view.detail.retrySummary || "Retry eligibility could not be verified here.")
-                                : "Retry unavailable\n" + (view.detail.retrySummary || (view.row.live
+                            text: Skin.t(view.canShowRetryPreview ? "Retry preview" : "Retry unavailable") + "\n"
+                                + Skin.message(view.detail.retrySummary || (view.canShowRetryPreview
+                                    ? "Retry eligibility could not be verified here." : view.row.live
                                     ? "Retry is unavailable while this worker is active." : "Only failed workers can be retried."))
                             Accessible.role: Accessible.StaticText
                             Accessible.name: text
@@ -507,7 +641,7 @@ Item {
                             objectName: "attemptSummary"
                             visible: !!view.detail.attemptSummary
                             width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
-                            text: view.detail.attemptSummary ? Skin.t("Attempt details") + "\n" + view.detail.attemptSummary : ""
+                            text: view.detail.attemptSummary ? Skin.t("Attempt details") + "\n" + Skin.message(view.detail.attemptSummary) : ""
                             Accessible.role: Accessible.StaticText
                             Accessible.name: text
                         }
@@ -566,7 +700,7 @@ Item {
                         width: parent.width; wrapMode: Text.Wrap; elide: Text.ElideNone
                         textFormat: Text.PlainText
                         font.weight: Font.DemiBold
-                        text: view.detail.reviewSummary || ""
+                        text: Skin.message(view.detail.reviewSummary || "")
                     }
                     Type {
                         objectName: "finding-issue"

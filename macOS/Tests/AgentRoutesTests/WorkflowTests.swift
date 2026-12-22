@@ -2,6 +2,32 @@ import XCTest
 @testable import AgentRoutes
 
 final class WorkflowTests: XCTestCase {
+    func testWorkflowPathsEffortAndSaveNormalization() throws {
+        var step = WorkflowStep(id: "build")
+        step.writes = ["src", " docs", ""]
+        step.reads = [" ", " README "]
+        step.effort = "fixed"
+        step.levels = ["high"]
+        step.reconcileAlternatives()
+        XCTAssertEqual(step.effort, "inherit")
+        XCTAssertTrue(step.levels.isEmpty)
+        let graph = WorkflowGraph(id: "", nodes: [step]).prepared
+        XCTAssertEqual(graph.nodes[0].writes, ["src", "docs"])
+        XCTAssertEqual(graph.nodes[0].reads, ["README"])
+        var history = WorkflowHistory(WorkflowDocument(graph: graph))
+        var saved = history.value
+        saved.graph.id = "build"
+        history.saved(saved)
+        XCTAssertTrue(history.past.isEmpty)
+        XCTAssertEqual(history.value.graph.id, "build")
+        let raw = Data("""
+        {"nodes":[{"task":"step","state":"ready","missing":[],"members":["one"],"models":{},
+                   "host_options":{"one":{"demo":["high"]}}}]}
+        """.utf8)
+        let row = try JSONDecoder().decode(WorkflowSimulation.self, from: raw).nodes[0]
+        XCTAssertTrue(row.modelLabel("one").contains("demo"))
+    }
+
     func testWorkflowModelPinsTrackExactIDChanges() {
         var step = WorkflowStep(id: "test")
         step.chooseModel("caf\u{00E9}", for: "agent")

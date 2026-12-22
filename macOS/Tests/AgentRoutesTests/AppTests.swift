@@ -296,6 +296,9 @@ final class AppTests: XCTestCase {
         {"workers":[\(values.joined(separator: ","))],"failed":false}
         """.utf8))
         XCTAssertEqual(snapshot.menu.count, 8)
+        XCTAssertTrue(snapshot.canStopRun(for: snapshot.workers[8]))
+        XCTAssertNil(snapshot.workers[8].stopActionTitle)
+        XCTAssertFalse(Snapshot(workers: [snapshot.workers[8]]).canStopRun(for: snapshot.workers[8]))
         XCTAssertEqual(snapshot.menu.map(\.worker), [7, 8, 1, 2, 3, 4, 5, 6])
         XCTAssertEqual(snapshot.menu.map(\.assignment).prefix(2), ["#7 · run", "#8 · run"])
         XCTAssertEqual(snapshot.statusTitle, " 2")
@@ -335,11 +338,14 @@ final class AppTests: XCTestCase {
         {"key":"run/1","run":"run","worker":1,"host":"Codex","name":"Hermes",
          "project":"Example","route":"Mixed","task":"Check","phase":"review","effort":"high",
          "state":"done","used":10,"size":4000,"started":0,"duration":2,"live":false,
-         "count":1,"completed":1,"locked":false,"steps":[],"review_role":"architecture","diff_bytes":1357}
+         "count":1,"completed":1,"locked":false,"steps":[],"review_role":"architecture","diff_bytes":1357,
+         "blocked_requests":2,"guidance":{"title":"Worker timed out","action":"Check the connection","destination":"settings"}}
         """.utf8)
         let worker = try JSONDecoder().decode(Worker.self, from: data)
         XCTAssertEqual(worker.review_role, "architecture")
         XCTAssertEqual(worker.diff_bytes, 1357)
+        XCTAssertEqual(worker.blockedRequestsCount, 2)
+        XCTAssertEqual(worker.guidance?.actionLabelKey, "Open Settings")
         XCTAssertNil(worker.stopActionTitle)
     }
 

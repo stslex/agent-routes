@@ -29,6 +29,19 @@ INVALID = {
 
 
 class ReportsTest(unittest.TestCase):
+    def test_instruction_and_safe_issue_for_invalid_finding(self):
+        self.assertIn(f"risk {reports.MAX_RISK}", reports.INSTRUCTIONS)
+        first = _finding(risk="x" * reports.MAX_RISK)
+        self.assertEqual(reports.summarize(json.dumps([first]))["finding_count"], 1)
+        second = _finding(risk="x" * (reports.MAX_RISK + 1))
+        invalid = reports.summarize(json.dumps([first, second]), explain=True)
+        self.assertEqual(invalid["report_error"], "Finding · 2 · risk · Character limit exceeded · 501 / 500")
+        self.assertIsNone(invalid["finding_count"])
+        self.assertFalse(invalid["findings"])
+        self.assertNotIn("sensitive", reports.inspect("sensitive")[2])
+        self.assertIn("Missing fields", reports.inspect('[{"path":"sensitive"}]')[2])
+        self.assertNotIn("sensitive", reports.inspect('[{"path":"sensitive"}]')[2])
+
     def test_instructions_cover_contract(self):
         self.assertIsInstance(reports.INSTRUCTIONS, str)
         self.assertTrue(reports.INSTRUCTIONS.strip())

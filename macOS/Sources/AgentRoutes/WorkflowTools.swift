@@ -64,7 +64,7 @@ extension WorkflowView {
         }
         if let info {
             Text(ui("Integration default") + " · \(info.budget) · \(info.freshness) · \(info.availability) · \(info.supported.map(uiLabel).joined(separator: ", "))")
-            if !info.issue.isEmpty { Text(info.issue).foregroundStyle(.secondary) }
+            if !info.issue.isEmpty { Text(uiMessage(info.issue)).foregroundStyle(.secondary) }
         }
         if !recipient.isEmpty {
             Toggle(ui("Include in policy"), isOn: Binding(get: { policy.targets[recipient] != nil }, set: { on in
@@ -86,12 +86,18 @@ extension WorkflowView {
 
     private func describe(_ value: WorkflowPolicy?) -> String {
         guard let value else { return ui("Off") }
+        let scope: String
+        if value.mode == "commands" {
+            scope = ui("Installed commands only, including future installations. Project limits still apply.")
+        } else if let graph = value.graph {
+            scope = value.library != nil ? ui("Library") + " · $workflow-" + graph : ui("Project template") + " · " + graph
+        } else {
+            scope = ui("Any valid plan")
+        }
         var rows = [
             [uiLabel(value.mode), value.workflow, uiLabel(value.native)].compactMap { $0 }.joined(separator: " · "),
             ui("Simultaneous workers") + " · \(value.parallel)     " + ui("Calls per workflow") + " · \(value.calls)",
-            value.graph.map { id in
-                value.library != nil ? ui("Library") + " · $workflow-" + id : ui("Project template") + " · " + id
-            } ?? ui("Any valid plan"),
+            scope,
             ui("Routes") + " · " + (value.routes.isEmpty ? ui("None") : value.routes.joined(separator: ", ")),
             ui("Recipes") + " · " + (value.recipes.isEmpty ? ui("None") : value.recipes.joined(separator: ", "))
         ]
@@ -131,13 +137,19 @@ extension WorkflowView {
                 Button(ui("Approve locally")) { request("confirm-policy") }.buttonStyle(.borderedProminent)
             }
         } else {
-            Section(ui("Project consent") + " · " + uiLabel(overview?.status ?? "off")) {
+            Section(ui("Project consent") + " · " + uiMessage(uiLabel(overview?.status ?? "off"))) {
                 Picker(ui("Mode"), selection: Binding(get: { policy.mode }, set: { mode in
                     policy.mode = mode
-                    policy.workflow = mode == "manual" ? document.value.graph.id : nil
+                    policy.workflow = mode == "manual" ? "workflow" : nil
+                    if mode == "commands" { policy.graph = nil; policy.library = nil }
                 })) {
+                    Text(ui("Installed commands")).tag("commands")
                     Text(ui("Manual")).tag("manual")
                     Text(ui("Automatic for future tasks")).tag("auto")
+                }
+                if policy.mode == "commands" {
+                    Text(ui("Installed commands only, including future installations. Project limits still apply."))
+                        .foregroundStyle(.secondary)
                 }
                 if policy.mode == "manual" {
                     TextField(ui("Run ID"), text: Binding(get: { policy.workflow ?? "" }, set: { policy.workflow = $0 }))
@@ -148,23 +160,8 @@ extension WorkflowView {
                     Text(ui("Managed only")).tag("managed")
                     Text(ui("Hybrid · register first")).tag("hybrid")
                 }
-                Toggle(ui("Bind saved template") + " · " + (policy.graph ?? document.value.graph.id),
-                       isOn: Binding(get: { policy.graph != nil },
-                                     set: { bound in
-                                         if bound && readyWorkflow == nil {
-                                             output = ui("Save a complete workflow before binding it.")
-                                             return
-                                         }
-                                         policy.library = bound ? readyWorkflow?.key : nil
-                                         policy.graph = bound ? readyWorkflow?.id : nil
-                                         if bound && policy.mode == "manual" { policy.workflow = policy.graph }
-                                     }))
                 if let graph = policy.graph {
                     Text(ui(policy.library != nil ? "Library" : "Project template") + " · " + graph)
-                        .foregroundStyle(.secondary)
-                }
-                if policy.graph == nil && nodes.contains(where: { $0.models != nil }) {
-                    Text(ui("Bind the saved template to use its node models. Any plan uses policy and route defaults."))
                         .foregroundStyle(.secondary)
                 }
                 TextField(ui("Concurrent workers"), value: $policy.parallel, format: .number)
@@ -196,8 +193,10 @@ extension WorkflowView {
             Text(ui("Mark hypothetical accepted results and choose one candidate per node. This simulation never runs a model."))
             HStack {
                 Button(ui("Check structure")) { request("structure", ["accepted": accepted, "choices": choices]) }
-                Button(ui("Check project plan")) { request("check", ["accepted": accepted, "choices": choices]) }
-                    .disabled(project.isEmpty)
+                if !project.isEmpty {
+                    Button(ui("Check project plan")) { request("check", ["accepted": accepted, "choices": choices]) }
+                    Text(project).foregroundStyle(.secondary)
+                }
                 Button(ui("Clear")) { accepted = []; choices = [:]; simulation = nil }
             }
             ForEach(nodes) { node in
@@ -212,9 +211,9 @@ extension WorkflowView {
                     }
                     if let row = simulation?.nodes.first(where: { $0.task == node.id }) {
                         Text(uiLabel(row.state) + "  " + row.missing.joined(separator: ", "))
-                        if let quota = row.quota { Text(quota.label).foregroundStyle(.secondary) }
+                        if let quota = row.quota { Text(ui(quota.label)).foregroundStyle(.secondary) }
                         if let members = row.members {
-                            Text(members.map { $0 + " · " + (row.models?[$0] ?? ui("unknown")) }.joined(separator: ", "))
+                            Text(members.map { $0 + " · " + row.modelLabel($0) }.joined(separator: "\n"))
                         }
                     }
                 }
@@ -233,7 +232,7 @@ extension WorkflowView {
             .disabled(first.isEmpty || second.isEmpty)
         ForEach(Array((overview?.runs ?? []).enumerated()), id: \.offset) { _, row in
             Section(row.title) {
-                Text(row.detail).textSelection(.enabled)
+                Text(verbatim: uiMessage(row.detail)).textSelection(.enabled)
                 if let handle = row.handle, let generation = row.generation, let state = row.state {
                     if state == "accepted" {
                         HStack {

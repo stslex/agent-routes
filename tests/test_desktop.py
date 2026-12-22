@@ -311,6 +311,7 @@ class PanelTest(unittest.TestCase):
         self.root.openWorkflow()
         editor = self.root.findChild(QObject, "workflow-editor")
         editor.setProperty("tab", 3)
+        editor.setProperty("root", project)
         QTest.qWait(120)
 
         def item(key):
@@ -592,7 +593,11 @@ class PanelTest(unittest.TestCase):
         library = self.find_item("workflow-library", content)
         library.setProperty("name", "Моя проверка")
         press("save")
-        self.assertEqual(editor.property("feedback"), "Черновик сохранён")
+        notice = editor.property("feedback")
+        self.assertIn("Черновик сохранён", notice)
+        self.assertIn("Узел · task-1 · Опишите ожидаемый результат", notice)
+        self.assertIn("критерии приёмки", notice)
+        self.assertNotIn("ValidationError", notice)
         self.assertEqual(editor.property("savedID"), "moya-proverka")
         editor.close()
         self.root.openWorkflow()
@@ -620,7 +625,7 @@ class PanelTest(unittest.TestCase):
         self.assertFalse(workflows.read().items)
         editor.close()
 
-    def test_workflow_library_discard_and_bind(self):
+    def test_workflow_library_preserves_graph_and_clears_project_drafts(self):
         from PySide6.QtCore import QObject
         from PySide6.QtTest import QTest
 
@@ -642,25 +647,30 @@ class PanelTest(unittest.TestCase):
         editor.findChild(QObject, "workflow-cancel").clicked.emit()
         self.assertFalse(editor.property("browsing"))
         press("save")
-        press("bind")
-        self.assertEqual(editor.property("tab"), 2)
-        policy = self.qml_value(editor, "policy")
-        self.assertEqual(policy["graph"], "android")
-        self.assertEqual(policy["library"], workflows.read().items["android"].key)
-        self.assertEqual(policy["workflow"], "android")
+        self.assertFalse(editor.property("root"))
+        self.assertIsNone(self.find_item("workflow-bind", content))
+        self.assertIsNone(self.find_item("workflow-project", content))
+        press("tab-2")
+        self.find_item("workflow-access-project", content).activated.emit(1)
+        self.assertEqual(editor.property("root"), str(self.home))
+        self.assertEqual(self.qml_value(editor, "policy")["mode"], "commands")
+        press("mode-auto")
         self.assertFalse(coordination.path(str(self.home)).exists())
         press("back")
         press("demo")
+        self.assertEqual(editor.property("root"), "")
+        self.assertIsNone(self.qml_value(editor, "policy"))
         press("save")
         self.assertEqual(set(workflows.read().items), {"android", "android-2"})
         press("tab-4")
         document = self.qml_value(editor, "document")
+        editor.setProperty("root", str(self.home))
         editor.setProperty("root", "")
-        self.assertEqual(editor.property("tab"), 0)
+        self.assertEqual(editor.property("tab"), 4)
         self.assertEqual(self.qml_value(editor, "document"), document)
         editor.close()
 
-    def test_named_workflow_approval_requires_explicit_binding(self):
+    def test_installed_commands_require_explicit_project_consent_and_revocation_clears_plan(self):
         from PySide6.QtCore import QObject
         from PySide6.QtTest import QTest
 
@@ -691,16 +701,55 @@ class PanelTest(unittest.TestCase):
             action.clicked.emit()
 
         press("open-notes")
+        press("install")
         press("tab-2")
+        self.find_item("workflow-access-project", content).activated.emit(1)
         press("inspect")
         self.assertIn("Project template", self.find_item("workflow-policy-preview", content).property("text"))
         press("approve")
         self.assertEqual(coordination.access(root, "codex")[2], consent)
-        press("bind")
+        press("mode-commands")
         press("inspect")
-        self.assertIn("Library · $workflow-notes", self.find_item("workflow-policy-preview", content).property("text"))
+        self.assertIn("Installed commands only", self.find_item("workflow-policy-preview", content).property("text"))
         press("approve")
-        self.assertEqual(server.routes_workflow(root, "notes")["workflow_id"], "notes")
+        self.assertEqual(server.routes_workflow(root, "notes", goal="Read notes")["template"]["id"], "notes")
+        press("tab-1")
+        editor.check(True)
+        self.assertTrue(self.qml_value(editor, "simulation")["bound_to_policy"])
+        press("tab-2")
+        press("revoke")
+        self.assertIsNone(self.qml_value(editor, "simulation"))
+        with self.assertRaises(ValueError):
+            server.routes_workflow(root, "notes", goal="Read notes")
+        editor.close()
+
+    def test_workflow_effort_reset_and_delegated_model_label(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        editor.addNode()
+        editor.change("owners", ["self", "route"])
+        editor.change("alternatives", ["glm"])
+        editor.change("effort", "fixed")
+        editor.change("owners", ["self"])
+        step = self.qml_value(editor, "document")["graph"]["nodes"][0]
+        self.assertEqual(step["effort"], "inherit")
+        self.assertEqual(step["levels"], [])
+        editor.undo()
+        self.assertEqual(self.qml_value(editor, "document")["graph"]["nodes"][0]["effort"], "fixed")
+        editor.setProperty("tab", 1)
+        editor.check(False)
+        self.assertIn("task-1", editor.property("feedback"))
+        row = {"task": "task-1", "state": "ready", "missing": [], "members": ["glm"], "models": {},
+               "host_options": {"glm": {"model-a": ["high"], "model-b": ["low"]}}}
+        editor.setProperty("simulation", {"nodes": [row]})
+        QTest.qWait(70)
+        label = self.find_item("workflow-models-task-1", editor.property("contentItem")).property("text")
+        for expected in ("Host choice", "model-a", "High", "model-b", "Low"):
+            self.assertIn(expected, label)
+        self.assertNotIn("undefined", label)
         editor.close()
 
     def test_workflow_editor_connections(self):
@@ -823,6 +872,8 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(self.qml_value(editor, "simulation")["nodes"][0]["state"], "ready")
         self.assertFalse(coordination.path(str(self.home)).exists())
         press("tab-2")
+        item("access-project").activated.emit(1)
+        QTest.qWait(60)
         press("mode-auto")
         self.assertEqual(self.qml_value(editor, "policy")["mode"], "auto")
         press("mode-manual")
@@ -1346,6 +1397,62 @@ class PanelTest(unittest.TestCase):
         self.assertIn("Confirmed 1", self.find_item(detail).property("text"))
         self.click("analytics-refresh")
         self.assertIn("Confirmed 0", self.find_item(detail).property("text"))
+
+    def test_action_error_visible_until_dismissed_and_keeps_context(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+
+        self.panel.setLanguage("ru")
+        text = "<b>Diagnostic</b>\n" + "details " * 150
+        self.root.showError("Could not stop the worker", "Hermes #1", text)
+        QTest.qWait(60)
+        popup = self.root.findChild(QObject, "action-error")
+        self.assertTrue(popup.property("visible"))
+        self.assertIn("остановить", popup.property("title"))
+        detail = self.find_item("action-error-detail", popup.property("contentItem"))
+        self.assertEqual(detail.property("text"), "Hermes #1\n\n" + text)
+        self.assertGreater(detail.width(), 100)
+        self.find_item("action-error-dismiss", popup.property("contentItem")).clicked.emit()
+        self.assertFalse(popup.property("visible"))
+
+    def test_activity_error_shows_worker_next_step_and_raw_diagnostic(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+
+        self.panel.settings.projects[str(self.home)] = True
+        config.save(self.panel.settings)
+        with patch.object(jobs, "launch_cli"), patch.object(jobs.sandbox, "backend"):
+            run = jobs.start("work-mixed", self.home, "review", [jobs.Task(goal="private")])
+        key = run["id"]
+        diagnostic = "OpenAI API · HTTP 403. unsupported_country_region_territory."
+        jobs.event(jobs.directory(key, 1), "state", state="failed", error=diagnostic, blocked_requests=2)
+        self.panel.setLanguage("ru")
+        self.panel.refresh()
+        monitor = self.root.findChild(QObject, "monitor")
+        monitor.setProperty("selection", f"{key}/1")
+        QTest.qWait(100)
+        self.assertTrue(self.find_item("worker-error-card").isVisible())
+        self.assertIn("регионе", self.find_item("worker-error-title").property("text"))
+        self.assertIn("#1", self.find_item("worker-error-context").property("text"))
+        self.assertIn("выберите", self.find_item("worker-error-action").property("text"))
+        self.assertEqual(self.find_item("worker-error-raw").property("text"), diagnostic)
+        self.assertIn("2", self.find_item("worker-blocked-requests").property("text"))
+        self.assertIn("Стоимость", self.find_item("attemptSummary").property("text"))
+        self.assertIn("Предпросмотр", self.find_item("retryWorker").property("text"))
+        self.click("retryWorker")
+        self.assertIn("Дождитесь", self.find_item("retrySummary").property("text"))
+        self.assertTrue(monitor.property("canStopRun"))
+        self.assertFalse(monitor.property("canStopWorker"))
+        self.find_item("worker-error-open-action").clicked.emit()
+        self.assertEqual(self.root.property("page"), 2)
+        jobs.event(jobs.directory(key, 2), "state", state="interrupted")
+        self.root.setProperty("page", 0)
+        self.panel.refresh()
+        monitor.setProperty("selection", f"{key}/2")
+        QTest.qWait(75)
+        self.assertIn("итогового статуса", self.find_item("worker-error-title").property("text"))
+        self.assertFalse(self.find_item("worker-error-copy").isVisible())
+        self.assertFalse(self.find_item("worker-error-raw").isVisible())
 
     def test_review_hidden_until_all_finish(self):
         from PySide6.QtCore import QObject

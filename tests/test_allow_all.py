@@ -167,6 +167,27 @@ class AllowAllTest(CoordinationFixture):
         self.assertFalse((root / ".git").exists())
         self.assertFalse((jobs.directory(run["id"]) / "source").exists())
 
+    def test_empty_parent_marker_and_invalid_repository(self):
+        self.switch()
+        marker = self.home / ".git"
+        marker.mkdir()
+        self.assertEqual(workspace.source_kind(str(self.folder)), "folder")
+        (marker / "HEAD").write_text("broken")
+        args = self.ordinary | {"project": str(self.folder)}
+        preview = server.routes_preview(**args)
+        self.assertFalse(preview["allowed"])
+        self.assertIn("Invalid Git metadata", str(preview))
+
+    def test_worktree_and_empty_intermediate_marker_keep_real_boundary(self):
+        tree = self.home / "tree"
+        workspace.git(self.project, "worktree", "add", "--detach", str(tree))
+        (tree / "one/.git").mkdir(parents=True)
+        child = tree / "one/two"
+        child.mkdir()
+        self.assertEqual(workspace.source_kind(str(tree)), "git")
+        self.assertEqual(workspace.source_kind(str(child)), "subfolder")
+        self.assertEqual(workspace.containing_repo(child), tree)
+
     def test_subfolder_excludes_siblings_and_obeys_parent_ignores(self):
         self.switch()
         root = Path(self.project)

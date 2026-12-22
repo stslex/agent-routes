@@ -44,7 +44,11 @@ struct WorkflowStep: Codable, Equatable, Identifiable {
     }
 
     mutating func reconcileAlternatives() {
-        if !owners.contains("route") { alternatives = [] }
+        if !owners.contains("route") {
+            alternatives = []
+            effort = "inherit"
+            levels = []
+        }
         let retained = models?.filter { alternatives.contains($0.key) } ?? [:]
         models = retained.isEmpty ? nil : retained
     }
@@ -54,6 +58,19 @@ struct WorkflowGraph: Codable, Equatable {
     var version = 1
     var id = "workflow"
     var nodes: [WorkflowStep] = []
+
+    // Keep an unfinished comma while the user is typing. Normalize at submission.
+    var prepared: Self {
+        var graph = self
+        func paths(_ values: [String]) -> [String] {
+            values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
+        for i in graph.nodes.indices {
+            graph.nodes[i].reads = paths(graph.nodes[i].reads)
+            graph.nodes[i].writes = paths(graph.nodes[i].writes)
+        }
+        return graph
+    }
 }
 
 struct WorkflowDocument: Codable, Equatable {
@@ -107,6 +124,10 @@ struct WorkflowHistory {
         self.value = value
     }
 
+    mutating func saved(_ normalized: WorkflowDocument) {
+        value = normalized
+    }
+
     mutating func edit(_ change: (inout WorkflowDocument) -> Void) {
         let previous = value
         change(&value)
@@ -139,8 +160,8 @@ struct WorkflowRecipient: Codable, Equatable {
 struct WorkflowPolicy: Codable, Equatable {
     var version = 1
     var host = "codex"
-    var mode = "manual"
-    var workflow: String? = "workflow"
+    var mode = "commands"
+    var workflow: String?
     var native = "managed"
     var graph: String?
     var library: String?
@@ -200,7 +221,16 @@ struct WorkflowSimulation: Decodable {
         let missing: [String]
         let members: [String]?
         let models: [String: String]?
+        let host_options: [String: [String: [String]]]?
         let quota: WorkflowQuota?
+
+        func modelLabel(_ key: String) -> String {
+            guard let options = host_options?[key] else { return models?[key] ?? ui("Unknown") }
+            let choices = options.keys.sorted().map { model in
+                model + " (" + (options[model] ?? []).map(uiLabel).joined(separator: ", ") + ")"
+            }
+            return ui("Host choice") + " · " + choices.joined(separator: ", ")
+        }
     }
     let nodes: [Result]
     let notice: String?

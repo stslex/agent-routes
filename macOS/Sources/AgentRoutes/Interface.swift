@@ -126,6 +126,12 @@ final class InterfaceSettings {
 
 func ui(_ text: String) -> String { InterfaceSettings.shared.text(text) }
 
+func uiMessage(_ text: String) -> String {
+    text.components(separatedBy: "\n").map { line in
+        line.components(separatedBy: " · ").map(ui).joined(separator: " · ")
+    }.joined(separator: "\n")
+}
+
 func uiLabel(_ key: String) -> String {
     ui(InterfaceCatalog.shared.labels[key] ?? key)
 }

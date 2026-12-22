@@ -145,11 +145,31 @@ def _private_source(root):
 
 
 def containing_repo(root):
-    return next((p for p in root.parents if os.path.lexists(p / ".git")), None)
+    for parent in root.parents:
+        marker = parent / ".git"
+        if not os.path.lexists(marker):
+            continue
+        # Some sandboxes mask an ancestor's .git with an empty mount. Keep
+        # looking for an enclosing checkout so its ignore rules still apply.
+        if not marker.is_symlink() and marker.is_dir() and not any(marker.iterdir()):
+            continue
+        return parent
+    return None
+
+
+def _verify_checkout(root):
+    try:
+        if not (root / ".git").is_symlink():
+            path = git(root, "rev-parse", "--show-toplevel").removesuffix(b"\n")
+            if Path(os.fsdecode(path)).resolve() == root:
+                return
+    except (ValueError, OSError):
+        pass
+    raise ValueError("Invalid Git metadata. Check the repository root or repair the worktree before retrying.")
 
 
 def source_kind(project):
-    """Classify an explicit Allow all input without reading files or invoking Git."""
+    """Verify repository boundaries before accepting an Allow all preview."""
     if project == "":
         return "prompt"
     root = Path(project)
@@ -158,10 +178,12 @@ def source_kind(project):
     if _private_source(root) or any(_git_store(p) for p in (root, *root.parents)):
         raise ValueError("Choose a code folder outside private paths, or use an empty project for no files.")
     if os.path.lexists(root / ".git"):
+        _verify_checkout(root)
         return "git"
     if parent := containing_repo(root):
         if not safe(str(root.relative_to(parent))):
             raise ValueError("Choose a code folder outside private or generated paths.")
+        _verify_checkout(parent)
         return "subfolder"
     if not safe(root.name):
         raise ValueError("Choose a code folder outside private or generated paths.")
@@ -321,10 +343,24 @@ def _raw(tree, names, digest=None):
 
 def inputs(project, base="HEAD", review=False, *, tree=None):
     """Fingerprint exactly what snapshot can copy, without staging or running filters."""
-    if Path(os.fsdecode(git(project, "rev-parse", "--show-toplevel")).strip()).resolve() != project:
-        raise ValueError("Select the Git repository root")
-    commit = git(project, "rev-parse", "--verify", "--end-of-options", base + "^{commit}").decode().strip()
-    head = tree["head"] if tree else git(project, "rev-parse", "--verify", "HEAD").decode().strip()
+    from .permissions import PlanError
+
+    try:
+        root = Path(os.fsdecode(git(project, "rev-parse", "--show-toplevel").removesuffix(b"\n"))).resolve()
+    except (OSError, ValueError) as exc:
+        raise PlanError("Cannot open the Git repository. Check the folder and read access.") from exc
+    if root != project:
+        raise PlanError("Select the Git repository root")
+    try:
+        head = tree["head"] if tree else git(project, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    except ValueError as exc:
+        raise PlanError("Git HEAD is unavailable. Check that the current branch has at least one commit.") from exc
+    try:
+        commit = head if base == "HEAD" and not tree else git(
+            project, "rev-parse", "--verify", "--end-of-options", base + "^{commit}"
+        ).decode().strip()
+    except ValueError as exc:
+        raise PlanError("The Git base does not resolve to a commit. Check the branch or commit ID.") from exc
     names = set(split(git(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z")))
     if review:
         # A symlink replacing a deleted base file also changes diff inclusion.

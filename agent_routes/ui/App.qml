@@ -33,6 +33,12 @@ Rectangle {
         feedback = message
         dismiss.restart()
     }
+    function showError(title, context, message) {
+        dismiss.stop()
+        issue.title = Skin.t(title)
+        issue.detail = [context, Skin.message(message)].filter(Boolean).join("\n\n")
+        issue.open()
+    }
     function edit(key) {
         presets.shown = false
         analytics.shown = false
@@ -208,6 +214,43 @@ Rectangle {
     BulkGrants { id: bulk; app: root; anchors.fill: parent; objectName: "bulk" }
     Presets { id: presets; app: root; anchors.fill: parent; objectName: "presets" }
     Analytics { id: analytics; app: root; anchors.fill: parent; objectName: "analytics" }
+    C.Popup {
+        id: issue
+        objectName: "action-error"
+        property string title
+        property string detail
+        parent: C.Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(540, root.width - 40)
+        modal: true; focus: true; padding: 18
+        closePolicy: C.Popup.CloseOnEscape
+        background: Rectangle { radius: 10; color: Skin.base; border.color: Skin.hair }
+        contentItem: Column {
+            spacing: 12
+            Type {
+                text: issue.title; width: parent.width; color: Skin.error
+                font.weight: Font.DemiBold; wrapMode: Text.Wrap; elide: Text.ElideNone
+            }
+            C.ScrollView {
+                id: errorScroll
+                width: parent.width; height: Math.min(root.height * .45, errorText.implicitHeight)
+                clip: true; contentWidth: availableWidth
+                C.TextArea {
+                    id: errorText
+                    objectName: "action-error-detail"
+                    text: issue.detail; readOnly: true; selectByMouse: true
+                    textFormat: TextEdit.PlainText; wrapMode: TextEdit.Wrap
+                    color: Skin.ink; onTextChanged: cursorPosition = 0
+                    background: Rectangle { radius: 6; color: Skin.alpha(Skin.error, .06) }
+                }
+            }
+            Row {
+                anchors.right: parent.right; spacing: 8
+                Button { text: Skin.t("Copy"); onClicked: root.bridge.copyTemplate(issue.title + "\n" + issue.detail) }
+                Button { objectName: "action-error-dismiss"; primary: true; text: Skin.t("Dismiss"); onClicked: issue.close() }
+            }
+        }
+    }
     Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         y: parent.height - height - 19 + (1 - opacity)*12

@@ -40,9 +40,10 @@ C.ScrollView {
             visible:page.view.tab===1; Layout.fillWidth:true
             RowLayout {
                 Button {text:Skin.t("Check structure"); objectName:"workflow-check"; onClicked:page.view.check(false)}
-                Button {text:Skin.t("Check project plan"); primary:true; enabled:!!page.view.root; onClicked:page.view.check(true)}
+                Button {text:Skin.t("Check project plan"); primary:true; visible:!!page.view.root; onClicked:page.view.check(true)}
                 Button {text:Skin.t("Clear"); onClicked:{page.view.accepted=[]; page.view.choices={}; page.view.simulation=null}}
             }
+            WorkNote { visible:!!page.view.root; text:Skin.t("Project access")+" · "+page.view.root }
             WorkNote { text:Skin.t("Simulation only. Choose one candidate per node and mark results as accepted to test readiness. No models run and no work is reserved.") }
             Repeater {
                 model:page.view.tab===1 ? page.view.nodes : []
@@ -61,11 +62,16 @@ C.ScrollView {
                         }
                     }
                     WorkNote {
+                        objectName:"workflow-models-"+step.modelData.id
                         visible:!!step.result?.members || (step.modelData.phase==="review" && step.modelData.owners.includes("route"))
-                        text:step.result?.members ? Skin.t(step.modelData.phase==="review" ? "Review team" : "Selected")+" · "+step.result.members.map(k=>k+" · "+step.result.models[k]).join(", ") :
+                        text:step.result?.members ? Skin.t(step.modelData.phase==="review" ? "Review team" : "Selected")+" · "+step.result.members.map(k=>{
+                            const options=step.result.host_options?.[k]
+                            const choices=options ? Object.keys(options).map(m=>m+" ("+options[m].map(v=>Skin.label(v)).join(", ")+")") : []
+                            return k+" · "+(options ? Skin.t("Host choice")+" · "+choices.join(", ") : step.result.models?.[k] || Skin.t("Unknown"))
+                        }).join("\n") :
                             Skin.t("Review candidates select a route with its full team.")
                     }
-                    WorkNote {visible:!!step.result?.quota; text:step.result?.quota?.label || ""}
+                    WorkNote {visible:!!step.result?.quota; text:Skin.t(step.result?.quota?.label || "")}
                     WorkChecks {
                         options:step.modelData.owners.filter(k=>k!=="route").concat(step.modelData.alternatives)
                         values:[page.view.choices[step.modelData.id]]
@@ -97,7 +103,7 @@ C.ScrollView {
                     Layout.fillWidth:true
                     Rectangle {Layout.fillWidth:true; height:1; color:Skin.hair}
                     Type {text:run.modelData.title; font.weight:Font.DemiBold}
-                    WorkNote {text:run.modelData.detail}
+                    WorkNote {text:Skin.message(run.modelData.detail)}
                     Button {
                         visible:run.retry || ["unknown","reserved","ready"].includes(run.modelData.state)
                         text:(page.confirmation===run.modelData.handle ? Skin.t("Confirm")+" · " : "")+Skin.t(run.retry ? "Allow retry" : "Release reservation")
