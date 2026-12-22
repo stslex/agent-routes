@@ -43,6 +43,17 @@ ColumnLayout {
         text: Skin.t("Refresh quota")
         onClicked: group.view.startOperation("quota-refresh",{integration:group.key})
     }
+    Button {
+        visible: !group.forPolicy && group.included && !!group.target
+        objectName: "workflow-copy-" + group.key
+        text: Skin.t("Save a copy and add it to this step")
+        onClicked: group.view.duplicateCandidate(group.key)
+    }
+    WorkNote {
+        visible: !group.forPolicy && group.included && !!text
+        text: group.view.app.refreshing[group.key] ? Skin.t("Refreshing models…")
+            : Skin.t(group.view.listings[group.key]?.reason || "")
+    }
     ModelOptions {
         objectName: (group.forPolicy ? "workflow-policy-model-" : "workflow-node-model-") + group.key
         Layout.fillWidth: true
@@ -55,7 +66,7 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth: true
-        visible: !!group.target && !group.target.model
+        visible: !!group.target && (!group.target.model || (!group.forPolicy && group.included))
         WorkInput {
             id: exact
             objectName: "workflow-exact-" + group.key

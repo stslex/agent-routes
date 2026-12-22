@@ -38,6 +38,16 @@ struct Integration: Codable, Equatable {
     var deep = "max"
     var phase_effort: [String: String] = [:]
 
+    static func copyID(_ key: String, reserved: Set<String>) -> String {
+        var index = 2
+        while true {
+            let suffix = "-\(index)"
+            let id = String(key.prefix(40 - suffix.count)) + suffix
+            if !reserved.contains(id) { return id }
+            index += 1
+        }
+    }
+
     static let kinds = ["hermes", "agy", "codex", "opencode", "zai"]
     static func label(_ id: String) -> String {
         ["hermes": "Hermes", "agy": "Antigravity", "codex": "Codex", "opencode": "OpenCode 2",
@@ -90,6 +100,18 @@ extension Integration {
 struct Route: Codable, Equatable {
     var name = ""
     var members: [String] = []
+    // Draft only. The engine materializes these IDs atomically with the route.
+    var copies: [String: String]?
+    func source(_ id: String) -> String { copies?[id] ?? id }
+
+    mutating func duplicate(_ id: String, targets: [String: Integration]) -> String {
+        let original = source(id)
+        let copy = Integration.copyID(original, reserved: Set(targets.keys).union(members))
+        if copies == nil { copies = [:] }
+        copies?[copy] = original
+        addMember(copy)
+        return copy
+    }
     var limit = Route.defaultWorkerLimit
     var enabled = true
     var host_choice = false
@@ -121,6 +143,8 @@ struct Route: Codable, Equatable {
 
     mutating func removeMember(_ id: String) {
         members.removeAll { $0 == id }
+        copies?[id] = nil
+        if copies?.isEmpty == true { copies = nil }
         review_roles[id] = nil
         member_models[id] = nil
         member_effort[id] = nil
@@ -129,7 +153,7 @@ struct Route: Codable, Equatable {
 
 extension Route {
     private enum CodingKeys: CodingKey {
-        case name, members, limit, enabled, host_choice, review_policy, review_mode, review_roles, member_models, member_effort, public_instructions
+        case name, members, copies, limit, enabled, host_choice, review_policy, review_mode, review_roles, member_models, member_effort, public_instructions
     }
 
     init(from decoder: Decoder) throws {
@@ -428,6 +452,15 @@ actor Engine {
         return value
     }
 
+    // A single actor turn keeps concurrent member lookups from invalidating
+    // each other's probe sessions between loading and reading the catalog.
+    func memberOptions(_ key: String, catalog: Catalog) throws -> [String: ModelDiscovery] {
+        let token = UUID()
+        let saved: Catalog = try call("load", session: token)
+        guard saved.targets[key] == catalog.targets[key] else { throw CancellationError() }
+        return try call("modelOptions", ["refresh": key], session: token)
+    }
+
     private func exchange<T: Decodable>(_ request: Data) throws -> Result<T, Problem> {
         guard let input, let output else { throw Problem("Missing engine connection.") }
         let deadline = DispatchTime.now().uptimeNanoseconds + 15_000_000_000
@@ -522,6 +555,16 @@ final class Store: ObservableObject {
         guard session == expected, saved == catalog else { throw Problem("Settings changed during the check.") }
         return result
     }
+    func memberOptions(_ key: String) async throws -> [String: ModelDiscovery] {
+        guard let session else { throw Problem("Reload settings before checking this integration.") }
+        let saved = catalog
+        let rows = try await probes.memberOptions(key, catalog: saved)
+        guard self.session == session else { throw CancellationError() }
+        return rows.filter { id, _ in
+            saved.targets[id] != nil && saved.targets[id] == catalog.targets[id]
+        }
+    }
+
     @Published var catalog = Catalog()
     @Published private(set) var hasCatalog = false
     var loaded: Bool { session != nil }

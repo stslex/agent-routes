@@ -331,7 +331,7 @@ private struct Editor: View {
     @State private var target = Integration()
     @State private var customProxy = ""
     @State private var models = ModelPickerState()
-    @State private var listings = [String: ModelDiscovery]()
+    @StateObject private var listings = MemberListings()
     @State private var modelRevision = UUID()
     @State private var project = Grants()
     @State private var recipients = [String: Recipient]()
@@ -403,7 +403,10 @@ private struct Editor: View {
         }
         .task {
             if store.page == .routes {
-                do { listings = try await store.engine.call("modelOptions", session: store.session) }
+                do {
+                    let local: [String: ModelDiscovery] = try await store.engine.call("modelOptions", session: store.session)
+                    listings.rows.merge(local) { current, _ in current }
+                }
                 catch { issue = error.localizedDescription }
             }
         }
@@ -435,7 +438,9 @@ private struct Editor: View {
                 }
                 editorNote("Extra tasks queue until a worker slot opens.")
             }
-            RouteMembers(route: $route, targets: store.catalog.targets, listings: listings)
+            RouteMembers(route: $route, targets: store.catalog.targets, listings: listings) {
+                listings.refresh($0, store: store)
+            }
             Section(ui("Review")) {
                 Picker(ui("Policy"), selection: $route.review_policy) {
                     Text(ui("Always")).tag("always")
@@ -676,8 +681,8 @@ private struct Editor: View {
         case .projects: return loadedRecipients
         case .routes:
             return workerLimit != nil && !route.members.isEmpty && route.members.allSatisfy { id in
-                guard let integration = store.catalog.targets[id] else { return false }
-                return ModelRules.routeIssue(route, member: id, integration: integration, choices: listings[id]?.choices ?? []) == nil
+                guard let integration = store.catalog.targets[route.source(id)] else { return false }
+                return ModelRules.routeIssue(route, member: id, integration: integration, choices: listings.rows[route.source(id)]?.choices ?? []) == nil
             }
         case .targets:
             let address = customProxy.trimmingCharacters(in: .whitespacesAndNewlines)

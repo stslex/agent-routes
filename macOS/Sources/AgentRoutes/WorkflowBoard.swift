@@ -196,7 +196,7 @@ private final class WorkflowCanvas: NSView {
                 let path = NSBezierPath()
                 path.lineJoinStyle = .round
                 path.lineCapStyle = .round
-                for points in [link.shape.points, link.shape.arrow] {
+                for points in [link.shape.curve, link.shape.arrow] {
                     guard let first = points.first else { continue }
                     path.move(to: first)
                     for point in points.dropFirst() { path.line(to: point) }
@@ -405,7 +405,12 @@ private extension WorkflowCanvas {
             let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
             let c = CGPoint(x: mid.x, y: a.y), d = CGPoint(x: mid.x, y: b.y)
             let e = CGPoint(x: a.x, y: mid.y), f = CGPoint(x: b.x, y: mid.y)
-            stroke(horizontal ? [a, c, d, b] : [a, e, f, b], color, width: width)
+            let path = NSBezierPath()
+            path.move(to: a)
+            path.curve(to: b, controlPoint1: horizontal ? c : e, controlPoint2: horizontal ? d : f)
+            path.lineWidth = width
+            color.setStroke()
+            path.stroke()
         } else {
             wire.path.lineWidth = width
             color.setStroke()

@@ -251,7 +251,7 @@ function build(nodes, edges, overrides, horizontal) {
                 middle = gridRoute(routingGrid(free, ports), a, b)
                 if (!middle) {
                     // There is no open corridor. Do not draw a false connection through a card.
-                    link.shape = { points: [], arrow: [] }
+                    link.shape = { points: [], curve: [], arrow: [] }
                     continue
                 }
             }
@@ -263,7 +263,7 @@ function build(nodes, edges, overrides, horizontal) {
             minDepth = Math.min(minDepth, p[1])
             maxDepth = Math.max(maxDepth, p[1])
         }
-        link.shape = shape(points, horizontal, to.enter)
+        link.shape = shape(points, horizontal, to.enter, obstacles)
         delete link.exit
         delete link.entry
     }
@@ -385,7 +385,49 @@ function gridRoute(grid, a, b) {
     return result.reverse()
 }
 
-function shape(points, horizontal, entry) {
+// Both renderers consume the same sampled quadratic bends. Keep the original
+// waypoints for routing and never cut across a card inside a tight corner.
+function rounded(points, obstacles, ignored) {
+    if (points.length < 3) return points
+    const path = [points[0]]
+    for (let i = 1; i < points.length - 1; ++i) {
+        const [x, y] = points[i]
+        const dx = points[i-1][0] - x, dy = points[i-1][1] - y
+        const ex = points[i+1][0] - x, ey = points[i+1][1] - y
+        // Spread the bend along wide branches while keeping the final
+        // approach straight under the arrowhead. Interior bends share a span.
+        const span = Math.min(72, Math.abs(dx || ex) / 2)
+        const depth = Math.abs(dy || ey)
+        const atPort = (i === 1 && dy) || (i === points.length - 2 && ey)
+        const rise = Math.min(24, atPort ? Math.max(depth / 2, depth - 9) : depth / 2)
+        if (!span || !rise) {
+            path.push(points[i])
+            continue
+        }
+        let scale = 1
+        for (const r of obstacles) {
+            if (r.key === ignored) continue
+            const left = dx + ex > 0 ? r.left - x : x - r.right
+            const top = dy + ey > 0 ? r.top - y : y - r.bottom
+            if (left + r.right - r.left <= 0 || top + r.bottom - r.top <= 0) continue
+            // The curve lies inside the triangle between the two tangent points.
+            scale = Math.min(scale, Math.max(0, left) / span + Math.max(0, top) / rise)
+        }
+        if (!scale) {
+            path.push(points[i])
+            continue
+        }
+        for (let j = 0; j <= 16; ++j) {
+            const t = j / 16, a = scale * (1-t) * (1-t), b = scale * t * t
+            path.push([x + span * (a * Math.sign(dx) + b * Math.sign(ex)),
+                       y + rise * (a * Math.sign(dy) + b * Math.sign(ey))])
+        }
+    }
+    path.push(points[points.length - 1])
+    return path
+}
+
+function shape(points, horizontal, entry, obstacles, ignored) {
     const simplified = []
     for (const p of points) {
         const last = simplified[simplified.length - 1]
@@ -408,7 +450,8 @@ function shape(points, horizontal, entry) {
         const x = horizontal ? p[1] : p[0], y = horizontal ? p[0] : p[1]
         return typeof Qt === "undefined" ? [x, y] : Qt.point(x, y)
     }
-    return { points: simplified.map(project), arrow: arrow.map(project) }
+    return { points: simplified.map(project), curve: rounded(simplified, obstacles, ignored).map(project),
+        arrow: arrow.map(project) }
 }
 
 function movingShape(link, scene, key, position) {
@@ -422,5 +465,5 @@ function movingShape(link, scene, key, position) {
     const left = Math.min(scene.left, cross), right = Math.max(scene.right, cross + scene.crossSize)
     const middle = simpleRoute(a, b, left, right, scene.obstacles, key)
         || exteriorRoute(a, b, left, right)
-    return shape([[from.x, from.output]].concat(middle, [[to.x, to.input]]), scene.horizontal, to.enter)
+    return shape([[from.x, from.output]].concat(middle, [[to.x, to.input]]), scene.horizontal, to.enter, scene.obstacles, key)
 }

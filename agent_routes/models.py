@@ -1,4 +1,4 @@
-"""Model choices for one editor context. Only an explicit refresh may run a client."""
+"""Model choices for one editor context. Client probes run on refresh or when adding a member."""
 
 import asyncio
 import json
@@ -153,7 +153,7 @@ def _opencode(kind):
 
 
 def _read(kind, *, profile="default", codex_login=False, google_login=False, refresh=False):
-    """Read the current profile. Client probes are strictly opt-in."""
+    """Read the current profile. Only refresh requests can run a client."""
     rows, reason = {}, ""
     try:
         if kind == "codex" or kind == "hermes" and codex_login:
@@ -280,12 +280,12 @@ def discover(kind, *, profile="default", codex_login=False, google_login=False, 
             return {**result, "cache": "refreshed"}
         state = "expired"
     if not cached:
-        if not refresh and (kind == "codex" or codex_login):
+        if kind == "codex" or codex_login:
             choices = {row["id"]: row for row in result["choices"]}
             for hint in _codex_hints():
                 choices.setdefault(hint["id"], hint)
             if choices:
-                return {"choices": list(choices.values()), "reason": ""}
+                return {"choices": list(choices.values()), "reason": result["reason"] if refresh else ""}
         return result
     rows = {r["id"]: r for r in result["choices"] if r["source"] == "saved"}
     for row in cached:
@@ -359,14 +359,14 @@ def evidence(key, target):
     return row, state or "local", "unknown"
 
 
-def _context(target):
+def model_context(target):
     return (target.kind, target.profile if target.kind == "hermes" else "default",
             target.codex_login, target.google_login)
 
 
 def _saved(settings, context, editing=None):
     """Match the client, profile and login. Saved IDs supply no provider evidence."""
-    keys = {k for k, t in settings.targets.items() if _context(t) == context}
+    keys = {k for k, t in settings.targets.items() if model_context(t) == context}
     for key, target in settings.targets.items():
         if target.model and key in keys and key != editing:
             yield target.model
@@ -388,19 +388,31 @@ def editor_choices(settings, listing, kind, profile, codex_login, google_login, 
     return {**listing, "choices": list(rows.values())}
 
 
-def catalog(settings):
-    """Inline choices for saved integrations. Never contact an adapter on open."""
-    found, result = {}, {}
+def listing_for(context, *, refresh):
+    kind, profile, codex_login, google_login = context
+    return discover(kind, profile=profile, codex_login=codex_login, google_login=google_login, refresh=refresh)
+
+
+def context_options(settings, context, listing):
+    """Match the current integrations, even if a copy was saved during discovery."""
+    listing = editor_choices(settings, listing, *context)
+    result = {}
     for key, target in settings.targets.items():
-        context = _context(target)
-        if context not in found:
-            listing = discover(context[0], profile=context[1], codex_login=context[2],
-                               google_login=context[3])
-            found[context] = editor_choices(settings, listing, *context)
-        listing = found[context]
+        if model_context(target) != context:
+            continue
         rows = {target.model: _choice(target.model, "saved")} if target.model else {}
         for row in listing["choices"]:
             if row["source"] != "example" and not (row["id"] == target.model and row["source"] == "hint"):
                 rows[row["id"]] = row
         result[key] = {**listing, "choices": list(rows.values())}
+    return result
+
+
+def catalog(settings, *, refresh=None):
+    """Opening is local. Adding a member refreshes only its client and login."""
+    targets = settings.targets.values() if refresh is None else [settings.targets[refresh]]
+    result = {}
+    for context in dict.fromkeys(map(model_context, targets)):
+        listing = listing_for(context, refresh=refresh is not None)
+        result.update(context_options(settings, context, listing))
     return result

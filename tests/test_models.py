@@ -30,6 +30,31 @@ class ModelDiscoveryTest(unittest.TestCase):
             app.assert_not_called()
             agy.assert_not_called()
 
+    def test_member_refresh_replaces_cached_listing_only_for_selected_login(self):
+        session = panel.Session()
+        session.catalog = config.Settings(routes={}, targets={
+            "one": config.Target(name="First", kind="codex", model="pinned"),
+            "two": config.Target(name="Second", kind="codex"),
+            "other": config.Target(name="Other", kind="agy"),
+            "profile": config.Target(name="Separate", kind="hermes", codex_login=True),
+        })
+        old = models._choice("stale", "listing")
+        fresh = models._choice("fresh", "listing", levels=["low"])
+        with patch.object(models, "_codex", side_effect=[[old], [fresh]]) as codex, \
+                patch.object(models.agy_probe, "discover") as agy:
+            models.discover("codex", refresh=True)
+            local = session.handle({"action": "modelOptions"})
+            self.assertIn(old, local["one"]["choices"])
+            codex.assert_awaited_once()
+            updated = session.handle({"action": "modelOptions", "refresh": "one"})
+            self.assertEqual(set(updated), {"one", "two"})
+            for result in updated.values():
+                self.assertIn(fresh, result["choices"])
+                self.assertNotIn(old, result["choices"])
+                self.assertIn("pinned", [r["id"] for r in result["choices"]])
+            self.assertEqual(codex.await_count, 2)
+            agy.assert_not_called()
+
     def test_codex_local_hints_before_first_refresh_are_not_evidence(self):
         root = clients.codex_home()
         auth = root / "auth.json"
@@ -48,6 +73,11 @@ class ModelDiscoveryTest(unittest.TestCase):
             self.assertEqual(models.evidence("one", target)[0], {})
             settings = config.Settings(routes={}, targets={"one": target})
             self.assertEqual(models.catalog(settings)["one"]["choices"][0]["id"], "one")
+            with patch.object(models, "_codex", return_value=[]):
+                failed = models.catalog(settings, refresh="one")["one"]
+                self.assertTrue(failed["reason"])
+                self.assertEqual(failed["choices"][0]["id"], "one")
+                self.assertEqual(models.discover("codex", refresh=True)["choices"], rows)
             (root / "config.toml").write_text('model_provider = "private"')
             self.assertFalse(models.discover("codex")["choices"])
             (root / "config.toml").write_text("")

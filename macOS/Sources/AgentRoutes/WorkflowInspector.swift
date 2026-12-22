@@ -72,8 +72,33 @@ extension WorkflowView {
         }
     }
 
+    private func duplicateCandidate(_ key: String) {
+        guard !busy, let session, let target = catalog.targets[key], catalog == store.catalog else { return }
+        let nodeID = selected
+        let reserved = Set(targets).union(nodes.flatMap(\.alternatives))
+        let copy = Integration.copyID(key, reserved: reserved)
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await store.save("targets", original: nil, key: copy, value: target)
+                guard session == store.session, selected == nodeID else { return }
+                memberListings.rows[copy] = listings[key]
+                change { $0.chooseModel("", for: copy) }
+                memberListings.refresh(copy, store: store)
+                try await loadOverview(reset: false, project: project, session: session)
+                failed = false
+                output = ui("Add the new integration to a route and check project permissions.")
+            } catch {
+                failed = true
+                output = uiMessage(error.localizedDescription)
+            }
+        }
+    }
+
     private func inclusion(_ key: String, _ included: Bool) -> Binding<Bool> {
         Binding(get: { included }, set: { on in
+            if on { memberListings.refresh(key, store: store) }
             change { n in
                 if on { n.chooseModel("", for: key) }
                 else { n.alternatives.removeAll { $0 == key } }
@@ -111,9 +136,19 @@ extension WorkflowView {
             }
             if catalog.targets[key] != nil {
                 quotaLabel(key)
+                if included {
+                    Button(ui("Save a copy and add it to this step")) { duplicateCandidate(key) }
+                        .buttonStyle(.link)
+                    if memberListings.pending.contains(key) {
+                        hint("Refreshing models…")
+                    } else if let reason = listings[key]?.reason, !reason.isEmpty {
+                        hint(reason)
+                    }
+                }
                 InlineModels(choices: listings[key]?.choices ?? [], selected: node.models?[key] ?? "",
                              inheritLabel: fallback, included: included,
-                             manualEntry: catalog.targets[key]?.model.isEmpty == true) { id in
+                             manualEntry: included || catalog.targets[key]?.model.isEmpty == true) { id in
+                    if !included { memberListings.refresh(key, store: store) }
                     change { $0.chooseModel(id, for: key) }
                 }
             }

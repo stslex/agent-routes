@@ -159,13 +159,26 @@ def save(settings, group, key, operation, data, original=None):
         original = key
     if operation == "remove":
         key = original
+    previous = settings
+    if group == "routes" and operation != "remove" and "copies" in data:
+        # Keep new integrations in the draft until the entire route validates.
+        data = dict(data)
+        copies = data.pop("copies")
+        if not isinstance(copies, dict):
+            raise ValueError("Check the integration ID and reopen this route.")
+        targets = settings.targets.copy()
+        for new, source in copies.items():
+            if new in targets or new not in data["members"] or not isinstance(source, str) or source not in settings.targets:
+                raise ValueError("Check the integration ID and reopen this route.")
+            targets[new] = settings.targets[source].model_copy(deep=True)
+        settings = settings.model_copy(update={"targets": targets})
     if operation == "edit" and group in ("routes", "targets"):
         checked = config.edit_entry(settings, group, original, key, data)
     else:
         values = settings.model_dump()
         update_entry(values, group, key, operation, data)
         checked = config.Settings.model_validate(values)
-    config.save_catalog(checked, settings)
+    config.save_catalog(checked, previous)
     return checked
 
 
@@ -264,7 +277,7 @@ def inspect(run_id, number):
 
 
 class Session:
-    """Local pipe. Only explicit model refresh and account verification may contact a provider."""
+    """Local pipe. Model discovery and account verification may contact a provider."""
 
     def __init__(self):
         self.catalog = None
@@ -374,7 +387,7 @@ class Session:
         if action == "modelOptions":
             from .models import catalog
 
-            return catalog(self.catalog or config.load())
+            return catalog(self.catalog or config.load(), refresh=request.get("refresh"))
         if action == "models":
             from .models import discover, editor_choices
 

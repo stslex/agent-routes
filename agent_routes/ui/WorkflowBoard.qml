@@ -404,7 +404,7 @@ ColumnLayout {
                         joinStyle: ShapePath.RoundJoin
                         capStyle: ShapePath.RoundCap
                         fillColor: "transparent"
-                        PathPolyline { path: wireShape.route.points }
+                        PathPolyline { path: wireShape.route.curve }
                     }
                     ShapePath {
                         strokeColor: wireShape.ink

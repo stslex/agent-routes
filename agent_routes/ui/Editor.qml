@@ -13,7 +13,17 @@ FocusScope {
     property bool removing: false
     property var members: []
     property var memberModels: ({})
-    property var listings: ({})
+    property var copies: ({})
+    readonly property var listings: app.listings
+    function sourceFor(id) { return copies[id] || id }
+    function routeTarget(id) { return cfg.targets[sourceFor(id)] }
+    function duplicateMember(id) {
+        const source = sourceFor(id)
+        const copy = app.copyId(source, members)
+        copies = Object.assign({}, copies, {[copy]: source})
+        toggle(copy)
+        inspectedMember = copy
+    }
     property var choices: []
     property string inspectedMember: ""
     readonly property bool routeHostChoice: routeHost.checked
@@ -301,7 +311,8 @@ FocusScope {
         limit.text = String(src.limit ?? 2)
         routeMembers.searchText = ""
         inspectedMember = ""
-        listings = routes ? app.bridge.modelOptions() : ({})
+        copies = ({})
+        if (routes) app.listings = app.bridge.modelOptions()
         memberModels = Object.assign({}, src.member_models || {})
         members = (src.members || []).slice()
         reviewPolicy = src.review_policy === "manual" ? "manual" : "always"
@@ -337,7 +348,7 @@ FocusScope {
                     routeMembers.openInspector(id)
                     return
                 }
-                const target = cfg.targets[id]
+                const target = routeTarget(id)
                 if (!target) continue
                 const available = routeLevels(id)
                 for (const [phase] of phaseChoices) {
@@ -405,6 +416,7 @@ FocusScope {
                 enabled: enabledRoute.checked,
                 host_choice: routeHostChoice,
                 members: members,
+                copies: copies,
                 limit: limit.value,
                 review_policy: reviewPolicy,
                 review_mode: reviewMode,
@@ -452,17 +464,17 @@ FocusScope {
         memberEffort = next
     }
     function memberUsesHost(id) {
-        return routeHostChoice || (!memberModels[id] && !!cfg.targets[id]?.host_choice)
+        return routeHostChoice || (!memberModels[id] && !!routeTarget(id)?.host_choice)
     }
     function memberModelSummary(id) {
         if (memberUsesHost(id)) return Skin.t("Host choice")
-        return memberModels[id] || cfg.targets[id]?.model || Skin.t("Unbound model")
+        return memberModels[id] || routeTarget(id)?.model || Skin.t("Unbound model")
     }
     function routeLevels(key) {
-        const t = cfg.targets[key]
+        const t = routeTarget(key)
         if (!t) return []
         const id = memberModels[key] || t.model || ""
-        const levels = id ? (listings[key]?.choices?.find(row => row.id === id)?.levels || []) : []
+        const levels = id ? (listings[sourceFor(key)]?.choices?.find(row => row.id === id)?.levels || []) : []
         const allowed = clientLevels(t.kind, t.codex_login)
         return allowed.filter(v => !levels.length || v === "default" || levels.includes(v))
     }
@@ -479,8 +491,12 @@ FocusScope {
             setRole(member, "")
             clearMemberEffort(member)
             setMemberModel(member, "")
+            const remaining = Object.assign({}, copies)
+            delete remaining[member]
+            copies = remaining
         } else {
             members = members.concat([member])
+            app.refreshOptions(sourceFor(member))
         }
     }
     function clearMemberEffort(member) {

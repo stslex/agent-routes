@@ -6,9 +6,12 @@ Rectangle {
     id: inspector
     required property var routeEditor
     required property string memberId
-    readonly property var target: routeEditor.cfg.targets[memberId]
+    readonly property string sourceId: routeEditor.sourceFor(memberId)
+    readonly property var target: routeEditor.routeTarget(memberId)
+    readonly property var listing: routeEditor.listings[sourceId]
+    readonly property bool loading: !!routeEditor.app.refreshing[sourceId]
     readonly property string pinnedModel: routeEditor.memberModels[memberId] || ""
-    readonly property var modelChoices: (routeEditor.listings[memberId]?.choices || []).filter(choice => !!choice.id)
+    readonly property var modelChoices: (listing?.choices || []).filter(choice => !!choice.id)
     readonly property bool usesHost: routeEditor.memberUsesHost(memberId)
     readonly property var efforts: routeEditor.memberEffort[memberId] || ({})
     readonly property string role: routeEditor.reviewRoles[memberId] || ""
@@ -49,6 +52,11 @@ Rectangle {
                     }
                 }
             }
+            Type {
+                width: parent.width; color: Skin.quiet; font.pixelSize: 11; wrapMode: Text.Wrap
+                visible: !!text
+                text: inspector.loading ? Skin.t("Refreshing models…") : Skin.t(inspector.listing?.reason || "")
+            }
             Select {
                 id: modelPicker
                 objectName: "route-model-" + inspector.memberId
@@ -84,7 +92,11 @@ Rectangle {
                         radius: 7; color: Skin.rail
                         border.color: exactId.activeFocus ? Skin.accent : Skin.hair
                     }
-                    onTextEdited: inspector.routeEditor.setMemberModel(inspector.memberId, text)
+                    onTextEdited: {
+                        // Keep the field open if discovery completes mid-edit.
+                        inspector.manualModel = true
+                        inspector.routeEditor.setMemberModel(inspector.memberId, text)
+                    }
                 }
                 Button {
                     id: useIntegration

@@ -7,6 +7,32 @@ Rectangle {
     required property var bridge
     property int page: 0
     readonly property var cfg: bridge.catalog
+    property var listings: ({})
+    property var refreshing: ({})
+    function copyId(key, reserved) {
+        for (let i = 2; ; ++i) {
+            const suffix = "-" + i
+            const id = key.slice(0, 40 - suffix.length) + suffix
+            if (!cfg.targets[id] && !reserved.includes(id)) return id
+        }
+    }
+    function refreshOptions(key) {
+        if (refreshing[key] || !cfg.targets[key]) return
+        refreshing = Object.assign({}, refreshing, {[key]: true})
+        bridge.refreshOptions(key)
+    }
+    Connections {
+        target: root.bridge
+        function onCatalogChanged() { root.refreshing = ({}) }
+        function onModelOptionsReady(key, result) {
+            const pending = Object.assign({}, root.refreshing)
+            delete pending[key]
+            root.refreshing = pending
+            if (!result.choices)
+                result = Object.assign({}, root.listings[key], {reason: "Could not refresh model choices."})
+            root.listings = Object.assign({}, root.listings, {[key]: result})
+        }
+    }
     readonly property var workers: bridge.workers
     readonly property int running: workers.filter(w=>w.live).length
     readonly property var pages: ["Activity","Routes","Integrations","Projects","Preferences","MCP hosts"].map(k => Skin.t(k))

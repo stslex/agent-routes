@@ -42,6 +42,7 @@ class WorkflowGeometryTest(unittest.TestCase):
                         links: result.links.map(link => ({
                             from: link.from, to: link.to,
                             points: link.shape.points.map(pair),
+                            curve: link.shape.curve.map(pair),
                             arrow: link.shape.arrow.map(pair)
                         }))
                     })
@@ -76,6 +77,12 @@ class WorkflowGeometryTest(unittest.TestCase):
                 self.assertEqual(edge["points"][0], [x + 216, y + 54] if horizontal else [x + 108, y + 108])
                 x, y = positions[edge["to"]]
                 self.assertEqual(edge["points"][-1], [x, y + 54] if horizontal else [x + 108, y])
+                curve = edge["curve"]
+                self.assertEqual(curve[0], edge["points"][0])
+                self.assertEqual(curve[-1], edge["points"][-1])
+                for x, y in curve:
+                    for left, top in positions.values():
+                        self.assertFalse(left < x < left + 216 and top < y < top + 108)
                 forward_axis = 0 if horizontal else 1
                 self.assertLess(edge["arrow"][0][forward_axis], edge["arrow"][1][forward_axis])
                 for a, b in zip(edge["points"], edge["points"][1:]):
@@ -108,6 +115,17 @@ class WorkflowGeometryTest(unittest.TestCase):
         self.assertEqual(x["finish"][0], (x["right"][0] + x["left"][0]) / 2)
         self.assertEqual(len(scene["links"]), 5)
         self.assert_clear_connections(scene)
+
+    def test_diagonal_branches_have_smooth_bends_in_both_orientations(self):
+        for horizontal in (False, True):
+            scene = self.geometry(["a", "b", "c"], [("a", "b"), ("a", "c")], horizontal=horizontal)
+            for edge in scene["links"]:
+                curve = edge["curve"]
+                self.assertGreater(len(curve), len(edge["points"]))
+                self.assertTrue(any(x != u and y != v for (x, y), (u, v) in zip(curve, curve[1:])))
+                for corner in edge["points"][1:-1]:
+                    self.assertNotIn(corner, curve)
+            self.assert_clear_connections(scene, horizontal)
 
     def test_reversed_children_follow_their_parents_without_crossing(self):
         for horizontal in (False, True):

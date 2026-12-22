@@ -21,6 +21,11 @@ final class WorkflowGeometryTests: XCTestCase {
                 XCTAssertEqual(link.shape.points.last, horizontal ? CGPoint(x: to.minX, y: to.midY)
                                : CGPoint(x: to.midX, y: to.minY))
                 XCTAssertEqual(link.shape.arrow.count, 3)
+                XCTAssertEqual(link.shape.curve.first, link.shape.points.first)
+                XCTAssertEqual(link.shape.curve.last, link.shape.points.last)
+                if link.shape.points.count > 2 {
+                    XCTAssertGreaterThan(link.shape.curve.count, link.shape.points.count)
+                }
                 for point in link.shape.points { XCTAssertTrue(scene.bounds.contains(point)) }
                 if link.to != "end" { XCTAssertEqual(link.shape.points.count, 2) }
                 for (p, q) in zip(link.shape.points, link.shape.points.dropFirst()) {

@@ -32,7 +32,8 @@ import SwiftUI
     @State var overview: WorkflowOverview?
     @State var delivery: DeliverySummary?
     @State var policy = WorkflowPolicy()
-    @State var listings = [String: ModelDiscovery]()
+    @StateObject var memberListings = MemberListings()
+    var listings: [String: ModelDiscovery] { memberListings.rows }
     @State var inspection: WorkflowInspection?
     @State var recipient = ""
     @State var accepted: [String] = []
@@ -91,7 +92,7 @@ import SwiftUI
         return text
     }
 
-    private func loadOverview(reset: Bool, project: String, session: UUID) async throws {
+    func loadOverview(reset: Bool, project: String, session: UUID) async throws {
         if project.isEmpty { return }
         let text = try await send("overview", [:], project: project, session: session)
         let updated = try JSONDecoder().decode(WorkflowOverview.self, from: Data(text.utf8))
@@ -307,11 +308,13 @@ import SwiftUI
         }
         .task(id: refresh) { await loadLibrary(refresh) }
         .task(id: session) {
-            listings = [:]
+            memberListings.rows = [:]
             guard let session else { return }
             do {
                 let rows: [String: ModelDiscovery] = try await store.engine.call("modelOptions", session: session)
-                if !Task.isCancelled && store.session == session { listings = rows }
+                if !Task.isCancelled && store.session == session {
+                    memberListings.rows.merge(rows) { current, _ in current }
+                }
             } catch {
                 if !Task.isCancelled && store.session == session && output.isEmpty {
                     failed = true

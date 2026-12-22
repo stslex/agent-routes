@@ -51,6 +51,18 @@ class PreferencesSaveTest(unittest.TestCase):
             self.assertEqual(saved.access, self.settings.access)
             self.assertEqual(saved.policies, self.settings.policies)
 
+    def test_route_copies_do_not_overwrite_targets_or_duplicate_grants(self):
+        draft = {"name": "Copies", "members": ["neon", "neon-2"], "copies": {"neon-2": "neon"}}
+        with self.assertRaises(ValueError):
+            panel.save(self.settings, "routes", "copies", "add", dict(draft, limit=0))
+        with self.assertRaises(ValueError):
+            panel.save(self.settings, "routes", "copies", "add", dict(draft, copies={"neon": "glm"}))
+        self.assertEqual(config.load(), self.settings)
+        saved = panel.save(self.settings, "routes", "copies", "add", draft)
+        self.assertEqual(saved.targets["neon-2"], saved.targets["neon"])
+        self.assertEqual(saved.policies, self.settings.policies)
+        self.assertNotIn("copies", saved.routes["copies"].model_dump())
+
     def test_allow_all_save_rejects_non_booleans(self):
         from pydantic import ValidationError
 
@@ -229,7 +241,7 @@ class PanelTest(unittest.TestCase):
             self.panel.settings.targets[key] = config.Target(name=key, kind="codex", model="model-" + key)
         config.save(self.panel.settings)
         self.panel.catalogChanged.emit()
-        with patch.object(models, "_codex", side_effect=AssertionError("unexpected network probe")):
+        with patch.object(models, "_codex", return_value=[models._choice("fresh", "listing")]) as probe:
             self.root.setProperty("page", 2)
             QTest.qWait(70)
             self.assertIn("model-beta", self.find_item("library-models-alpha").property("text"))
@@ -241,7 +253,16 @@ class PanelTest(unittest.TestCase):
             self.click("nav-routes")
             self.root.edit("work-mixed")
             QTest.qWait(100)
+            probe.assert_not_awaited()
             self.click_in_form("member-toggle-alpha")
+            for _ in range(100):
+                if not self.qml_value(self.root, "refreshing"):
+                    break
+                QTest.qWait(20)
+            probe.assert_awaited_once()
+            for key in ("alpha", "beta"):
+                choices = self.qml_value(self.root, "listings")[key]["choices"]
+                self.assertIn("fresh", [row["id"] for row in choices])
             self.click_in_form("route-inspect-alpha")
             picker = self.find_item("route-model-alpha")
             picker.forceActiveFocus()
@@ -270,6 +291,84 @@ class PanelTest(unittest.TestCase):
             self.assertEqual(self.qml_value(self.editor, "memberModels"), {})
             self.editor.commit(False)
             self.assertEqual(config.load().routes["work-mixed"].member_models, {})
+
+    def test_pending_refresh_is_shared_and_preserves_a_manual_model(self):
+        from threading import Event
+
+        from PySide6.QtTest import QTest
+
+        from agent_routes import models
+
+        started, release = Event(), Event()
+
+        async def listing():
+            started.set()
+            release.wait(5)
+            return [models._choice("new", "listing")]
+
+        for key in ("first", "second"):
+            self.panel.settings.targets[key] = config.Target(name=key, kind="codex")
+        config.save(self.panel.settings)
+        self.panel.catalogChanged.emit()
+        self.click("nav-routes")
+        self.root.edit("work-glm")
+        with patch.object(models, "_codex", side_effect=listing) as probe:
+            try:
+                self.editor.toggle("first")
+                self.assertTrue(started.wait(2))
+                self.editor.toggle("second")
+                self.editor.setMemberModel("second", "manual")
+                self.editor.toggle("first")
+                # A different workflow candidate can be saved while discovery is running.
+                self.panel.settings = self.panel.settings.model_copy(deep=True)
+                self.panel.settings.targets["other"] = config.Target(name="Other", kind="hermes")
+                self.panel.catalogChanged.emit()
+            finally:
+                release.set()
+            for _ in range(100):
+                if not self.panel._refreshing:
+                    break
+                QTest.qWait(20)
+            probe.assert_awaited_once()
+            self.assertFalse(self.qml_value(self.root, "refreshing"))
+            self.assertEqual(self.qml_value(self.editor, "memberModels"), {"second": "manual"})
+            self.assertEqual(self.qml_value(self.editor, "members"), ["glm", "second"])
+            rows = self.qml_value(self.root, "listings")["second"]["choices"]
+            self.assertIn("new", [row["id"] for row in rows])
+
+    def test_route_duplicate_integrations_are_independent_and_saved_atomically(self):
+        from PySide6.QtTest import QTest
+
+        self.panel.resize(1020, 795)
+        settings = self.panel.settings
+        settings.targets["glm-2"] = config.Target(kind="hermes", name="Reserved")
+        config.save(settings)
+        self.panel.catalogChanged.emit()
+        self.click("nav-routes")
+        self.root.edit("work-glm")
+        self.click_in_form("member-copy-glm")
+        QTest.qWait(60)
+        self.assertEqual(self.qml_value(self.editor, "members"), ["glm", "glm-3"])
+        self.assertIsNotNone(self.find_item("route-inspector-glm-3", self.editor))
+        self.assertNotIn("glm-3", config.load().targets)
+        self.editor.setMemberModel("glm", "one")
+        self.editor.setMemberModel("glm-3", "two")
+        self.editor.setMemberEffort("glm-3", "review", "medium")
+        self.editor.duplicateMember("glm-3")
+        self.editor.toggle("glm-4")
+        self.editor.move(1, -1)
+        self.editor.commit(False)
+        self.assertEqual(self.editor.property("issue"), "")
+        saved = config.load()
+        self.assertNotIn("glm-4", saved.targets)
+        self.assertEqual(saved.targets["glm-3"], settings.targets["glm"])
+        self.assertEqual(saved.targets["glm-2"].name, "Reserved")
+        route = saved.routes["work-glm"]
+        self.assertEqual(route.members, ["glm-3", "glm"])
+        self.assertEqual(route.member_effort, {"glm-3": {"review": "medium"}})
+        self.assertEqual(route.member_models, {"glm-3": "two", "glm": "one"})
+        scoped = saved.for_route("work-glm")
+        self.assertEqual([scoped.targets[k].model for k in route.members], ["two", "one"])
 
     def test_workflow_delivery(self):
         from PySide6.QtCore import QObject
@@ -435,6 +534,7 @@ class PanelTest(unittest.TestCase):
         from PySide6.QtCore import QObject
         from PySide6.QtTest import QTest
 
+        self.enterContext(patch("agent_routes.models._codex", return_value=[]))
         self.panel.settings.targets = {"claude": config.Target(name="Saved", kind="codex", model="one")}
         self.panel.catalogChanged.emit()
         self.root.openWorkflow()
@@ -813,6 +913,15 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(node["models"], {"glm": "manual"})
         self.assertEqual(node["alternatives"], ["glm"])
         self.assertEqual(config.load().targets["glm"].model, "")
+        item("copy-glm").clicked.emit()
+        QTest.qWait(60)
+        self.assertIn("glm-2", config.load().targets, editor.property("feedback"))
+        item("exact-glm-2").setProperty("text", "other")
+        item("pin-glm-2").clicked.emit()
+        node = self.qml_value(editor, "document")["graph"]["nodes"][-1]
+        self.assertEqual(node["alternatives"], ["glm", "glm-2"])
+        self.assertEqual(node["models"], {"glm": "manual", "glm-2": "other"})
+        self.assertEqual(config.load().targets["glm-2"], config.load().targets["glm"])
 
     def test_workflow_native_fields_ports_and_policy(self):
         from PySide6.QtCore import QObject, QPointF, Qt
@@ -1210,6 +1319,7 @@ class PanelTest(unittest.TestCase):
         self.panel.settings.tray = False
 
     def test_create_route_and_rename_integration(self):
+        self.enterContext(patch("agent_routes.models.agy_probe.discover", return_value={"choices": [], "reason": ""}))
         config.atomic(history.STATE / "show", "routes")
         self.panel.refresh()
         self.assertEqual(self.root.property("page"), 1)

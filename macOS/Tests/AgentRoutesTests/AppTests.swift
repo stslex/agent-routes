@@ -135,6 +135,26 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(saved.limit, 1)
     }
 
+    func testDuplicateMemberDraftUsesSeparateIDsAndPins() throws {
+        var route = Route()
+        let key = String(repeating: "a", count: 40)
+        let prefix = String(key.prefix(38))
+        let targets = [key: Integration(), prefix + "-2": Integration()]
+        route.addMember(key)
+        let second = route.duplicate(key, targets: targets)
+        let third = route.duplicate(second, targets: targets)
+        XCTAssertEqual(second, prefix + "-3")
+        XCTAssertEqual(third, prefix + "-4")
+        route.member_models = [key: "first", second: "second", third: "third"]
+        route.removeMember(second)
+        XCTAssertEqual(route.members, [key, third])
+        XCTAssertEqual(route.member_models, [key: "first", third: "third"])
+        let draft = try JSONSerialization.jsonObject(with: JSONEncoder().encode(route)) as? [String: Any]
+        XCTAssertEqual(draft?["copies"] as? [String: String], [third: key])
+        route.removeMember(third)
+        XCTAssertNil(route.copies)
+    }
+
     func testConcurrentWorkerLimitInputAndNumericRoundTrip() throws {
         XCTAssertEqual(Route.workerLimit(from: " 1 "), 1)
         let maximum = try XCTUnwrap(Route.workerLimit(from: "2147483647"))

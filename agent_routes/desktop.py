@@ -96,6 +96,8 @@ class Panel(QMainWindow):
     hostsChanged = Signal()
     modelChoicesReady = Signal(int, "QVariantMap")
     _modelChoicesFound = Signal(int, "QVariantMap")
+    modelOptionsReady = Signal(str, "QVariantMap")
+    _optionsFound = Signal(object, object)
     _grantsFinished = Signal(str, object)
     grantResult = Signal(str, "QVariantMap")
     coordinateReady = Signal(str, str, "QVariantMap")
@@ -127,6 +129,8 @@ class Panel(QMainWindow):
         self._modelChoicesFound.connect(
             self._publish_model_choices, Qt.ConnectionType.QueuedConnection
         )
+        self._refreshing = set()
+        self._optionsFound.connect(self._publish_options, Qt.ConnectionType.QueuedConnection)
         self.view = QQuickWidget(self)
         self.view.setResizeMode(QQuickWidget.ResizeMode.SizeRootObjectToView)
         self.setCentralWidget(self.view)
@@ -206,6 +210,38 @@ class Panel(QMainWindow):
         from .models import catalog
 
         return catalog(self.settings)
+
+    @Slot(str)
+    def refreshOptions(self, key):
+        from .models import listing_for, model_context
+
+        context = model_context(self.settings.targets[key])
+        if context in self._refreshing:
+            return
+        self._refreshing.add(context)
+        done = self._optionsFound
+
+        def lookup():
+            try:
+                listing = listing_for(context, refresh=True)
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                listing = None
+            try:
+                done.emit(context, listing)
+            except RuntimeError:
+                pass  # Panel closed during discovery.
+
+        Thread(target=lookup, name="agent-routes-options", daemon=True).start()
+
+    @Slot(object, object)
+    def _publish_options(self, context, listing):
+        from .models import context_options, model_context
+
+        self._refreshing.discard(context)
+        rows = context_options(self.settings, context, listing) if listing else {}
+        for key, target in self.settings.targets.items():
+            if model_context(target) == context:
+                self.modelOptionsReady.emit(key, rows.get(key, {}))
 
     @Slot(str, result="QVariantMap")
     def recipients(self, project):

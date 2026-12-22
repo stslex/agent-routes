@@ -29,7 +29,7 @@ C.Popup {
     property string feedback: ""
     property bool failure: false
     property int tab: 0
-    property var listings: ({})
+    readonly property var listings: app.listings
     property var overview: ({})
     property var policy: null
     property var inspection: null
@@ -63,10 +63,21 @@ C.Popup {
         const id=step?.models?.[k] || policy?.targets[k]?.model || routeModel(k)
         return t ? k+"  ·  "+id+"  /  "+t.kind : k+"  ·  "+Skin.t("Unbound")
     }
+    function duplicateCandidate(key) {
+        const id = app.copyId(key, nodes.reduce((ids, n) => ids.concat(n.alternatives), []))
+        const error = app.bridge.saveEntry("targets", id, "add", app.cfg.targets[key])
+        if (error) { report(Skin.message(error), true); return }
+        refresh()
+        pinModel(id, "")
+        report(Skin.t("Add the new integration to a route and check project permissions."))
+    }
     function pinModel(k, id) {
         const d=copy(), n=d.graph.nodes[selected]
         if(!n.owners.includes("route")) n.owners.push("route")
-        if(!n.alternatives.includes(k)) n.alternatives.push(k)
+        if(!n.alternatives.includes(k)) {
+            n.alternatives.push(k)
+            app.refreshOptions(k)
+        }
         if(id) n.models=Object.assign({}, n.models || {}, {[k]:id})
         else if(n.models) {
             delete n.models[k]
@@ -211,7 +222,7 @@ C.Popup {
         deliveryReady(null)
         inspection=null
         if(resetPolicy || simulation?.bound_to_policy) simulation=null
-        listings=app.bridge.modelOptions()
+        app.listings=app.bridge.modelOptions()
         overview=root ? (call("overview") || ({})) : ({})
         if(resetPolicy || !policy) policy=overview.policy || null
     }

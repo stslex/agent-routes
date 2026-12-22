@@ -34,6 +34,34 @@ struct ModelDiscovery: Decodable, Equatable {
     var cache: String? = nil
 }
 
+@MainActor
+final class MemberListings: ObservableObject {
+    @Published var rows = [String: ModelDiscovery]()
+    @Published private(set) var pending = Set<String>()
+
+    func refresh(_ key: String, store: Store) {
+        guard let target = store.catalog.targets[key], !pending.contains(key) else { return }
+        let keys = Set(store.catalog.targets.compactMap { id, other in
+            other.kind == target.kind && (target.kind != "hermes" || other.profile == target.profile)
+                && other.codex_login == target.codex_login && other.google_login == target.google_login ? id : nil
+        })
+        pending.formUnion(keys)
+        Task {
+            defer { pending.subtract(keys) }
+            do {
+                let fresh = try await store.memberOptions(key)
+                rows.merge(fresh) { _, new in new }
+            } catch is CancellationError {
+                return
+            } catch {
+                for id in keys {
+                    rows[id] = ModelDiscovery(choices: rows[id]?.choices ?? [], reason: "Could not refresh model choices.")
+                }
+            }
+        }
+    }
+}
+
 struct ModelLookup: Equatable {
     let kind, profile: String
     let codexLogin, googleLogin: Bool

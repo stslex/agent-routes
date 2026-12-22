@@ -4,7 +4,7 @@ import JavaScriptCore
 struct WorkflowGeometry: Decodable {
     struct Link: Decodable {
         struct Shape: Decodable {
-            let points, arrow: [CGPoint]
+            let points, curve, arrow: [CGPoint]
         }
         let from, to: String
         let shape: Shape

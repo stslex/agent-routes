@@ -14,10 +14,12 @@ extension Route {
     }
 }
 
+@MainActor
 struct RouteMembers: View {
     @Binding var route: Route
     let targets: [String: Integration]
-    let listings: [String: ModelDiscovery]
+    @ObservedObject var listings: MemberListings
+    let refresh: (String) -> Void
     @State private var active: String?
     @State private var query = ""
 
@@ -29,7 +31,7 @@ struct RouteMembers: View {
             if term.isEmpty { return true }
             let labels = [id, target.name, target.model, target.clientDescription]
             return labels.contains { $0.localizedCaseInsensitiveContains(term) }
-                || listings[id]?.choices.contains {
+                || listings.rows[route.source(id)]?.choices.contains {
                     $0.name.localizedCaseInsensitiveContains(term) || $0.id.localizedCaseInsensitiveContains(term)
                 } == true
         }.sorted()
@@ -45,13 +47,17 @@ struct RouteMembers: View {
             }
             if route.members.isEmpty { Text(ui("No integrations selected.")).foregroundStyle(.secondary) }
             ForEach(Array(route.members.enumerated()), id: \.element) { index, id in
-                if let target = targets[id] {
+                if let target = targets[route.source(id)] {
                     row(id, target, at: index)
                 }
             }
+            if route.copies != nil {
+                Text(ui("Copies will be saved as separate integrations without copying project grants."))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         }
         Section(ui("Add integrations")) {
-            if targets.count > route.members.count {
+            if targets.keys.contains(where: { !route.members.contains($0) }) {
                 TextField(ui("Filter integrations"), text: $query, prompt: Text(ui("Search by name, ID or model")))
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { if available.count == 1, let id = available.first { add(id) } }
@@ -79,13 +85,14 @@ struct RouteMembers: View {
 
     private func add(_ id: String) {
         route.addMember(id)
+        refresh(id)
         active = id
         query = ""
     }
 
     private func row(_ id: String, _ target: Integration, at index: Int) -> some View {
         let expanded = active == id
-        let choices = listings[id]?.choices ?? []
+        let choices = listings.rows[route.source(id)]?.choices ?? []
         let problem = ModelRules.routeIssue(route, member: id, integration: target, choices: choices)
         let role = route.review_mode == "specialized" ? route.review_roles[id].map { ui($0.capitalized) } : nil
         let detail = [route.modelLabel(id, target: target), role].compactMap { $0 }.joined(separator: " · ")
@@ -108,6 +115,10 @@ struct RouteMembers: View {
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).help(ui("Inspect integration") + " · " + detail)
                 Group {
+                    Button(ui("Add another copy for a different model"), systemImage: "plus.circle") {
+                        active = route.duplicate(id, targets: targets)
+                        refresh(route.source(id))
+                    }.help(ui("Add another copy for a different model"))
                     Button(ui("Move Up"), systemImage: "arrow.up") { route.members.swapAt(index, index - 1) }
                         .disabled(index == 0).help(ui("Move Up") + " · " + id)
                     Button(ui("Move Down"), systemImage: "arrow.down") { route.members.swapAt(index, index + 1) }
@@ -119,6 +130,11 @@ struct RouteMembers: View {
                 }.labelStyle(.iconOnly).buttonStyle(.borderless)
             }
             if expanded {
+                if listings.pending.contains(route.source(id)) {
+                    Text(ui("Refreshing models…")).font(.callout).foregroundStyle(.secondary)
+                } else if let reason = listings.rows[route.source(id)]?.reason, !reason.isEmpty {
+                    Text(ui(reason)).font(.callout).foregroundStyle(.secondary)
+                }
                 RouteInspector(route: $route, id: id, target: target, choices: choices).id(id)
             }
             if let problem { Text(ui(problem)).font(.callout).foregroundStyle(.red) }
@@ -182,6 +198,9 @@ private struct RouteInspector: View {
             HStack {
                 TextField(ui("Model ID"), text: selection, prompt: Text(inherit))
                     .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                    .onChange(of: selection.wrappedValue) { _, _ in
+                        if choices.isEmpty { manual = true }
+                    }
                 if route.member_models[id] != nil {
                     Button(ui("Use integration")) { selection.wrappedValue = "" }
                 }

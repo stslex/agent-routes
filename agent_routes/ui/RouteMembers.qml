@@ -22,7 +22,7 @@ Column {
     spacing: 6
 
     function nameFor(key) {
-        const name = routeEditor.cfg.targets[key]?.name || key
+        const name = routeEditor.routeTarget(key)?.name || key
         return name === key ? name : name + " (" + key + ")"
     }
 
@@ -107,7 +107,7 @@ Column {
                     id: inspect
                     objectName: "route-inspect-" + row.modelData
                     text: section.nameFor(row.modelData)
-                    width: parent.width - up.width - down.width - remove.width - 3 * parent.spacing
+                    width: parent.width - duplicate.width - up.width - down.width - remove.width - 4 * parent.spacing
                     height: 45
                     padding: 8
                     focusPolicy: Qt.StrongFocus
@@ -134,11 +134,21 @@ Column {
                         }
                         Type {
                             width: parent.width
-                            text: section.summary(row.modelData)
+                            text: section.routeEditor.app.refreshing[section.routeEditor.sourceFor(row.modelData)]
+                                ? Skin.t("Refreshing models…") : section.summary(row.modelData)
                             color: Skin.quiet; font.pixelSize: 11; showFull: true
                         }
                     }
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
+                }
+                Button {
+                    id: duplicate
+                    objectName: "member-copy-" + row.modelData
+                    text: "+"; hint: Skin.t("Add another copy for a different model")
+                    padding: 4; width: 31; height: inspect.height
+                    focusPolicy: Qt.StrongFocus
+                    Accessible.name: hint + " · " + inspect.text
+                    onClicked: section.routeEditor.duplicateMember(row.modelData)
                 }
                 Button {
                     id: up
@@ -180,9 +190,14 @@ Column {
         }
     }
 
+    Type {
+        visible: Object.keys(section.routeEditor.copies).length > 0
+        width: parent.width; color: Skin.quiet; font.pixelSize: 12; wrapMode: Text.Wrap
+        text: Skin.t("Copies will be saved as separate integrations without copying project grants.")
+    }
     Column {
         objectName: "route-member-search"
-        visible: section.routeEditor.choices.length > section.routeEditor.members.length
+        visible: section.routeEditor.choices.some(id => !section.routeEditor.members.includes(id))
         width: parent.width; topPadding: 8; spacing: 5
         Type { text: Skin.t("Add integrations"); font.weight: Font.DemiBold }
         C.TextField {
