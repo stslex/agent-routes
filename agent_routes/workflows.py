@@ -158,6 +158,15 @@ def resolve(slug, key):
     return graph
 
 
+def installed(slug):
+    """Only expose complete, explicitly installed library entries to command policies."""
+    entry = read().lookup(slug)
+    graph = entry.ready()
+    if not graph or not entry.skill or not _managed(entry):
+        raise PlanError("Open Workflows, finish this workflow and install its command again.")
+    return entry.key, graph
+
+
 def _files(slug):
     folder = config.HOME / ".agents/skills" / ("workflow-" + slug)
     return folder / "SKILL.md", folder / "agents/openai.yaml"
@@ -195,40 +204,51 @@ def _state(entry):
 
 
 def _managed(entry):
-    return _state(entry) == ("owned", "owned")
+    # An older generated command can be safely updated, but it doesn't pass the
+    # goal and run ID required for separate tasks in the same project.
+    return (
+        entry.skill == hashlib.sha256(_command_bytes(entry.graph.id)).hexdigest()
+        and _state(entry) == ("owned", "owned")
+    )
 
 
-def _install(entry, undo):
+def _command_bytes(slug):
     from .coordinator import SKILL
 
-    if not entry.ready():
-        raise ValueError("Complete the draft before installing the command.")
-    slug = entry.graph.id
-    text, policy = _files(slug)
-    state = _state(entry)
-    if "foreign" in state or (
-        "owned" not in state and text.parent.exists() and any(text.parent.iterdir())
-    ):
-        raise ValueError("Move the edited or unrelated skill aside first.")
     # Only the validated ASCII slug enters the skill. No graph, prompt, root or grants.
     command = f"""---
 name: workflow-{slug}
 description: Run the saved {slug} workflow on explicit request in an approved project.
 ---
 
-Use only when the user explicitly selects $workflow-{slug}. First call
-routes_workflow(project=<exact Git root>, workflow="{slug}"). Stop on any error.
+Use only when the user explicitly selects $workflow-{slug}. Use the current task's Git
+root. Never pick another project or change permissions. For a new task call
+routes_workflow(project=<current Git root>, workflow="{slug}", goal=<user task>).
+To resume, pass run_id=<previous workflow_id> instead of goal. Stop on any error.
 Use only the returned template and the returned workflow_id for each node. Inspect
-existing attempts before continuing. For a different task ask for a new locally approved
-run ID. Never start a different workflow or change consent.
+existing attempts before continuing. Reuse this ID throughout the task, including
+review and delivery. A manual policy may require local approval of a new run ID.
 
 """ + SKILL.split("---\n", 2)[2].lstrip()
+    return command.encode()
+
+
+def _install(entry, undo):
+    if not entry.ready():
+        raise ValueError("Complete the draft before installing the command.")
+    text, policy = _files(entry.graph.id)
+    state = _state(entry)
+    if "foreign" in state or (
+        "owned" not in state and text.parent.exists() and any(text.parent.iterdir())
+    ):
+        raise ValueError("Move the edited or unrelated skill aside first.")
+    command = _command_bytes(entry.graph.id)
     for folder in (text.parent, policy.parent):
         if not folder.exists():
             undo.callback(config._remove_empty, folder)
-    config._update_file(undo, text, command.encode())
+    config._update_file(undo, text, command)
     config._update_file(undo, policy, config._POLICY)
-    entry.skill = hashlib.sha256(command.encode()).hexdigest()
+    entry.skill = hashlib.sha256(command).hexdigest()
 
 
 def _remove(entry, undo):
@@ -269,6 +289,10 @@ def _save(lib, data, old, undo):
     if len(data["name"].strip()) > 65:
         raise ValueError("Use a name of up to 65 characters.")
     graph = Draft.model_validate(raw)
+    for step in graph.nodes:
+        # Older editors could leave an invalid level behind a hidden control.
+        if "route" not in step.owners:
+            step.effort, step.levels = "inherit", []
     if slug in lib.items and old is not lib.items[slug]:
         raise ValueError(
             "Command already exists. Open the saved workflow or choose another command."
@@ -282,7 +306,7 @@ def _save(lib, data, old, undo):
         del lib.items[old.graph.id]
         if old.graph.id == slug:
             item.key = old.key
-            if item.ready():
+            if item.graph == old.graph:
                 item.skill = old.skill
         if not item.skill:
             _remove(old, undo)

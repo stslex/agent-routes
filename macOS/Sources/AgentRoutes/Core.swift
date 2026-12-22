@@ -227,14 +227,24 @@ struct Worker: Decodable, Identifiable {
     let never_started: Bool?
     let started: Double
     let steps: [Step]
+    let blocked_requests: Int?
+    let guidance: WorkerErrorGuidance?
     var id: String { key }
     var isQueued: Bool { state == "queued" }
+    var blockedRequestsCount: Int { max(0, blocked_requests ?? 0) }
     var stopActionTitle: String? {
         guard live else { return nil }
         return isQueued ? "Cancel queued task" : "Stop worker"
     }
     var origin: String { "\(host)  →  \(project)  ·  \(route)" }
     var assignment: String { "#\(worker) · \(run.prefix(6))" }
+    func errorContext(phaseLabel: String) -> String {
+        var parts = ["\(name) #\(worker)"]
+        if let model, !model.isEmpty { parts.append(model) }
+        if !phaseLabel.isEmpty { parts.append(phaseLabel) }
+        if !route.isEmpty, route != name { parts.append(route) }
+        return parts.joined(separator: " · ")
+    }
     var color: Color {
         switch state {
         case "done": return .green
@@ -284,6 +294,26 @@ struct Snapshot: Decodable {
         if rows.count < 6 { rows += workers.lazy.filter { !$0.live }.prefix(6 - rows.count) }
         return rows
     }
+    func canStopRun(for worker: Worker, count: Int? = nil) -> Bool {
+        let total = count ?? worker.count
+        return total > 1 && workers.contains { $0.run == worker.run && $0.live }
+    }
+}
+
+struct WorkerErrorGuidance: Decodable, Equatable {
+    let title, action, destination: String
+    var actionLabelKey: String? {
+        switch destination {
+        case "integrations": return "Open Integrations"
+        case "projects": return "Open Projects"
+        case "settings": return "Open Settings"
+        case "refresh": return "Refresh"
+        default: return nil
+        }
+    }
+
+    static let missing = WorkerErrorGuidance(title: "Run data unavailable",
+        action: "Refresh Activity to reload this run.", destination: "refresh")
 }
 
 struct Problem: LocalizedError {

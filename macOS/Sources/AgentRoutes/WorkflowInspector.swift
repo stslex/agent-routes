@@ -22,9 +22,14 @@ extension WorkflowView {
     private func renameStep() {
         guard !nodes.contains(where: { $0.id == rename }),
               rename.range(of: "^[a-z][a-z0-9-]{0,39}$", options: .regularExpression) != nil
-        else { output = ui("Choose a unique lowercase ID, up to 40 letters, digits or hyphens."); return }
+        else {
+            failed = true
+            output = ui("Choose a unique lowercase ID, up to 40 letters, digits or hyphens.")
+            return
+        }
         change { $0.id = rename }
         select(rename)
+        failed = false
         output = ""
     }
 

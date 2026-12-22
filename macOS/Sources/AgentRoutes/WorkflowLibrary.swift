@@ -6,6 +6,7 @@ struct WorkflowLibraryItem: Decodable, Identifiable {
     let count: Int
     let version: String
     let draft: Bool
+    let issue: String?
     var installed: Bool
 
     var command: String { "$workflow-" + id }
@@ -107,7 +108,7 @@ extension WorkflowView {
             }
         } catch {
             guard libraryRefresh == refresh.revision, store.session == session, !Task.isCancelled else { return }
-            libraryError = error.localizedDescription
+            libraryError = uiMessage(error.localizedDescription)
         }
     }
 
@@ -136,6 +137,7 @@ extension WorkflowView {
             var draft = WorkflowDocument()
             draft.graph.id = ""
             setWorkflow(draft, name: "")
+            failed = false
             output = ""
         case .demo:
             perform("demo")
@@ -148,6 +150,9 @@ extension WorkflowView {
 
     func setWorkflow(_ value: WorkflowDocument, name: String, saved: WorkflowLibraryItem? = nil,
                      unsaved: Bool = false) {
+        project = ""
+        policy = WorkflowPolicy()
+        overview = nil
         document = WorkflowHistory(value)
         workflow = WorkflowLibraryEdit(name: name, document: unsaved ? nil : value, saved: saved)
         libraryVisible = false
@@ -171,7 +176,7 @@ extension WorkflowView {
         if let originalID { libraryItems.removeAll { $0.id == originalID } }
         libraryItems.removeAll { $0.id == record.item.id }
         libraryItems.append(record.item)
-        document.edit { $0 = record.document }
+        document.saved(record.document)
         workflow = WorkflowLibraryEdit(name: record.item.name, document: record.document, saved: record.item)
         inspection = nil
         libraryRefresh += 1
@@ -193,6 +198,7 @@ extension WorkflowView {
     func showLibrary() {
         libraryVisible = true
         librarySearch = ""
+        failed = false
         output = ""
         libraryRefresh += 1
     }
@@ -210,6 +216,7 @@ extension WorkflowView {
             if item.installed {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(item.command, forType: .string)
+                failed = false
                 output = ui("Command copied")
             } else {
                 perform("library-install", item.revision)
@@ -232,7 +239,7 @@ extension WorkflowView {
                     Button(ui("Resume editing")) { libraryVisible = false }.disabled(busy)
                 }
             }
-            Text(ui("Saved on this device for all projects. Open a workflow to edit it or set up access for a project."))
+            Text(ui("Workflows are saved on this device. A command uses the folder of the current task."))
                 .foregroundStyle(.secondary)
             if libraryLoading { ProgressView().controlSize(.small) }
             if !libraryError.isEmpty {
@@ -312,25 +319,17 @@ extension WorkflowView {
         }.disabled(busy)
     }
 
-    var workflowProjectPicker: some View {
+    @ViewBuilder var workflowActions: some View {
         HStack {
-            Picker(ui("Run in"), selection: $project) {
-                Text(ui("Choose a root")).tag("")
-                ForEach(catalog.projects.keys.sorted(), id: \.self) { Text($0) }
-            }
-            if let item = readyWorkflow {
-                Button(ui("Use in project")) {
-                    policy.mode = "manual"
-                    policy.library = item.key
-                    policy.workflow = item.id
-                    policy.graph = item.id
-                    inspection = nil
-                    tab = "Policy"
-                    output = ui("Review permissions for this project and approve locally.")
-                }.disabled(project.isEmpty || overview == nil)
+            if ["Policy", "Runs", "Recipes"].contains(tab) {
+                Picker(ui("Project access"), selection: $project) {
+                    Text(ui("Choose a root")).tag("")
+                    ForEach(catalog.projects.keys.sorted(), id: \.self) { Text($0) }
+                }
+            } else if tab == "Graph", let item = readyWorkflow {
                 commandButton(item)
-            } else {
-                Text(ui(workflow?.saved?.draft == true ? "Complete the draft and check the plan." : "You can save without a project."))
+            } else if tab == "Graph" {
+                Text(ui(workflow?.saved?.draft == true ? "Complete the draft and check the plan." : "Save the workflow to install its command."))
                     .foregroundStyle(.secondary)
             }
         }.disabled(busy || session == nil)

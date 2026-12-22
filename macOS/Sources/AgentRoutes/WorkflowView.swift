@@ -27,6 +27,7 @@ import SwiftUI
     @State var boardControls = BoardControls()
     @State var tab = "Graph"
     @State var output = ""
+    @State var failed = false
     @State var busy = false
     @State var overview: WorkflowOverview?
     @State var delivery: DeliverySummary?
@@ -96,6 +97,7 @@ import SwiftUI
         let updated = try JSONDecoder().decode(WorkflowOverview.self, from: Data(text.utf8))
         delivery = nil
         overview = updated
+        simulation = nil
         if reset { policy = updated.policy }
         inspection = nil
     }
@@ -111,13 +113,16 @@ import SwiftUI
     func perform(_ action: String, _ body: [String: Any] = [:]) {
         guard !busy else { return }
         guard let session = store.session else {
+            failed = true
             output = ui("Reload settings before using the local engine.")
             return
         }
         let project = self.project
         let global = action.hasPrefix("library-") || ["demo", "transfer", "export", "structure"].contains(action)
         busy = true
-        if action != "overview" { output = "" }
+        failed = false
+        output = ""
+        if action == "check" || action == "structure" { simulation = nil }
         Task { @MainActor in
             defer {
                 busy = false
@@ -128,8 +133,8 @@ import SwiftUI
             do {
                 let encoder = JSONEncoder()
                 var args = body
-                if ["check", "structure", "library-save", "export", "review-policy", "confirm-policy"].contains(action) {
-                    args["graph"] = try JSONSerialization.jsonObject(with: encoder.encode(document.value.graph))
+                if ["check", "structure", "library-save", "export"].contains(action) {
+                    args["graph"] = try JSONSerialization.jsonObject(with: encoder.encode(document.value.graph.prepared))
                 }
                 if action == "library-save" { args["layout"] = document.value.layout }
                 if action.hasSuffix("-policy") {
@@ -158,10 +163,12 @@ import SwiftUI
                 case "library-load":
                     let record = try decoder.decode(WorkflowLibraryRecord.self, from: data)
                     setWorkflow(record.document, name: record.item.name, saved: record.item)
+                    if let issue = record.item.issue { output = uiMessage(issue); failed = true }
                 case "library-save":
                     let record = try decoder.decode(WorkflowLibraryRecord.self, from: data)
                     recordWorkflowSave(record)
                     output = ui(record.item.draft ? "Draft saved" : "Saved locally")
+                    if let issue = record.item.issue { output += "\n" + uiMessage(issue); failed = true }
                 case "library-delete":
                     if let id = args["id"] as? String { recordWorkflowDelete(id) }
                     output = ui("Workflow deleted")
@@ -208,12 +215,14 @@ import SwiftUI
             } catch {
                 guard store.session == session else {
                     if ["library-save", "library-delete", "library-install"].contains(action) {
+                        failed = true
                         output = ui("Settings changed while updating the library. Reload the library before retrying.")
                     }
                     return
                 }
                 if action == "delivery-panel" { delivery = nil }
-                output = ui(error.localizedDescription)
+                failed = true
+                output = uiMessage(error.localizedDescription)
             }
         }
     }
@@ -236,13 +245,15 @@ import SwiftUI
     private var editor: some View {
         VStack(alignment: .leading) {
             workflowHeader
-            workflowProjectPicker
             VStack(alignment: .leading) {
                 Picker(ui("Workflow"), selection: $tab) {
                     ForEach(["Graph", "Check plan", "Policy", "Runs", "Recipes", "Transfer", "Host"], id: \.self) { Text(ui($0)).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden()
-                Text(ui("Workers read the full filtered tree including untracked files. Paths limit patches only. Shared ChatGPT quota for Codex login. Native by host instruction."))
-                    .foregroundStyle(.secondary)
+                workflowActions
+                if tab == "Policy" {
+                    Text(ui("Workers read the full filtered tree including untracked files. Paths limit patches only. Shared ChatGPT quota for Codex login. Native by host instruction."))
+                        .foregroundStyle(.secondary)
+                }
                 if tab == "Graph" {
                     HStack(alignment: .top, spacing: 16) { board; Divider(); inspector }
                 } else {
@@ -259,7 +270,19 @@ import SwiftUI
             else { editor }
             HStack {
                 if busy { ProgressView().controlSize(.small) }
-                Text(output).textSelection(.enabled).lineLimit(4)
+                if failed && !output.isEmpty {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    ScrollView {
+                        Text(verbatim: output).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: 100)
+                    Button(ui("Copy")) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(output, forType: .string)
+                    }
+                    Button(ui("Dismiss")) { failed = false; output = "" }
+                } else {
+                    Text(output).textSelection(.enabled)
+                }
                 Spacer()
                 Button(ui("Close")) {
                     if workflowDirty { libraryPrompt = .close } else { dismiss() }
@@ -290,7 +313,10 @@ import SwiftUI
                 let rows: [String: ModelDiscovery] = try await store.engine.call("modelOptions", session: session)
                 if !Task.isCancelled && store.session == session { listings = rows }
             } catch {
-                if !Task.isCancelled && store.session == session && output.isEmpty { output = ui(error.localizedDescription) }
+                if !Task.isCancelled && store.session == session && output.isEmpty {
+                    failed = true
+                    output = uiMessage(error.localizedDescription)
+                }
             }
         }
         .onChange(of: tab) { _, _ in delivery = nil }
@@ -298,7 +324,7 @@ import SwiftUI
             InterfaceSettings.shared.assignWorkflowColors(to: ids)
         }
         .onDisappear { InterfaceSettings.shared.assignWorkflowColors(to: []) }
-        .onChange(of: policy) { _, _ in inspection = nil }
+        .onChange(of: policy) { _, _ in inspection = nil; simulation = nil }
         .onChange(of: document.value.graph) { _, graph in
             simulation = nil; inspection = nil
             let ids = Set(graph.nodes.map(\.id))

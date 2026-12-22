@@ -1,6 +1,6 @@
 # Agent Routes
 
-For optional per-project Codex delegation, see [Coordination v1](docs/COORDINATION.md). Try the offline Android graph under **Routes → Workflow**. The feature starts off. [Verify a delivery](docs/DELIVERY.md) against the integrated tree and inspect cached account limits before starting workers.
+For optional per-project Codex delegation, see [Coordination v1](docs/COORDINATION.md). Try the offline Android graph under **Routes → Workflows**. [Installed workflow commands](docs/COORDINATION.md#call-a-workflow-by-name) use the current task’s repository. Configure its permissions separately in **Policy**. The feature starts off. [Verify a delivery](docs/DELIVERY.md) against the integrated tree and inspect cached account limits before starting workers.
 
 Ask Hermes, Codex and Antigravity to review the same Git diff. Run two at a time, watch the third wait in the queue, then compare their findings in your chat.
 
@@ -28,7 +28,7 @@ Move the extracted app or `dist/Agent Routes.app` to a stable location such as `
 
 ### Linux
 
-With Nix flakes on x86_64 Linux, launch the [Linux release](https://github.com/stslex/agent-routes/releases/tag/nix-v0.5.2) with `nix run github:stslex/agent-routes/nix-v0.5.2 -- panel`. To build a local checkout, run these commands from the repository root.
+With Nix flakes on x86_64 Linux, launch the [Linux release](https://github.com/stslex/agent-routes/releases/tag/nix-v0.5.2) with `nix run github:stslex/agent-routes/nix-v0.5.2 -- panel`. That tag predates **Allow all** and the **Installed commands** policy. To try these features, build the current checkout from the repository root.
 
 ```sh
 nix build .#agent-routes

@@ -188,7 +188,7 @@ class Panel(QMainWindow):
             return {"value": operations.Session().handle(
                 {"action": "coordinate", "project": project, "operation": operation, "payload": payload})}
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            return {"error": str(exc)[:360]}
+            return {"error": str(exc)[:2000]}
 
     @Slot(str, str, str)
     def coordinateAsync(self, project, operation, payload):

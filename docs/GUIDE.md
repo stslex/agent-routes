@@ -175,7 +175,7 @@ The host uses local model choices and project grants. Use **Refresh models** if 
 | **Integrations** | The default model for this client and login. |
 | **Routes → Edit route** | This member in this route. Review the phase efforts below the model. **From integration** follows the integration setting. |
 | **Workflow → Policy** | This project's managed assignments for the integration across permitted routes. **Auto · From route** follows the selected route. |
-| **Workflow → Graph → Agents** | This node's choice for the integration. **Auto · From policy** or **Auto · From route** restores the inherited setting. Save the graph, choose **Bind saved template**, review and approve locally before using it. |
+| **Workflow → Graph → Agents** | This node's choice for the integration. **Auto · From policy** or **Auto · From route** restores the inherited setting. Save the graph and install its command. The model must be among the destinations approved under **Policy**. |
 
 For a managed run the most specific setting wins, starting with the node, then policy, route and integration. Ordinary explicit routes use only the last two. For instance, a quick investigation and a full review can share one integration and login while using distinct models. One member has one model in a given assignment. Separate integration IDs remain useful for parallel reviewers with different accounts, models or roles.
 

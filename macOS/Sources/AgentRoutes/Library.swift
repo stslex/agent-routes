@@ -361,7 +361,12 @@ private struct Editor: View {
                 default: projectFields
                 }
             }.formStyle(.grouped).disabled(busy)
-            if let issue { Text(issue).foregroundStyle(.red).padding(.horizontal).textSelection(.enabled) }
+            if let issue {
+                ScrollView {
+                    Text(verbatim: uiMessage(issue)).foregroundStyle(.red).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 85).padding(.horizontal)
+            }
             HStack {
                 if original != nil {
                     Button(ui("Remove…"), role: .destructive) { removing = true }
@@ -401,12 +406,20 @@ private struct Editor: View {
                 do { listings = try await store.engine.call("modelOptions", session: store.session) }
                 catch { issue = error.localizedDescription }
             }
+        }
+        .task(id: key) {
             guard store.page == .projects else { return }
+            loadedRecipients = false
+            recipients = [:]
+            let path = key
+            guard !path.isEmpty else { return }
             do {
-                recipients = try await store.engine.call("recipients", ["project": original ?? ""])
+                let result: [String: Recipient] = try await store.engine.call("recipients", ["project": path])
+                guard !Task.isCancelled, key == path else { return }
+                recipients = result
                 loadedRecipients = true
             }
-            catch { issue = error.localizedDescription }
+            catch { if !Task.isCancelled, key == path { issue = error.localizedDescription } }
         }
     }
 
@@ -693,7 +706,15 @@ private struct Editor: View {
                             panel.canChooseDirectories = true
                             panel.canChooseFiles = false
                             if panel.runModal() == .OK, let url = panel.url {
-                                key = url.resolvingSymlinksInPath().path
+                                let path = url.resolvingSymlinksInPath().path
+                                if path != key {
+                                    loadedRecipients = false
+                                    issue = nil
+                                    if !key.isEmpty {
+                                        project = Grants(policy: project.policy == nil ? nil : ProjectPolicy())
+                                    }
+                                    key = path
+                                }
                             }
                         }
                     }

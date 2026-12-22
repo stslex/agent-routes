@@ -256,7 +256,7 @@ def local(project, action, data):
             "scope": coordination.SCOPE,
             "enforcement": "Native by host instruction only. Codex login shares ChatGPT quota.",
             "work": coordination.progress(project, "codex", light=data.get("light", False))
-            if status in ("auto", "manual")
+            if status in ("auto", "manual", "commands")
             else [
                 {"id": a["handle"], "generation": a["generation"], "state": a["state"]}
                 for a in journal["attempts"]

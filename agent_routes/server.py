@@ -61,7 +61,7 @@ def require_access(run_id):
 server = MCPServer(
     "agent-routes",
     instructions=(
-        "Ordinary routes require explicit user selection. Only Codex v1 may choose automatically when routes_capabilities returns auto. Manual requires an explicit workflow. Never silently reroute. "
+        "Ordinary routes require explicit user selection. Only Codex v1 may choose automatically when routes_capabilities returns auto. Manual requires an explicit workflow. In commands mode, use only a user-selected installed workflow. Never silently reroute. "
         "Within that route you can choose members per call for a focused check or independent work. "
         "Use routes_preview first. Keep the full reviewer plan for mandatory follow-up."
     ),
@@ -301,13 +301,25 @@ def routes_cancel(run_id: RunID, worker: Worker | None = None) -> dict:
 @server.tool(annotations=read)
 def routes_capabilities(project: str, phase: config.Phase, policy: Literal[1] = 1) -> dict:
     """Codex coordination only. List locally approved choices. Never infer quota or grant access."""
-    return coordination.capabilities(project, host, phase)
+    try:
+        return coordination.capabilities(project, host, phase)
+    except permissions.PlanError as exc:
+        raise ManagedRefusal(str(exc)) from exc
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
-def routes_workflow(project: str, workflow: config.Slug | None = None) -> dict:
-    """Inspect the approved template, reservations and required reviews. Pass the saved command ID for an explicit named workflow. Stop on mismatch or unknown outcomes."""
-    return coordination.progress(project, host, workflow=workflow)
+def routes_workflow(project: str, workflow: config.Slug | None = None,
+                    goal: Annotated[str, Field(min_length=1, max_length=16000)] | None = None,
+                    run_id: config.Slug | None = None) -> dict:
+    """Inspect reservations and required reviews in the current Git root.
+    For an explicitly requested installed workflow pass its command ID and goal.
+    To continue pass run_id instead of goal. Use the returned workflow_id for all nodes.
+    Stop on mismatches and unknown outcomes. No worker starts here.
+    """
+    try:
+        return coordination.progress(project, host, workflow=workflow, goal=goal, run_id=run_id)
+    except permissions.PlanError as exc:
+        raise ManagedRefusal(str(exc)) from exc
 
 
 @server.tool(annotations=start)
@@ -339,10 +351,16 @@ def routes_check_plan(project: str, graph: process.Graph, choices: dict[config.S
     """Validate a proposed v1 template and hypothetical readiness locally. Choices map task IDs
     to self, native or a single integration. No approval, reservation, workspace or inference.
     Actual start always checks accepted dependencies in the project journal."""
-    return coordination.dry_run(project, host, graph, choices, accepted)
+    try:
+        return coordination.dry_run(project, host, graph, choices, accepted)
+    except permissions.PlanError as exc:
+        raise ManagedRefusal(str(exc)) from exc
 
 
 @server.tool(annotations=read)
 def routes_delivery(project: str, workflow: config.Slug, criterion: config.Slug | None = None) -> dict:
     """Read current requirements coverage and next actions. Select one criterion for check details."""
-    return delivery.compact(project, host, workflow, criterion)
+    try:
+        return delivery.compact(project, host, workflow, criterion)
+    except permissions.PlanError as exc:
+        raise ManagedRefusal(str(exc)) from exc

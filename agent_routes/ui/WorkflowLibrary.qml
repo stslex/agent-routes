@@ -45,6 +45,7 @@ ColumnLayout {
     function openItem(item) {
         const doc=view.call("library-load",{id:item.id})
         if(doc) replace({graph:doc.graph,layout:doc.layout},doc)
+        if(doc?.issue) view.report(Skin.message(doc.issue),true)
     }
     function create() {
         const doc=view.blank()
@@ -64,7 +65,10 @@ ColumnLayout {
         name=result.name
         view.show({graph:result.graph,layout:result.layout})
         savedState=snapshot()
-        if(refresh()) view.report(Skin.t(result.draft ? "Draft saved" : "Saved locally"))
+        if(refresh()) {
+            const title=Skin.t(result.draft ? "Draft saved" : "Saved locally")
+            view.report(result.issue ? title+"\n"+Skin.message(result.issue) : title,!!result.issue)
+        }
     }
     function install(item) {
         if(!view.call("library-install",{id:item.id,version:item.version})) return
@@ -89,18 +93,6 @@ ColumnLayout {
     function guard(action) {
         if(!dirty) { action(); return }
         confirm.ask(Skin.t("Discard unsaved changes?"),name || command,Skin.t("Discard"),action)
-    }
-    function useInProject() {
-        if(!view.root || !ready || !view.policy) return
-        const next=view.clone(view.policy)
-        next.library=current.key
-        next.mode="manual"
-        next.workflow=current.id
-        next.graph=current.id
-        view.policy=next
-        view.tab=2
-        view.inspection=null
-        view.report(Skin.t("Review permissions for this project and approve locally."))
     }
     C.Popup {
         id: confirm
@@ -141,7 +133,7 @@ ColumnLayout {
         Button {text:Skin.t("Close");onClicked:library.view.close()}
     }
     WorkNote {
-        text:Skin.t("Saved on this device for all projects. Open a workflow to edit it or set up access for a project.")
+        text:Skin.t("Workflows are saved on this device. A command uses the folder of the current task.")
         font.pixelSize:14
     }
     WorkNote {

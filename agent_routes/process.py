@@ -48,9 +48,9 @@ class Graph(config.Schema):
 
         def visit(key, stack):
             if key not in index:
-                raise ValueError(f"Missing dependency {key}.")
+                raise ValueError(f"Missing dependency · {key} · Restore this node or remove the link.")
             if key in stack:
-                raise ValueError(f"Cycle or self dependency at {key}.")
+                raise ValueError(f"Node · {key} · Cycle detected. Remove the link back to this node.")
             if key not in parents:
                 deps = index[key].requires
                 parents[key] = set(deps).union(*(visit(d, stack | {key}) for d in deps))
@@ -59,34 +59,36 @@ class Graph(config.Schema):
         for node in self.nodes:
             visit(node.id, set())
             if len(set(node.requires)) != len(node.requires):
-                raise ValueError(f"{node.id} has duplicate connections.")
+                raise ValueError(f"Node · {node.id} · Remove duplicate links.")
             if len(set(node.alternatives)) != len(node.alternatives) or len(set(node.owners)) != len(
                 node.owners
             ):
-                raise ValueError(f"{node.id} has duplicate owners or integrations.")
+                raise ValueError(f"Node · {node.id} · Remove duplicate executors or integrations.")
             if not node.models.keys() <= set(node.alternatives):
-                raise ValueError(f"{node.id} has a model for an unselected integration.")
+                raise ValueError(f"Node · {node.id} · Select the integration or remove its model override.")
             if ("route" in node.owners) != bool(node.alternatives):
-                raise ValueError(f"{node.id} needs recipient alternatives exactly for route ownership.")
+                raise ValueError(f"Node · {node.id} · Choose at least one integration for Route in Agents.")
             if (
                 node.reviews
                 and node.reviews not in node.requires
                 or (node.phase == "review") != bool(node.reviews)
             ):
-                raise ValueError("Connect each independent review to the result it checks.")
+                raise ValueError(f"Node · {node.id} · Select the reviewed result in Links and connect it first.")
             if (node.phase == "implement") != bool(node.writes) or (
                 "native" in node.owners and node.writes
             ):
-                raise ValueError("Only implementation nodes write files. Native nodes are read-only.")
+                if not node.writes:
+                    raise ValueError(f"Node · {node.id} · Enter patch paths for this implementation step.")
+                raise ValueError(f"Node · {node.id} · Only implementation nodes write files. Native nodes are read-only.")
             if any(not workspace.safe(p) for p in node.reads + node.writes):
-                raise ValueError("Choose safe relative paths.")
+                raise ValueError(f"Node · {node.id} · Choose safe relative paths.")
             if (
                 node.effort == "fixed"
                 and len(node.levels) != 1
                 or (node.effort == "inherit") == bool(node.levels)
             ):
                 raise ValueError(
-                    "Specify allowed levels for choose, one level for fixed, none for inherit."
+                    f"Node · {node.id} · Specify allowed levels for choose, one level for fixed, none for inherit."
                 )
         for a in self.nodes:
             for b in self.nodes:
@@ -96,7 +98,7 @@ class Graph(config.Schema):
                     and a.id not in parents[b.id]
                     and ownership.intersects(a.writes, b.writes)
                 ):
-                    raise ValueError(f"Parallel writes overlap at {a.id} and {b.id}. Add a dependency.")
+                    raise ValueError(f"{a.id} · {b.id} · Parallel writes overlap. Add a dependency.")
         return self
 
     @property
@@ -130,27 +132,27 @@ class Graph(config.Schema):
                     pending.extend(by_id[dep].requires)
             else:
                 return step
-        raise ValueError(f"{task} requires a full mandatory review after integration.")
+        raise permissions.PlanError(f"{task} requires a full mandatory review after integration.")
 
     def check(self, settings, policy):
         if self.id != policy.graph:
-            raise ValueError("Select the approved template.")
+            raise permissions.PlanError("Select the approved template.")
         for n in self.nodes:
             if "native" in n.owners and policy.native != "hybrid":
-                raise ValueError(f"{n.id} requires hybrid mode.")
+                raise permissions.PlanError(f"Node · {n.id} · Subagents require Hybrid mode in Policy.")
             for key in n.alternatives:
                 binding = policy.targets.get(key)
                 if not binding or n.phase not in binding.phases:
-                    raise ValueError(f"{n.id} needs a local {key} binding and phase grant.")
+                    raise permissions.PlanError(f"Node · {n.id} · {key} · {n.phase} · Check the integration and allowed phases in Policy.")
                 if binding.mode != n.effort or not set(n.levels) <= set(binding.levels):
-                    raise ValueError(f"{n.id} effort differs from local policy.")
+                    raise permissions.PlanError(f"Node · {n.id} · {key} · Match the reasoning level to the project policy.")
                 routes = [settings.routes[r] for r in policy.routes if key in settings.routes[r].members]
                 if (
                     not routes
                     or n.phase == "review"
                     and not any(set(route.members) <= set(n.alternatives) for route in routes)
                 ):
-                    raise ValueError(f"{n.id} needs an approved route and the full review team.")
+                    raise permissions.PlanError(f"Node · {n.id} · {key} · Choose an approved route and include the full team for review.")
                 for route in routes:
                     if (
                         n.phase != "implement"
@@ -160,16 +162,15 @@ class Graph(config.Schema):
                         continue
                     reviews = {step.id for step in self.reviews_for(n.id, route.members)}
                     if not reviews:
-                        raise ValueError(f"{n.id} requires a full mandatory review after integration.")
+                        raise permissions.PlanError(f"Node · {n.id} · Add a mandatory review with the full team after integration.")
                     for child in self.nodes:
                         if (
                             n.id in child.requires
                             and child.id not in reviews
                             and not reviews.intersection(child.requires)
                         ):
-                            raise ValueError(
-                                f"{child.id} must depend on the mandatory review of {n.id}. "
-                                "Integrate the patch before accepting it, then review it."
+                            raise permissions.PlanError(
+                                f"Node · {child.id} · This step must depend on the mandatory review of · {n.id}"
                             )
 
     def match(self, node, phase, workers):
@@ -186,20 +187,20 @@ class Graph(config.Schema):
                 for f in ("requires", "reads", "writes", "reviews", "outcome", "acceptance")
             )
         ):
-            raise ValueError("Node differs from the approved template.")
+            raise permissions.PlanError("Node differs from the approved template.")
 
     def dry(self, accepted=(), choices=None):
         rows = []
         choices = choices or {}
         if (set(choices) | set(accepted)) - {n.id for n in self.nodes}:
-            raise ValueError("Unknown fixture node.")
+            raise permissions.PlanError("Unknown fixture node.")
         for n in self.nodes:
             choice = choices.get(n.id)
             if choice and choice not in [*n.alternatives, *(x for x in n.owners if x != "route")]:
-                raise ValueError(f"{n.id} cannot use {choice}.")
+                raise permissions.PlanError(f"{n.id} cannot use {choice}.")
             missing = sorted(set(n.requires) - set(accepted))
             if n.id in accepted and missing:
-                raise ValueError(f"{n.id} cannot be accepted before its dependencies.")
+                raise permissions.PlanError(f"{n.id} cannot be accepted before its dependencies.")
             state = (
                 "accepted"
                 if n.id in accepted

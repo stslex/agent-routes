@@ -111,7 +111,7 @@ class Binding(config.Schema):
 class Policy(config.Schema):
     version: Literal[1]
     host: Literal["codex"]
-    mode: Literal["manual", "auto"]
+    mode: Literal["manual", "auto", "commands"]
     workflow: config.Slug | None = None
     native: Literal["hybrid", "managed"] = "managed"
     routes: list[config.Slug]
@@ -132,6 +132,8 @@ class Policy(config.Schema):
 
     @model_validator(mode="after")
     def check(self):
+        if self.mode == "commands" and (self.graph or self.workflow):
+            raise Error("Installed commands use the current task, without a fixed template or run ID.")
         if (self.mode == "manual") != bool(self.workflow):
             raise Error("Manual consent needs exactly one workflow ID. Automatic consent uses none.")
         if self.library and not self.graph:
@@ -195,7 +197,7 @@ def destinations(settings, policy, graph, project, phase=None):
                 if key not in eligible:
                     eligible.update(delegation.options(settings, project, [key]))
                 if not eligible[key]:
-                    raise Error(f"{key} needs a model list and project access. Refresh models or check Projects.")
+                    raise Error(f"{key} · Refresh the model list and check access in Projects.")
                 for model, levels in eligible[key].items():
                     yield name, key, effective(settings, policy, name, step, {key: model}), step, levels
 
@@ -208,7 +210,7 @@ def _template(project, policy):
     try:
         return process.load(project)
     except FileNotFoundError as exc:
-        raise Error("Open a saved workflow and choose Use in project.") from exc
+        raise Error("The project template is missing. Review the project policy in Workflows.") from exc
 
 
 def seal(settings, project, policy, *, resolved=None, labels=None, graph=None, approved=None):
@@ -241,13 +243,12 @@ def seal(settings, project, policy, *, resolved=None, labels=None, graph=None, a
         if pin in pins:
             continue
         item = permissions.resolve(key, target)
-        if (
-            not item.fingerprint
-            or item.issue
-            or permissions.denial(scoped, project, key, item)
-            or item.auth == "Antigravity sign-in (system keyring)"
-        ):
-            raise Error(f"{pin} needs a verifiable recipient and a current project grant.")
+        if item.auth == "Antigravity sign-in (system keyring)":
+            raise Error(f"{pin} · Antigravity system sign-in cannot verify the account for workflows. Choose a verifiable integration.")
+        reason = item.issue or permissions.denial(scoped, project, key, item)
+        if not item.fingerprint or reason:
+            reason = reason or "Unverified account. Coordination requires a verifiable recipient."
+            raise Error(f"{pin} · Could not verify the recipient or project grant. · {reason}")
         if item.budget == "ChatGPT account" and policy.targets[key].group != "chatgpt":
             raise Error("Codex and Hermes with Codex login must share group chatgpt.")
         if approved is not None:
@@ -282,18 +283,53 @@ def approve(project, policy, *, expected=None):
     return {"approved": policy.mode, "scope": SCOPE}
 
 
+def _command(settings, policy, project, name, pins):
+    key, graph = workflows.installed(name)
+    scoped = policy.model_copy(update={"graph": name, "library": key})
+    graph.check(settings, scoped)
+    # A model override in an installed command must never extend the approved
+    # destination set. The normal preview and dispatch checks still reverify it.
+    for _, member, selected, _, _ in destinations(settings, scoped, graph, project):
+        target = selected.targets[member]
+        if target.grant_id(member) not in pins:
+            raise Error(f"{member} · {target.model} · Model is outside the approved models. Check the project policy.")
+    return scoped, graph
+
+
+def _run_command(settings, policy, project, run, consent, pins, *, cache=None):
+    """Resolve the installed revision before exposing or changing a run."""
+    if not run or run["consent"] != consent:
+        raise Error("Select an installed command with routes_workflow and use its returned workflow_id.")
+    name = run["command"]
+    if cache is None:
+        cache = {}
+    if name not in cache:
+        cache[name] = _command(settings, policy, project, name, pins)
+    scoped, graph = cache[name]
+    if run["key"] != scoped.library or run["revision"] != graph.revision:
+        raise Error("This workflow changed. Start a new task with the installed command.")
+    return scoped, graph
+
+
 def _access(project, host, workflow=None, *, resolved=None, approved=None):
     if host != "codex" or not path(project).exists():
         raise Error("Codex coordination is off for this host and project.")
     data = history.read_json(path(project))
     policy = Policy.model_validate(data["policy"])
-    if data["paused"] or (workflow and policy.workflow and workflow != policy.workflow):
-        raise Error("Coordination paused or outside the approved workflow.")
+    if data["paused"]:
+        raise Error("Coordination paused. Resume it in the project policy.")
+    if workflow and policy.workflow and workflow != policy.workflow:
+        raise Error("Outside the approved workflow. Use the run ID from routes_workflow.")
     settings = config.load().saved_grants()
     graph = _template(project, policy)
-    if data["stamp"] != seal(settings, project, policy, resolved=resolved, graph=graph, approved=approved):
+    pins = resolved if resolved is not None else {}
+    if data["stamp"] != seal(settings, project, policy, resolved=pins, graph=graph, approved=approved):
         raise Error("Policy, route, recipient or grants changed. Renew local consent.")
-    return settings, policy, digest(data), graph
+    consent = digest(data)
+    if workflow and policy.mode == "commands":
+        run = ownership.load(project).get("commands", {}).get(workflow)
+        policy, graph = _run_command(settings, policy, project, run, consent, pins)
+    return settings, policy, consent, graph
 
 
 def access(project, host, workflow=None):
@@ -616,7 +652,7 @@ def check(project, journal, node, policy, summary, route, consent, task):
                 else last.get("retry_approved", False)
             )
     key, words = ownership.logical(node.outcome)
-    goal = digest(ownership.normalize(task.goal).split()) if policy.library and policy.workflow else None
+    goal = digest(ownership.normalize(task.goal).split()) if policy.library else None
     generation = ownership.check(project, journal, node, key, words, summary["inputs"], renew=renew, goal=goal)
     spent = sum(len(r["workers"]) for r in journal["attempts"] if r["workflow"] == node.workflow_id)
     reserve = view.reserve(node.reviews)
@@ -733,6 +769,7 @@ def submit(
             "revision": summary["revision"],
             "generation": generation,
             "workflow": node.workflow_id,
+            **({"command": policy.graph} if policy.library else {}),
             "task": node.task_id,
             "logical": key,
             "words": words,
@@ -866,25 +903,66 @@ def visible(run, host):
         return False
 
 
-def progress(project, host, *, light=False, workflow=None):
+def _select_run(journal, policy, graph, consent, goal, resume):
+    """Keep the command ID stable. Repeated reads of one task return the same run."""
+    if policy.workflow:
+        if resume and resume != policy.workflow:
+            raise Error("This manual policy covers a different run. Check the approved run ID.")
+        return policy.workflow
+    runs = journal.setdefault("commands", {})
+    identity = {"command": graph.id, "key": policy.library, "revision": graph.revision, "consent": consent}
+    if resume:
+        if policy.mode == "auto" and resume == graph.id:
+            return resume
+        if runs.get(resume) != identity:
+            raise Error("This run belongs to a different workflow, revision or consent. Check Runs.")
+        return resume
+    if goal is None and policy.mode == "auto":
+        return graph.id  # Existing v1 clients inspect the default automatic run.
+    words = ownership.normalize(goal or "").split()
+    if not words:
+        raise Error("Describe the task or supply the run ID to continue.")
+    run_id = "run-" + digest([identity, words])[:24]
+    runs[run_id] = identity
+    return run_id
+
+
+def progress(project, host, *, light=False, workflow=None, goal=None, run_id=None):
+    if (goal is not None or run_id) and (not workflow or goal is not None and run_id):
+        raise Error("Choose a workflow and supply either a new goal or an existing run ID.")
     with ownership.locked(project):
-        _, policy, consent, graph = _access(project, host)
-        if workflow is not None and (not policy.library or policy.graph != workflow):
-            raise Error("Approve this saved workflow in the project before calling it.")
+        pins = {}
+        settings, policy, consent, graph = _access(project, host, resolved=pins)
         journal = ownership.load(project)
         before = digest(journal)
+        if workflow is not None:
+            if policy.mode == "commands":
+                policy, graph = _command(settings, policy, project, workflow, pins)
+            elif not policy.library or policy.graph != workflow:
+                raise Error("This policy does not allow that workflow. Review Installed commands in Policy.")
+            run_id = _select_run(journal, policy, graph, consent, goal, run_id)
         ownership.reconcile(journal)
         if digest(journal) != before:
             ownership.save(project, journal)
-    run_id = (policy.workflow or workflow) if workflow is not None else None
     journal["attempts"] = [
         r for r in journal["attempts"]
         if r["consent"] == consent and (run_id is None or r["workflow"] == run_id)
     ]
-    views = {
-        name: reviews.View(project, journal, name, consent)
-        for name in {r["workflow"] for r in journal["attempts"]}
-    }
+    templates = {}
+    commands = {}
+    for name in {r["workflow"] for r in journal["attempts"]}:
+        if policy.mode == "commands" and not graph:
+            run = journal.get("commands", {}).get(name)
+            try:
+                _, templates[name] = _run_command(settings, policy, project, run, consent, pins, cache=commands)
+            except (ValueError, OSError):
+                # The local journal retains old attempts. Never expose stale
+                # commands through MCP or offer their IDs for a new delivery.
+                continue
+        else:
+            templates[name] = graph
+    journal["attempts"] = [r for r in journal["attempts"] if r["workflow"] in templates]
+    views = {name: reviews.View(project, journal, name, consent) for name in templates}
     for row in journal["attempts"]:
         if light:
             continue
@@ -914,16 +992,16 @@ def progress(project, host, *, light=False, workflow=None):
                 for w in workers
             ]
     stages = {}
-    if graph:
-        for name in {a["workflow"] for a in journal["attempts"]}:
-            current = views[name].latest
+    for name, view in views.items():
+        if template := templates[name]:
+            current = view.latest
             # Validate the historical order first. A stale or replacement review
             # changes readiness today, not the dependencies of past decisions.
             accepted = {
-                row["task"] for row in views[name].rows if row["state"] == "accepted"
+                row["task"] for row in view.rows if row["state"] == "accepted"
             }
-            stages[name] = graph.dry(accepted)["nodes"]
-            for step, node in zip(stages[name], graph.nodes, strict=True):
+            stages[name] = template.dry(accepted)["nodes"]
+            for step, node in zip(stages[name], template.nodes, strict=True):
                 if attempt := current.get(step["task"]):
                     step["state"] = attempt["state"]
                     if (
@@ -976,12 +1054,16 @@ def progress(project, host, *, light=False, workflow=None):
 
 def transition(project, host, handle, generation, owner, action, useful=None):
     with ownership.locked(project):
-        _, _, consent = access(project, host)
+        pins = {}
+        settings, policy, consent, _ = _access(project, host, resolved=pins)
         journal = ownership.load(project)
-        ownership.reconcile(journal)
         row = ownership.lookup(journal, handle, generation)
         if row["owner"] != owner or row["consent"] != consent:
             raise Error("Wrong owner or expired consent.")
+        if policy.mode == "commands":
+            run = journal.get("commands", {}).get(row["workflow"])
+            _run_command(settings, policy, project, run, consent, pins)
+        ownership.reconcile(journal)
         view = reviews.View(project, journal, row["workflow"], consent)
         if view.latest.get(row["task"]) is not row:
             raise Error("Superseded generation.")
@@ -1020,8 +1102,10 @@ def transition(project, host, handle, generation, owner, action, useful=None):
 
 
 def dry_run(project, host, graph, choices, accepted):
-    verified = {}
-    settings, policy, _, approved = _access(project, host, approved=verified)
+    verified, pins = {}, {}
+    settings, policy, _, approved = _access(project, host, approved=verified, resolved=pins)
+    if policy.mode == "commands":
+        policy, approved = _command(settings, policy, project, graph.id, pins)
     if not approved and any(s.models for s in graph.nodes):
         raise Error("Save and approve the template before checking model overrides.")
     if approved and graph.revision != approved.revision:
@@ -1062,7 +1146,7 @@ def dry_run(project, host, graph, choices, accepted):
                             if allowed:
                                 variants[model] = allowed
                         if not variants:
-                            raise Error(f"{member} needs an approved model and effort.")
+                            raise Error(f"{member} · Select an approved model and reasoning level.")
                         available[member] = variants
                         continue
                     target = scoped.targets[member]
@@ -1072,7 +1156,7 @@ def dry_run(project, host, graph, choices, accepted):
                     if binding.mode == "choose":
                         if not set(capability["selectable"]).intersection(step.levels):
                             raise Error(
-                                f"{member} needs a verified level allowed by the node. Refresh models."
+                                f"{member} · Refresh models and select a reasoning level allowed by the node."
                             )
                     else:
                         assignment(scoped, policy, route, member, step.phase, None)

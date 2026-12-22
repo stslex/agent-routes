@@ -17,6 +17,7 @@ from . import (
     history,
     hosts,
     jobs,
+    messages,
     permissions,
     presets,
     reports,
@@ -142,6 +143,8 @@ def worker_row(run, worker):
         "duration": activity.elapsed(run, worker, end),
         **run_progress(run),
     }
+    if guidance := messages.worker(worker.get("error"), worker["state"]):
+        row["guidance"] = guidance
     row["tokenSummary"] = token_summary(row.pop("tokens", None))
     return row
 
@@ -229,11 +232,11 @@ def inspect(run_id, number):
         result = history.read_json(path / "result.json")
         data.update(report=result["report"], changed=result.get("files", []))
         if run["phase"] == "review":
-            status, findings = reports.parse(result["report"])
+            status, findings, problem = reports.inspect(result["report"])
             count = len(findings)
             data["reviewSummary"] = {
                 "valid": f"{count} finding" if count == 1 else f"{count} findings",
-                "invalid": "Unstructured report · check the full text",
+                "invalid": f"Could not summarize the report · {problem}\nRead the full report below.",
                 "missing": "No review report",
             }[status]
             if findings:
@@ -316,10 +319,22 @@ class Session:
     def handle(self, request):
         action = request["action"]
         if action == "coordinate":
-            from .studio import editor
+            from . import process, studio
 
-            return json.dumps(editor(request["project"], request["operation"], json.loads(request["payload"])),
-                              indent=2, ensure_ascii=False)
+            operation = request["operation"]
+            data = json.loads(request["payload"])
+            try:
+                result = studio.editor(request["project"], operation, data)
+            except OSError as exc:
+                raise OSError(messages.workflow(operation, data, exc)) from exc
+            except (ValueError, KeyError, TypeError) as exc:
+                raise ValueError(messages.workflow(operation, data, exc)) from exc
+            if operation in ("library-save", "library-load") and result["draft"]:
+                try:
+                    process.Graph.model_validate(result["graph"])
+                except ValidationError as exc:
+                    result["issue"] = messages.workflow("draft", result, exc)
+            return json.dumps(result, indent=2, ensure_ascii=False)
         if action == "load":
             self.catalog = config.load()
             self.grants = grants.Session()
@@ -422,5 +437,5 @@ def serve():
             field = ".".join(map(str, error["loc"]))
             response = {"error": (field + " · " if field else "") + error["msg"][:280]}
         except (ValueError, KeyError, TypeError, OSError) as exc:
-            response = {"error": str(exc)[:280]}
+            response = {"error": str(exc)[:2000]}
         print(json.dumps(response, allow_nan=False), flush=True)

@@ -38,6 +38,9 @@ QtObject {
     function label(key) {
         return t(strings.labels?.[key] ?? key)
     }
+    function message(text) {
+        return text.split("\n").map(line=>line.split(" · ").map(value=>t(value)).join(" · ")).join("\n")
+    }
     function swatch(i) {
         const c = colors[i]
         return c ? (dark ? c.dark : c.light) : accent
@@ -70,7 +73,7 @@ QtObject {
     readonly property color hair: alpha(ink, .12)
     readonly property color hover: alpha(ink, .056)
     readonly property color chosen: alpha(accent, .14)
-    readonly property color error: palette.error ?? ink
+    readonly property color error: palette.error ?? (dark ? "#ffb4ab" : "#a32a25")
     readonly property string mono: "JetBrains Mono"
     function alpha(c: color, opacity: real): color {
         return Qt.rgba(c.r,c.g,c.b,opacity)

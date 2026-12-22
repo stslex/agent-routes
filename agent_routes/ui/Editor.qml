@@ -1192,7 +1192,8 @@ FocusScope {
             id: warning
             objectName: "editor-warning"
             x: 25; y: parent.height-height-77; width: parent.width-50; wrapMode: Text.Wrap
-            text: editor.issue || (editor.removing ? Skin.t("Remove %1 from your settings?").arg(editor.key) : "")
+            text: editor.issue ? Skin.message(editor.issue) : (editor.removing ? Skin.t("Remove %1 from your settings?").arg(editor.key) : "")
+            elide: Text.ElideNone
             color: Skin.error; font.pixelSize: 12
         }
         Button {

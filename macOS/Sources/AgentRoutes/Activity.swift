@@ -208,6 +208,9 @@ struct WorkerLine: View {
                 if worker.live, !worker.isQueued, let step = worker.steps.first {
                     Label([step.tool.capitalized, step.file].filter { !$0.isEmpty }.joined(separator: "  "),
                           systemImage: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                } else if !worker.live, let guidance = worker.guidance {
+                    Label(ui(guidance.title), systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.red)
                 }
             }
         }.lineLimit(1).padding(.vertical, 5).contentShape(Rectangle())
@@ -218,33 +221,29 @@ struct Inspector: View {
     let worker: Worker
     @ObservedObject var store: Store
     @State private var copied = false
+    @State private var copiedDiagnostic = false
+    @State private var stopWorker = false
     @State private var stopBatch = false
     @State private var approve = false
     private var completed: Int { store.details?.completed ?? worker.completed }
     private var count: Int { store.details?.count ?? worker.count }
+    private var canStopRun: Bool { store.snapshot.canStopRun(for: worker, count: count) }
+    private var diagnostic: String {
+        [worker.error, store.details?.issue].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    Label(worker.state.capitalized, systemImage: worker.symbol).foregroundStyle(worker.color)
+                    Label(ui(worker.state.capitalized), systemImage: worker.symbol).foregroundStyle(worker.color)
                     Spacer()
                     if !worker.isQueued { Text(worker.elapsed).monospacedDigit() }
                 }
                 if worker.isQueued {
                     Text(ui("Waiting for a worker slot.")).foregroundStyle(.secondary)
                 }
-                if let stopActionTitle = worker.stopActionTitle {
-                    HStack {
-                        Button(stopActionTitle, role: .destructive) { store.perform("stop", worker.args) }
-                        if worker.count > 1 {
-                            Button(ui("Stop Run…")) { stopBatch = true }
-                                .confirmationDialog(ui("Stop this run?"), isPresented: $stopBatch) {
-                                    Button(ui("Stop Run"), role: .destructive) { store.perform("stopRun", worker.args) }
-                                } message: {
-                                    Text(ui("This stops running workers and cancels queued tasks in this run."))
-                                }
-                        }
-                    }
+                if worker.stopActionTitle != nil || canStopRun {
+                    stopControls
                 }
                 Text(worker.task).font(.title2.weight(.semibold)).textSelection(.enabled)
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 7) {
@@ -266,7 +265,17 @@ struct Inspector: View {
                         Text(ui("Context") + "  ·  \(worker.used) / \(worker.size)").font(.caption)
                     }
                 }
-                if let message = worker.error ?? store.details?.issue { Text(message).foregroundStyle(.red).textSelection(.enabled) }
+                if worker.guidance != nil || !diagnostic.isEmpty {
+                    workerErrorCard(worker.guidance ?? .missing)
+                }
+                if worker.blockedRequestsCount > 0 {
+                    HStack(spacing: 6) {
+                        Image(systemName: "hand.raised")
+                        Text(verbatim: ui("Blocked permission requests") + " · \(worker.blockedRequestsCount)")
+                            .textSelection(.enabled)
+                    }
+                    .foregroundStyle(.orange)
+                }
                 if store.details?.locked ?? worker.locked {
                     Label(ui("Findings unlock when all reviewers finish."), systemImage: "lock").foregroundStyle(.secondary)
                 } else if store.details?.review_incomplete ?? worker.review_incomplete ?? false {
@@ -293,7 +302,7 @@ struct Inspector: View {
                     if let report = info.report {
                         Divider()
                         Text(ui("Report")).font(.headline)
-                        if let summary = info.reviewSummary { Text(summary).foregroundStyle(.secondary) }
+                        if let summary = info.reviewSummary { Text(uiMessage(summary)).foregroundStyle(.secondary) }
                         Text(verbatim: report).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                         if let patch = info.patch {
@@ -325,6 +334,103 @@ struct Inspector: View {
                     } else { Text(ui("No tool calls recorded.")).foregroundStyle(.secondary) }
                 }
             }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onChange(of: worker.live) { _, live in if !live { stopWorker = false } }
+        .onChange(of: worker.isQueued) { _, _ in stopWorker = false }
+        .onChange(of: canStopRun) { _, allowed in if !allowed { stopBatch = false } }
+        .onChange(of: diagnostic) { _, _ in copiedDiagnostic = false }
+    }
+
+    private var stopControls: some View {
+        HStack {
+            if let stopActionTitle = worker.stopActionTitle {
+                Button(ui(stopActionTitle) + "…", role: .destructive) { stopWorker = true }
+                    .confirmationDialog(
+                        ui(worker.isQueued ? "Cancel this queued task?" : "Stop this worker?"),
+                        isPresented: $stopWorker
+                    ) {
+                        Button(ui(stopActionTitle), role: .destructive) { store.perform("stop", worker.args) }
+                        Button(ui("Cancel"), role: .cancel) {}
+                    } message: {
+                        Text(ui(worker.isQueued
+                                ? "This cancels only the selected queued worker."
+                                : "This stops only the selected worker. Other workers in this run are not stopped."))
+                    }
+            }
+            if canStopRun {
+                Button(ui("Stop Run…")) { stopBatch = true }
+                    .confirmationDialog(ui("Stop this run?"), isPresented: $stopBatch) {
+                        Button(ui("Stop Run"), role: .destructive) { store.perform("stopRun", worker.args) }
+                        Button(ui("Cancel"), role: .cancel) {}
+                    } message: {
+                        Text(ui("This stops running workers and cancels queued tasks in this run."))
+                    }
+            }
+        }
+    }
+
+    private func workerErrorCard(_ guidance: WorkerErrorGuidance) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red)
+                Text(verbatim: ui(guidance.title))
+                    .font(.headline)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            let context = worker.errorContext(phaseLabel: uiLabel(worker.phase))
+            if !context.isEmpty {
+                Text(verbatim: context)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(verbatim: ui(guidance.action))
+                .font(.callout)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if !diagnostic.isEmpty {
+                Divider()
+                HStack(spacing: 10) {
+                    Text(verbatim: ui("Raw diagnostic"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(ui(copiedDiagnostic ? "Diagnostic copied" : "Copy")) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(diagnostic, forType: .string)
+                        copiedDiagnostic = true
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                    if let labelKey = guidance.actionLabelKey {
+                        Button(ui(labelKey)) { openErrorAction(guidance.destination) }
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+                    }
+                }
+                Text(verbatim: diagnostic)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(Text(verbatim: ui("Raw diagnostic") + ": " + diagnostic))
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.red.opacity(0.24)))
+    }
+
+    private func openErrorAction(_ destination: String) {
+        switch destination {
+        case "integrations": store.page = .targets
+        case "projects": store.page = .projects
+        case "settings": store.page = .preferences
+        case "refresh": Task { await store.refresh(reloadDetails: true) }
+        default: break
         }
     }
 

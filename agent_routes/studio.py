@@ -7,6 +7,7 @@ from . import (
     coordination,
     coordinator,
     delivery,
+    history,
     ownership,
     process,
     recipes,
@@ -15,10 +16,11 @@ from . import (
 
 
 def _describe(policy):
-    mode = "Automatic" if policy.mode == "auto" else "Manual · " + policy.workflow
+    mode = "Manual · " + policy.workflow if policy.workflow else policy.mode.capitalize()
     lines = [
         f"{mode} · {policy.native} · {policy.parallel} simultaneous · {policy.calls} calls per workflow",
-        "Template · " + (policy.graph or "Any valid plan"),
+        "Installed commands only, including future installations. Project limits still apply."
+        if policy.mode == "commands" else "Template · " + (policy.graph or "Any valid plan"),
         "Routes · " + (", ".join(policy.routes) or "None"),
         "Recipes · " + (", ".join(policy.recipes) or "None"),
     ]
@@ -32,8 +34,20 @@ def _describe(policy):
 
 def _inspect(project, data):
     policy = coordination.Policy.model_validate(data["policy"])
-    info = coordinator.local(project, "inspect", data["policy"])
-    if policy.graph and process.Graph.model_validate(data["graph"]).revision != info["revision"]:
+    # A legacy manual template can be approved again after switching policies.
+    # Show the fresh ID in the receipt before the user consents to it.
+    if policy.library and policy.workflow == policy.graph:
+        path = coordination.path(project)
+        current = history.read_json(path)["policy"] if path.exists() else {}
+        if current.get("library") != policy.library:
+            used = {row["workflow"] for row in ownership.load(project)["attempts"]}
+            suffix = 1
+            while policy.workflow in used:
+                suffix += 1
+                tail = f"-{suffix}"
+                policy.workflow = policy.graph[:40 - len(tail)] + tail
+    info = coordinator.local(project, "inspect", policy.model_dump())
+    if policy.graph and "graph" in data and process.Graph.model_validate(data["graph"]).revision != info["revision"]:
         raise ValueError("Save the edited template before approving this policy.")
     current = coordination.Policy.model_validate(info["current"]) if info["current"] else None
     previous = _describe(current) if current else "Off"
@@ -56,8 +70,13 @@ def _attempts(project, work):
     rows = []
     if isinstance(work, list):
         work = {"attempts": work}
+    titles = {
+        row["workflow"]: f"$workflow-{row['command']} · {row['workflow']}"
+        for row in work["attempts"] if row.get("command")
+    }
     for item in reversed(work["attempts"]):
         handle = item.get("handle") or item["id"]
+        name = item.get("workflow", "")
         state = item["state"]
         details = [handle, f"Attempt {item['generation']}"]
         if item.get("owner"):
@@ -77,7 +96,7 @@ def _attempts(project, work):
             )
         rows.append(
             {
-                "title": f"{item.get('workflow', '')} / {item.get('task', handle)} · {state}",
+                "title": f"{titles.get(name, name)} / {item.get('task', handle)} · {state}",
                 "detail": "\n".join(details),
                 "handle": handle,
                 "generation": item["generation"],
@@ -89,14 +108,16 @@ def _attempts(project, work):
             if not any(r.get("workflow") == name and r["task"] == step["task"] for r in work["attempts"]):
                 rows.append(
                     {
-                        "title": f"{name} / {step['task']} · {step['state']}",
+                        "title": f"{titles.get(name, name)} / {step['task']} · {step['state']}",
                         "detail": step.get("reason") or ", ".join(step["missing"]) or "Inputs ready",
                     }
                 )
     # Expired consent hides results but must not hide a reservation that still blocks work.
     visible = {r.get("handle") for r in rows}
     for entry in ownership.load(project)["attempts"]:
-        if entry["state"] in ownership.ACTIVE and entry["handle"] not in visible:
+        if entry["handle"] in visible:
+            continue
+        if entry["state"] in ownership.ACTIVE:
             rows.append(
                 {
                     "title": entry["handle"],
@@ -104,6 +125,13 @@ def _attempts(project, work):
                     **{k: entry[k] for k in ("handle", "state", "generation")},
                 }
             )
+        elif entry.get("command"):
+            # Keep a local history label without offering actions or delivery
+            # for a command that is no longer authorized.
+            rows.append({
+                "title": f"$workflow-{entry['command']} · {entry['workflow']} / {entry['task']}",
+                "detail": f"Archived · {entry['state']}",
+            })
     return rows
 
 
@@ -138,7 +166,7 @@ def _overview(project):
     policy = (
         state["policy"]
         or coordination.Policy(
-            version=1, host="codex", mode="manual", workflow="workflow", targets={}, groups={}, routes=[]
+            version=1, host="codex", mode="commands", targets={}, groups={}, routes=[]
         ).model_dump()
     )
     return {

@@ -1,5 +1,6 @@
 """Named library, local-only commands and consent boundaries."""
 
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -7,7 +8,17 @@ from unittest.mock import patch
 
 from test_coordination import CoordinationFixture
 
-from agent_routes import config, coordination, panel, process, server, studio, workflows
+from agent_routes import (
+    config,
+    coordination,
+    ownership,
+    panel,
+    process,
+    server,
+    studio,
+    workflows,
+    workspace,
+)
 
 
 def action(operation, data=None, project=""):
@@ -145,6 +156,23 @@ class WorkflowTests(CoordinationFixture):
         action("delete", doc)
         self.assertEqual(self.command.read_text(), "Personal skill")
 
+    def test_older_owned_command_offers_an_explicit_update(self):
+        doc = action("save", self.doc)
+        action("install", doc)
+        previous = b"Previous generated command without goal"
+        self.command.write_bytes(previous)
+        lib = workflows.read()
+        lib.items["first"].skill = hashlib.sha256(previous).hexdigest()
+        config.write_json(workflows._path(), lib.model_dump())
+        self.assertFalse(action("list")["items"][0]["installed"])
+        self.assertEqual(self.command.read_bytes(), previous)
+        with self.assertRaisesRegex(ValueError, "install"):
+            workflows.installed("first")
+        action("install", doc)
+        self.assertTrue(action("load", doc)["installed"])
+        self.assertIn("goal=<user task>", self.command.read_text())
+        self.assertEqual(workflows.installed("first")[0], doc["key"])
+
     def test_command_cleanup_and_failed_commit_rolls_back(self):
         doc = action("save", self.doc)
         with (
@@ -255,6 +283,206 @@ class WorkflowTests(CoordinationFixture):
         self.approve()
         self.assertNotEqual(coordination.access(self.project, "codex")[2], consent)
 
+    def accept_local(self):
+        self.node.owner = "self"
+        self.args.update(route="coordinator", members=None)
+        result = self.start()
+        for state in ("ready", "accepted"):
+            server.routes_decide(self.project, result["id"], result["generation"], "self", state)
+        return result
+
+    def test_installed_commands_share_grants_but_not_runs(self):
+        self.doc["graph"]["nodes"][0].update(owners=["self"], alternatives=[])
+        for slug in ("first", "second"):
+            self.doc["graph"]["id"] = slug
+            action("install", action("save", self.doc))
+        self.policy.mode = "commands"
+        coordination.approve(self.project, self.policy)
+        with self.assertRaisesRegex(ValueError, "routes_workflow"):
+            self.preview()
+        with self.assertRaisesRegex(ValueError, "Describe the task"):
+            server.routes_workflow(self.project, "first")
+        first = server.routes_workflow(self.project, "first", goal="Review the API")
+        self.node.workflow_id = first["workflow_id"]
+        result = self.accept_local()
+        other = server.routes_workflow(self.project, "second", goal="Review docs")
+        self.assertNotEqual(first["workflow_id"], other["workflow_id"])
+        self.assertEqual(other["attempts"], [])
+        self.assertEqual(other["template"]["id"], "second")
+        self.node.workflow_id = other["workflow_id"]
+        self.args["tasks"][0].goal = "Review docs"
+        self.assertTrue(self.preview())
+        again = server.routes_workflow(self.project, "first", goal=" review   THE api ")
+        resume = server.routes_workflow(self.project, "first", run_id=first["workflow_id"])
+        self.assertEqual(again, resume)
+        self.assertEqual(again["attempts"][0]["handle"], result["id"])
+        self.assertNotIn("Review the API", json.dumps(again))
+        with self.assertRaises(ValueError):
+            server.routes_workflow(self.project, "second", run_id=first["workflow_id"])
+        with self.assertRaises(ValueError):
+            server.routes_workflow(self.project, "first", run_id=first["workflow_id"], goal="other")
+        history = server.routes_workflow(self.project)
+        self.assertEqual(len(history["attempts"]), 1)
+        self.assertEqual(history["stages"][first["workflow_id"]][0]["state"], "accepted")
+        self.assertIn("$workflow-first", studio.editor(self.project, "overview", {})["runs"][0]["title"])
+        studio.editor(self.project, "revoke", {})
+        with self.assertRaises(ValueError):
+            self.preview()
+        coordination.approve(self.project, self.policy)
+        with self.assertRaises(ValueError):
+            self.preview()
+
+    def test_preview_identifies_empty_repository_and_unknown_base(self):
+        coordination.approve(self.project, self.policy)
+        self.node.owner = "self"
+        self.args.update(route="coordinator", members=None, base="missing-branch")
+        with self.assertRaisesRegex(server.ToolError, "Git base"):
+            self.preview()
+        empty = self.home / "empty"
+        empty.mkdir()
+        workspace.git(empty, "init", "--template=")
+        self.settings.projects[str(empty)] = False
+        self.settings.access[str(empty)] = ["codex"]
+        config.save(self.settings)
+        coordination.approve(str(empty), self.policy)
+        self.args.update(project=str(empty), base="HEAD")
+        with self.assertRaisesRegex(server.ToolError, "at least one commit"):
+            self.preview()
+
+    def test_denied_decision_stops_before_reading_the_journal(self):
+        coordination.approve(self.project, self.policy)
+        with patch.object(ownership, "load") as read:
+            with self.assertRaisesRegex(ValueError, "off"):
+                coordination.transition(self.project, "agy", "0" * 16, 1, "self", "ready")
+            read.assert_not_called()
+        studio.editor(self.project, "pause", {})
+        with patch.object(ownership, "load") as read:
+            with self.assertRaisesRegex(server.ToolError, "paused"):
+                server.routes_decide(self.project, "0" * 16, 1, "self", "ready")
+            read.assert_not_called()
+
+    def test_command_policy_errors_reach_the_mcp_client(self):
+        self.doc["graph"]["nodes"][0].update(owners=["native"], alternatives=[])
+        action("install", action("save", self.doc))
+        graph = process.Graph.model_validate(self.doc["graph"])
+        with self.assertRaisesRegex(server.ToolError, "coordination is off"):
+            server.routes_capabilities(self.project, "investigate")
+        self.policy.mode = "commands"
+        self.policy.native = "managed"
+        receipt = studio.editor(self.project, "review-policy", {"policy": self.policy.model_dump()})
+        self.assertIn("Installed commands only, including future installations", receipt["text"])
+        self.assertNotIn("Any valid plan", receipt["text"])
+        coordination.approve(self.project, self.policy)
+        with self.assertRaisesRegex(server.ToolError, "research.*Hybrid"):
+            server.routes_workflow(self.project, "first", goal="Investigate a task")
+        with self.assertRaisesRegex(server.ToolError, "research.*Hybrid"):
+            server.routes_check_plan(self.project, graph, {}, [])
+        self.assertFalse(self.started)
+
+    def test_command_dispatch_resume_and_history_after_uninstall(self):
+        doc = action("save", self.doc)
+        action("install", doc)
+        self.policy.mode = "commands"
+        coordination.approve(self.project, self.policy)
+        name = server.routes_workflow(self.project, "first", goal="private task")["workflow_id"]
+        self.node.workflow_id = name
+        handle = self.start()
+        self.assertEqual(self.work(handle)["state"], "done")
+        self.assertEqual(self.started, ["fixture-one"])
+        resume = server.routes_workflow(self.project, "first", run_id=name)
+        self.assertEqual(resume["attempts"][0]["state"], "ready")
+        server.routes_decide(self.project, handle["id"], handle["generation"], "route", "accepted")
+        action("delete", doc)
+        after = server.routes_workflow(self.project)
+        self.assertFalse(after["attempts"])
+        self.assertFalse(after["stages"])
+        local = studio.editor(self.project, "overview", {})
+        self.assertNotIn(name, local["workflows"])
+        self.assertIn("$workflow-first", local["runs"][0]["title"])
+        self.assertNotIn("handle", local["runs"][0])
+        with self.assertRaisesRegex(ValueError, "not found"):
+            server.routes_workflow(self.project, "first", run_id=name)
+        action("install", action("save", self.doc))
+        self.assertFalse(server.routes_workflow(self.project)["attempts"])
+
+    def test_new_revision_hides_old_attempts_and_keeps_other_commands_active(self):
+        self.doc["graph"]["nodes"][0].update(owners=["self"], alternatives=[])
+        doc = action("save", self.doc)
+        action("install", doc)
+        self.doc["graph"]["id"] = "second"
+        action("install", action("save", self.doc))
+        self.policy.mode = "commands"
+        coordination.approve(self.project, self.policy)
+        self.node.workflow_id = server.routes_workflow(self.project, "first", goal="API")["workflow_id"]
+        self.accept_local()
+        self.node.workflow_id = server.routes_workflow(self.project, "second", goal="Docs")["workflow_id"]
+        self.args["tasks"][0].goal = "Read docs"
+        handle = self.start(key="docs")
+        doc["graph"]["nodes"][0]["acceptance"] = "Verify changed API"
+        action("install", action("save", doc))
+        current = server.routes_workflow(self.project)
+        self.assertEqual([a["handle"] for a in current["attempts"]], [handle["id"]])
+        self.assertEqual(list(current["stages"]), [self.node.workflow_id])
+        action("delete", action("load", {"id": "second"}))
+        with self.assertRaisesRegex(server.ToolError, "not found"):
+            server.routes_decide(self.project, handle["id"], handle["generation"], "self", "ready")
+        self.assertIn(handle["id"], {r.get("handle") for r in studio.editor(self.project, "overview", {})["runs"]})
+
+    def test_commands_require_install_and_recheck_revision_and_model(self):
+        doc = action("save", self.doc)
+        self.policy.mode = "commands"
+        coordination.approve(self.project, self.policy)
+        with self.assertRaisesRegex(ValueError, "install"):
+            server.routes_workflow(self.project, "first")
+        action("install", doc)
+        self.node.workflow_id = server.routes_workflow(self.project, "first", goal="test")["workflow_id"]
+        preview = self.preview()
+        doc = action("save", dict(doc, name="New name"))
+        self.assertEqual(self.preview(), preview)
+        doc["graph"]["nodes"][0]["outcome"] = "New result"
+        doc = action("save", doc)
+        self.assertFalse(doc["installed"])
+        action("install", doc)
+        with self.assertRaisesRegex(server.ToolError, "changed"):
+            self.start(preview)
+        doc["graph"]["nodes"][0]["models"] = {"one": "outside"}
+        action("install", action("save", doc))
+        with self.assertRaisesRegex(ValueError, "outside the approved models"):
+            server.routes_workflow(self.project, "first", goal="test")
+        self.assertFalse(self.started)
+
+    def test_automatic_named_goal_can_start_again_but_cannot_duplicate(self):
+        self.doc["graph"]["nodes"][0].update(owners=["self"], alternatives=[])
+        action("save", self.doc)
+        self.binding["policy"].update(mode="auto", workflow=None)
+        self.approve()
+        self.node.workflow_id = server.routes_workflow(self.project, "first", goal="First")["workflow_id"]
+        self.accept_local()
+        self.node.workflow_id = server.routes_workflow(self.project, "first", goal="Second")["workflow_id"]
+        with self.assertRaisesRegex(ValueError, "Already accepted"):
+            self.preview()
+        self.args["tasks"][0].goal = "Investigate a different issue"
+        self.assertTrue(self.preview())
+
+    def test_legacy_reapproval_proposes_fresh_id_after_switch(self):
+        self.doc["graph"]["nodes"][0].update(owners=["self"], alternatives=[])
+        action("save", self.doc)
+        self.approve()
+        self.accept_local()
+        self.doc["graph"]["id"] = "second"
+        second = action("save", self.doc)
+        coordination.approve(self.project, self.policy.model_copy(update={
+            "graph": "second", "library": second["key"],
+        }))
+        self.doc["graph"]["id"] = "first"
+        receipt = studio.editor(self.project, "review-policy", self.binding)
+        self.assertEqual(receipt["proposed"]["workflow"], "first-2")
+        self.approve()
+        self.node.workflow_id = server.routes_workflow(self.project, "first")["workflow_id"]
+        self.assertEqual(self.node.workflow_id, "first-2")
+        self.args["tasks"][0].goal = "Investigate another issue"
+        self.assertTrue(self.preview())
+
     def test_named_multiple_goals_and_duplicate_protection(self):
         self.doc["graph"]["nodes"][0].update(owners=["self"], alternatives=[])
         action("save", self.doc)
@@ -287,6 +515,7 @@ class WorkflowTests(CoordinationFixture):
         self.start()
         view = server.routes_workflow(self.project, "first")
         self.assertEqual(view["workflow_id"], "first")
+        self.assertEqual(view, server.routes_workflow(self.project, "first", run_id=view["workflow_id"]))
         self.assertFalse(view["attempts"])
         self.assertFalse(view["stages"])
         self.assertEqual(

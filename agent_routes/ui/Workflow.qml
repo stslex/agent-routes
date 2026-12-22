@@ -17,7 +17,6 @@ C.Popup {
     padding: 14
     background: Rectangle { radius: 15; color: Skin.base; border.color: Skin.hair }
     readonly property string savedID: library.current?.id || ""
-    readonly property string savedKey: library.ready ? library.current.key : ""
     property bool browsing: true
     property bool returning: false
     property var document: blank()
@@ -146,7 +145,9 @@ C.Popup {
         if(key==="phase" && value!=="review") n.reviews=null
         if(key==="reviews" && value && !n.requires.includes(value)) n.requires.push(value)
         if(key==="requires" && !value.includes(n.reviews)) n.reviews=null
-        if(key==="owners" && !value.includes("route")) n.alternatives=[]
+        if(key==="owners" && !value.includes("route")) {
+            n.alternatives=[]; n.effort="inherit"; n.levels=[]
+        }
         if(n.models) {
             for(const k of Object.keys(n.models)) if(!n.alternatives.includes(k)) delete n.models[k]
             if(!Object.keys(n.models).length) delete n.models
@@ -187,7 +188,7 @@ C.Popup {
             if(project!==view.root || !view.opened) return
             if(response.error) {
                 if(operation==="delivery-panel") view.deliveryReady(null)
-                view.report(response.error,true)
+                view.report(Skin.message(response.error),true)
                 return
             }
             const result=JSON.parse(response.value)
@@ -201,18 +202,21 @@ C.Popup {
         }
     }
     function call(op,body) {
-        const result=app.bridge.coordinate(root,op,typeof body==="string" ? body : JSON.stringify(body || {}))
-        if (result.error) { report(Skin.t(result.error),true); return null }
+        const global=op.startsWith("library-") || ["structure","export","demo","transfer"].includes(op)
+        const result=app.bridge.coordinate(global ? "" : root,op,typeof body==="string" ? body : JSON.stringify(body || {}))
+        if (result.error) { report(Skin.message(result.error),true); return null }
         return JSON.parse(result.value)
     }
     function refresh(resetPolicy=false) {
         deliveryReady(null)
         inspection=null
+        if(resetPolicy || simulation?.bound_to_policy) simulation=null
         listings=app.bridge.modelOptions()
         overview=root ? (call("overview") || ({})) : ({})
         if(resetPolicy || !policy) policy=overview.policy || null
     }
     function resetDocument(doc) {
+        root=""; policy=null; overview={}
         past=[]; future=[]; inspection=null
         show(doc)
         choices={}; accepted=[]; simulation=null
@@ -240,10 +244,7 @@ C.Popup {
         app.workflowSettings(group,key)
     }
     onClosed: deliveryReady(null)
-    onAboutToShow: {
-        const keys=Object.keys(app.cfg.projects)
-        if(!keys.includes(root)) root=keys[0] || ""
-    }
+    onAboutToShow: if(!returning || !Object.keys(app.cfg.projects).includes(root)) root=""
     onOpened: {
         if(!returning) {
             library.replace(blank())
@@ -254,7 +255,6 @@ C.Popup {
     }
     onRootChanged: {
         // Destroy project-bound forms, including any pending recipe action.
-        if(tab>=2 && tab<=4) tab=0
         report("")
         policy=null; overview={}; inspection=null; simulation=null
         if(opened) refresh(true)
@@ -297,20 +297,7 @@ C.Popup {
             Button { text:Skin.t("Close"); onClicked:library.guard(()=>view.close()) }
         }
         RowLayout {
-            visible:!view.browsing
-            Type {text:Skin.t("Run in");color:Skin.quiet}
-            Select {
-                id:project; objectName:"workflow-project"
-                Layout.fillWidth:true; Layout.minimumWidth:125
-                emptyText:Skin.t("Register a root in Projects")
-                model:Object.keys(view.app.cfg.projects)
-                currentIndex:model.indexOf(view.root)
-                onActivated:i=>view.root=model[i]
-            }
-            Button {
-                objectName:"workflow-bind"; visible:library.ready; enabled:!!view.policy && !!view.root
-                text:Skin.t("Use in project"); onClicked:library.useInProject()
-            }
+            visible:!view.browsing && view.tab===0
             Button {
                 objectName:"workflow-install"; visible:library.ready
                 text:Skin.t(library.current?.installed ? "Copy command" : "Install command")
@@ -318,7 +305,7 @@ C.Popup {
             }
             Type {
                 visible:!library.ready
-                text:Skin.t(library.current?.draft ? "Complete the draft and check the plan." : "You can save without a project.")
+                text:Skin.t(library.current?.draft ? "Complete the draft and check the plan." : "Save the workflow to install its command.")
                 color:Skin.quiet
             }
         }
@@ -337,13 +324,25 @@ C.Popup {
             }
             Item { Layout.fillWidth:true }
             Type {
+                visible:view.tab>=2 && view.tab<=4 && !!view.root
                 Layout.maximumWidth:Math.max(80,view.width-548)
-                text:"Codex  ·  "+Skin.label(view.overview.status || "off")
+                text:"Codex  ·  "+Skin.message(Skin.label(view.overview.status || "off"))
                 showFull:true; color:Skin.quiet
             }
         }
+        RowLayout {
+            visible:!view.browsing && view.tab>=2 && view.tab<=4
+            Type {text:Skin.t("Project access"); color:Skin.quiet}
+            Select {
+                objectName:"workflow-access-project"
+                Layout.fillWidth:true
+                model:[Skin.t("Choose a root")].concat(Object.keys(view.app.cfg.projects).sort())
+                currentIndex:view.root ? model.indexOf(view.root) : 0
+                onActivated:i=>view.root=i>0 ? model[i] : ""
+            }
+        }
         WorkNote {
-            visible:!view.browsing
+            visible:!view.browsing && view.tab===2
             text:Skin.t("Workers read the full filtered tree, including untracked files. Paths limit patches only. Codex login shares ChatGPT quota. Native control relies on host instructions.")
         }
         RowLayout {
@@ -366,15 +365,40 @@ C.Popup {
         Loader {
             Layout.fillWidth:true; Layout.fillHeight:true
             visible:active; active:!view.browsing && view.tab!==0
+            // Drop project-specific selection, confirmations and pending recipes.
+            id: toolLoader
+            Connections {
+                target: view
+                function onRootChanged() {
+                    if(view.tab>=2 && view.tab<=4) {
+                        toolLoader.sourceComponent=null
+                        toolLoader.sourceComponent=Qt.binding(()=>view.tab===2 ? policyPage : toolsPage)
+                    }
+                }
+            }
             sourceComponent: view.tab===2 ? policyPage : toolsPage
         }
         Component { id:policyPage; WorkflowPolicy { view:view } }
         Component { id:toolsPage; WorkflowTools { view:view } }
-        WorkNote {
-            objectName:"workflow-feedback"
-            visible:!!text; maximumLineCount:4
-            text:view.feedback
-            color:view.failure ? Skin.error : Skin.accent
+        RowLayout {
+            visible:!!view.feedback
+            Layout.fillWidth:true
+            C.ScrollView {
+                id:messageArea
+                Layout.fillWidth:true
+                Layout.preferredHeight:Math.min(116, message.implicitHeight)
+                clip:true; contentWidth:availableWidth
+                C.TextArea {
+                    id:message; objectName:"workflow-feedback"
+                    text:view.feedback; readOnly:true; selectByMouse:true
+                    textFormat:TextEdit.PlainText; wrapMode:TextEdit.Wrap
+                    color:view.failure ? Skin.error : Skin.accent
+                    background:Rectangle { radius:6; color:view.failure ? Skin.alpha(Skin.error,.08) : "transparent" }
+                    onTextChanged:cursorPosition=0
+                }
+            }
+            Button { visible:view.failure; text:Skin.t("Copy"); onClicked:view.app.bridge.copyTemplate(view.feedback) }
+            Button { visible:view.failure; text:Skin.t("Dismiss"); onClicked:view.report("") }
         }
     }
 }

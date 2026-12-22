@@ -607,7 +607,7 @@ def result(run_id, worker, offset=0, *, compact=False):
         return {
             "worker": worker, "name": state["name"], "state": state["state"],
             "details": {"run_id": run_id, "worker": worker, "offset": 0, "compact": False},
-            "snapshot": run.get("snapshot"), **summary, **reports.summarize(report),
+            "snapshot": run.get("snapshot"), **summary, **reports.summarize(report, explain=True),
         }
     response = read_json(path / "result.json")
     body = response["report"]

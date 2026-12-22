@@ -80,7 +80,8 @@ Item {
                         onClicked: {
                             const name = host.modelData.name
                             const error = hosts.app.bridge.installHost(host.modelData.id)
-                            hosts.app.notify(error || ("Installed in " + name + ". Open a new chat."))
+                            if (error) hosts.app.showError("Could not install MCP", name, error)
+                            else hosts.app.notify("Installed in " + name + ". Open a new chat.")
                         }
                     }
                     Type {
