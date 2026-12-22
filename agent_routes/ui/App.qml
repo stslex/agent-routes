@@ -8,7 +8,7 @@ Rectangle {
     property int page: 0
     readonly property var cfg: bridge.catalog
     property var listings: ({})
-    property var refreshing: ({})
+    readonly property var refreshing: bridge.optionsLoading
     function copyId(key, reserved) {
         for (let i = 2; ; ++i) {
             const suffix = "-" + i
@@ -17,17 +17,11 @@ Rectangle {
         }
     }
     function refreshOptions(key) {
-        if (refreshing[key] || !cfg.targets[key]) return
-        refreshing = Object.assign({}, refreshing, {[key]: true})
-        bridge.refreshOptions(key)
+        if (cfg.targets[key] && refreshing[key] !== true) bridge.refreshOptions(key)
     }
     Connections {
         target: root.bridge
-        function onCatalogChanged() { root.refreshing = ({}) }
         function onModelOptionsReady(key, result) {
-            const pending = Object.assign({}, root.refreshing)
-            delete pending[key]
-            root.refreshing = pending
             if (!result.choices)
                 result = Object.assign({}, root.listings[key], {reason: "Could not refresh model choices."})
             root.listings = Object.assign({}, root.listings, {[key]: result})

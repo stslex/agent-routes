@@ -55,6 +55,33 @@ class ModelDiscoveryTest(unittest.TestCase):
             self.assertEqual(codex.await_count, 2)
             agy.assert_not_called()
 
+    def test_member_probe_preserves_fresh_cache_on_failure_and_respects_newer_refresh(self):
+        target = config.Target(name="Account", kind="codex")
+        settings = config.Settings(routes={}, targets={"one": target})
+        old = models._choice("old", "listing", levels=["medium"])
+        new = models._choice("new", "listing", levels=["high"])
+        with patch.object(models, "_codex", side_effect=[[old], []]):
+            models.discover("codex", refresh=True)
+            failed = models.catalog(settings, refresh="one")["one"]
+            self.assertTrue(failed["reason"])
+            self.assertIn(old, failed["choices"])
+            self.assertEqual(models.discover("codex")["cache"], "fresh")
+
+        read = models._read
+
+        def delayed(*args, **kwargs):
+            if not kwargs["refresh"]:
+                return read(*args, **kwargs)
+            with patch.object(models, "_read", return_value={"choices": [new], "reason": ""}):
+                models.discover("codex", refresh=True)
+            return {"choices": [old], "reason": ""}
+
+        with patch.object(models, "_read", side_effect=delayed):
+            choices = models.catalog(settings, refresh="one")["one"]["choices"]
+        self.assertIn(new, choices)
+        self.assertNotIn(old, choices)
+        self.assertIn(new, models.discover("codex")["choices"])
+
     def test_codex_local_hints_before_first_refresh_are_not_evidence(self):
         root = clients.codex_home()
         auth = root / "auth.json"

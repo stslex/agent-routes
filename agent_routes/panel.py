@@ -1,6 +1,7 @@
 """Desktop operations shared by the Qt and Swift front ends."""
 
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -168,7 +169,11 @@ def save(settings, group, key, operation, data, original=None):
             raise ValueError("Check the integration ID and reopen this route.")
         targets = settings.targets.copy()
         for new, source in copies.items():
-            if new in targets or new not in data["members"] or not isinstance(source, str) or source not in settings.targets:
+            if (
+                not isinstance(new, str) or not re.fullmatch(config.SLUG, new)
+                or new in targets or new not in data["members"]
+                or not isinstance(source, str) or source not in settings.targets
+            ):
                 raise ValueError("Check the integration ID and reopen this route.")
             targets[new] = settings.targets[source].model_copy(deep=True)
         settings = settings.model_copy(update={"targets": targets})

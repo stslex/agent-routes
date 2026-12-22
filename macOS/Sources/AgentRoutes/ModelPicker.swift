@@ -37,24 +37,55 @@ struct ModelDiscovery: Decodable, Equatable {
 @MainActor
 final class MemberListings: ObservableObject {
     @Published var rows = [String: ModelDiscovery]()
-    @Published private(set) var pending = Set<String>()
+    private struct Context: Hashable {
+        let session: UUID
+        let kind, profile: String
+        let codexLogin, googleLogin: Bool
+
+        init(_ target: Integration, session: UUID) {
+            self.session = session
+            kind = target.kind
+            profile = target.kind == "hermes" ? target.profile : "default"
+            codexLogin = target.codex_login == true
+            googleLogin = target.google_login == true
+        }
+    }
+
+    @Published private var requests = [Context: Set<String>]()
+    var pending: Set<String> { Set(requests.values.joined()) }
 
     func refresh(_ key: String, store: Store) {
-        guard let target = store.catalog.targets[key], !pending.contains(key) else { return }
-        let keys = Set(store.catalog.targets.compactMap { id, other in
-            other.kind == target.kind && (target.kind != "hermes" || other.profile == target.profile)
-                && other.codex_login == target.codex_login && other.google_login == target.google_login ? id : nil
+        guard let session = store.session, let target = store.catalog.targets[key] else { return }
+        let context = Context(target, session: session)
+        if requests[context] != nil {
+            requests[context]?.insert(key)
+            return
+        }
+        let saved = store.catalog.targets
+        requests[context] = Set(saved.keys.filter { id in
+            saved[id].map { Context($0, session: session) == context } == true
         })
-        pending.formUnion(keys)
         Task {
-            defer { pending.subtract(keys) }
+            defer { requests[context] = nil }
+            guard store.session == session else { return }
             do {
                 let fresh = try await store.memberOptions(key)
+                guard store.session == session else { return }
                 rows.merge(fresh) { _, new in new }
+                // A copy saved during discovery can join its source's request.
+                for id in requests[context] ?? [] where saved[id] == nil {
+                    if let copy = store.catalog.targets[id],
+                       let source = fresh.keys.first(where: { saved[$0] == copy }) {
+                        rows[id] = fresh[source]
+                    }
+                }
             } catch is CancellationError {
                 return
             } catch {
-                for id in keys {
+                guard store.session == session else { return }
+                for id in requests[context] ?? [] {
+                    guard let current = store.catalog.targets[id],
+                          Context(current, session: session) == context else { continue }
                     rows[id] = ModelDiscovery(choices: rows[id]?.choices ?? [], reason: "Could not refresh model choices.")
                 }
             }

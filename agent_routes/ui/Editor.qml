@@ -15,7 +15,7 @@ FocusScope {
     property var memberModels: ({})
     property var copies: ({})
     readonly property var listings: app.listings
-    function sourceFor(id) { return copies[id] || id }
+    function sourceFor(id) { return typeof copies[id] === "string" ? copies[id] : id }
     function routeTarget(id) { return cfg.targets[sourceFor(id)] }
     function duplicateMember(id) {
         const source = sourceFor(id)

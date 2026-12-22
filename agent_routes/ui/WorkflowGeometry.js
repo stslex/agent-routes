@@ -387,7 +387,7 @@ function gridRoute(grid, a, b) {
 
 // Both renderers consume the same sampled quadratic bends. Keep the original
 // waypoints for routing and never cut across a card inside a tight corner.
-function rounded(points, obstacles, ignored) {
+function rounded(points, obstacles, ignored, entry) {
     if (points.length < 3) return points
     const path = [points[0]]
     for (let i = 1; i < points.length - 1; ++i) {
@@ -398,8 +398,9 @@ function rounded(points, obstacles, ignored) {
         // approach straight under the arrowhead. Interior bends share a span.
         const span = Math.min(72, Math.abs(dx || ex) / 2)
         const depth = Math.abs(dy || ey)
-        const atPort = (i === 1 && dy) || (i === points.length - 2 && ey)
-        const rise = Math.min(24, atPort ? Math.max(depth / 2, depth - 9) : depth / 2)
+        const atInput = i === points.length - 2 && ey
+        const rise = Math.min(24, atInput ? Math.max(0, depth - entry * .9375)
+            : i === 1 && dy ? Math.max(depth / 2, depth - 9) : depth / 2)
         if (!span || !rise) {
             path.push(points[i])
             continue
@@ -450,7 +451,7 @@ function shape(points, horizontal, entry, obstacles, ignored) {
         const x = horizontal ? p[1] : p[0], y = horizontal ? p[0] : p[1]
         return typeof Qt === "undefined" ? [x, y] : Qt.point(x, y)
     }
-    return { points: simplified.map(project), curve: rounded(simplified, obstacles, ignored).map(project),
+    return { points: simplified.map(project), curve: rounded(simplified, obstacles, ignored, entry).map(project),
         arrow: arrow.map(project) }
 }
 

@@ -9,7 +9,7 @@ Rectangle {
     readonly property string sourceId: routeEditor.sourceFor(memberId)
     readonly property var target: routeEditor.routeTarget(memberId)
     readonly property var listing: routeEditor.listings[sourceId]
-    readonly property bool loading: !!routeEditor.app.refreshing[sourceId]
+    readonly property bool loading: routeEditor.app.refreshing[sourceId] === true
     readonly property string pinnedModel: routeEditor.memberModels[memberId] || ""
     readonly property var modelChoices: (listing?.choices || []).filter(choice => !!choice.id)
     readonly property bool usesHost: routeEditor.memberUsesHost(memberId)

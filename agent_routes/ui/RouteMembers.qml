@@ -134,7 +134,7 @@ Column {
                         }
                         Type {
                             width: parent.width
-                            text: section.routeEditor.app.refreshing[section.routeEditor.sourceFor(row.modelData)]
+                            text: section.routeEditor.app.refreshing[section.routeEditor.sourceFor(row.modelData)] === true
                                 ? Skin.t("Refreshing models…") : section.summary(row.modelData)
                             color: Skin.quiet; font.pixelSize: 11; showFull: true
                         }

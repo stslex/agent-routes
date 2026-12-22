@@ -7,6 +7,7 @@ import re
 import signal
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 from contextlib import suppress
@@ -183,6 +184,7 @@ def _read(kind, *, profile="default", codex_login=False, google_login=False, ref
 
 
 TTL = 3600
+_cache_write = threading.Lock()
 
 
 def _identity(path):
@@ -257,12 +259,13 @@ def _codex_hints():
         return
 
 
-def discover(kind, *, profile="default", codex_login=False, google_login=False, refresh=False):
+def discover(kind, *, profile="default", codex_login=False, google_login=False, refresh=False, automatic=False):
     """Reuse the last explicit listing across editors. Local files are always read directly."""
     opts = {"profile": profile, "codex_login": codex_login, "google_login": google_login}
     if kind not in ("agy", "codex") and not codex_login:
         return _read(kind, **opts, refresh=refresh)
     path = _listing_path(kind, **opts)
+    before = _identity(path) if automatic else None
     result = _read(kind, **opts, refresh=refresh)
     if path != _listing_path(kind, **opts):
         return {"choices": [], "reason": "Login or client changed. Reopen the model list."}
@@ -270,15 +273,20 @@ def discover(kind, *, profile="default", codex_login=False, google_login=False, 
     if refresh:
         listing = [r for r in result["choices"] if r["source"] in ("listing", "confirmed")]
         success = bool(listing and not result["reason"])
-        if success or cached:
-            try:
-                config.write_json(path, {"time": time.time() if success else -1,
-                                         "rows": listing if success else cached})
-            except OSError:
-                result["reason"] = "Could not save the model cache."
+        with _cache_write:
+            # An explicit refresh may have finished while an earlier add was in flight.
+            if automatic and before != _identity(path):
+                return discover(kind, **opts)
+            if success or (cached and not automatic):
+                try:
+                    config.write_json(path, {"time": time.time() if success else -1,
+                                             "rows": listing if success else cached})
+                except OSError:
+                    result["reason"] = "Could not save the model cache."
         if success:
             return {**result, "cache": "refreshed"}
-        state = "expired"
+        if not automatic:
+            state = "expired"
     if not cached:
         if kind == "codex" or codex_login:
             choices = {row["id"]: row for row in result["choices"]}
@@ -390,7 +398,8 @@ def editor_choices(settings, listing, kind, profile, codex_login, google_login, 
 
 def listing_for(context, *, refresh):
     kind, profile, codex_login, google_login = context
-    return discover(kind, profile=profile, codex_login=codex_login, google_login=google_login, refresh=refresh)
+    return discover(kind, profile=profile, codex_login=codex_login, google_login=google_login,
+                    refresh=refresh, automatic=refresh)
 
 
 def context_options(settings, context, listing):

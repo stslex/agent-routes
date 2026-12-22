@@ -51,7 +51,7 @@ ColumnLayout {
     }
     WorkNote {
         visible: !group.forPolicy && group.included && !!text
-        text: group.view.app.refreshing[group.key] ? Skin.t("Refreshing models…")
+        text: group.view.app.refreshing[group.key] === true ? Skin.t("Refreshing models…")
             : Skin.t(group.view.listings[group.key]?.reason || "")
     }
     ModelOptions {

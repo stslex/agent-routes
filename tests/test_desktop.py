@@ -57,6 +57,9 @@ class PreferencesSaveTest(unittest.TestCase):
             panel.save(self.settings, "routes", "copies", "add", dict(draft, limit=0))
         with self.assertRaises(ValueError):
             panel.save(self.settings, "routes", "copies", "add", dict(draft, copies={"neon": "glm"}))
+        with self.assertRaises(ValueError):
+            panel.save(self.settings, "routes", "copies", "add",
+                       dict(draft, members=[" glm "], copies={" glm ": "neon"}))
         self.assertEqual(config.load(), self.settings)
         saved = panel.save(self.settings, "routes", "copies", "add", draft)
         self.assertEqual(saved.targets["neon-2"], saved.targets["neon"])
@@ -323,6 +326,7 @@ class PanelTest(unittest.TestCase):
                 self.panel.settings = self.panel.settings.model_copy(deep=True)
                 self.panel.settings.targets["other"] = config.Target(name="Other", kind="hermes")
                 self.panel.catalogChanged.emit()
+                self.assertEqual(set(self.qml_value(self.root, "refreshing")), {"first", "second"})
             finally:
                 release.set()
             for _ in range(100):
@@ -342,10 +346,16 @@ class PanelTest(unittest.TestCase):
         self.panel.resize(1020, 795)
         settings = self.panel.settings
         settings.targets["glm-2"] = config.Target(kind="hermes", name="Reserved")
+        settings.targets["constructor"] = config.Target(kind="hermes", name="Valid ID")
         config.save(settings)
         self.panel.catalogChanged.emit()
         self.click("nav-routes")
         self.root.edit("work-glm")
+        self.editor.toggle("constructor")
+        self.editor.duplicateMember("constructor")
+        self.assertIn("constructor-2", self.qml_value(self.editor, "members"))
+        self.editor.toggle("constructor-2")
+        self.editor.toggle("constructor")
         self.click_in_form("member-copy-glm")
         QTest.qWait(60)
         self.assertEqual(self.qml_value(self.editor, "members"), ["glm", "glm-3"])

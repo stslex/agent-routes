@@ -127,6 +127,12 @@ class WorkflowGeometryTest(unittest.TestCase):
                     self.assertNotIn(corner, curve)
             self.assert_clear_connections(scene, horizontal)
 
+    def test_last_bend_stays_clear_of_the_arrowhead(self):
+        scene = self.geometry(["a", "b"], [("a", "b")], {"a": [32, 32], "b": [304, 32]})
+        edge = scene["links"][0]
+        self.assertEqual(edge["curve"][-2][0], edge["curve"][-1][0])
+        self.assertLessEqual(edge["curve"][-2][1], edge["arrow"][0][1])
+
     def test_reversed_children_follow_their_parents_without_crossing(self):
         for horizontal in (False, True):
             scene = self.geometry(["a", "b", "second", "first"], [("a", "first"), ("b", "second")],

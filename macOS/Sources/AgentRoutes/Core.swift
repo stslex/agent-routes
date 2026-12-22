@@ -458,7 +458,8 @@ actor Engine {
         let token = UUID()
         let saved: Catalog = try call("load", session: token)
         guard saved.targets[key] == catalog.targets[key] else { throw CancellationError() }
-        return try call("modelOptions", ["refresh": key], session: token)
+        let rows: [String: ModelDiscovery] = try call("modelOptions", ["refresh": key], session: token)
+        return rows.filter { id, _ in saved.targets[id] == catalog.targets[id] }
     }
 
     private func exchange<T: Decodable>(_ request: Data) throws -> Result<T, Problem> {
