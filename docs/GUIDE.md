@@ -9,6 +9,27 @@ See the [quick start](../README.md) for your first review or the [macOS guide](M
 - [Review workflows](#choose-a-review-workflow) · [Move presets](#move-a-route-between-linux-and-macos) · [Rename commands](#rename-a-route-or-integration)
 - [Activity and MCP tools](#monitor-and-control) · [Retry a worker](#retry-one-worker) · [Usage and findings](#inspect-local-usage-and-review-quality) · [Privacy](#boundaries)
 
+## Setup assistant
+
+The assistant opens once when you first show the dashboard. Starting the tray in the background leaves it for later. Choose **Not now** to dismiss it. Reopen it from **Preferences → Setup assistant** on Linux or **Settings → Open setup assistant** on macOS.
+
+Choose the client that will lead the work, or leave **Help me choose** selected. The host list shows local Agent Routes MCP registration. Verify live tools in a new chat after registering a client.
+
+| Choose | What the prompt asks your AI to do |
+|---|---|
+| Set up Agent Routes | Check the installation and access, suggest a minimal setup and walk through a first preview. |
+| Add routes and integrations | Recommend models, roles, review rules and budgets based on your accounts and tasks. |
+| Check a workflow | Draft a workflow or inspect an existing one. Check dependencies, permissions and review steps without starting it. |
+| Connect MCP hosts | Compare local registration with tools available in chat and recommend servers from your allowed list. |
+
+**Include local summary** adds host states, configuration counts and access settings. Select a saved project to include its grant status for the chosen host and its saved coordination mode. Its path stays in the picker. Workflow prompts also include counts of drafts and installed commands. Turn the summary off for a generic prompt with just your chosen task and host.
+
+If Agent Routes cannot read the settings file, the assistant still offers generic prompts with the summary disabled. Choose **Set up Agent Routes** and describe the problem in your own words. After repairing the settings, reload them on macOS or restart the Linux panel.
+
+Edit the text before copying. For example, add “I want a read-only review of a Python project. I can use one work account and up to two parallel workers.” For an MCP check you can add a list of approved server names. Keep credentials and private files out of the chat.
+
+**Copy prompt** copies the edited text to the clipboard. Paste it into the chat you trust. Generating a prompt makes no provider request, installs no software and changes no project permissions. Review proposed changes and confirm any paid or external action separately.
+
 ## Starter routes
 
 A fresh configuration contains the following editable examples. Check your saved members and model settings before using a command.

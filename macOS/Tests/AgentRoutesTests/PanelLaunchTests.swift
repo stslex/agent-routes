@@ -18,7 +18,8 @@ final class PanelLaunchTests: XCTestCase {
 
         let panel = Process()
         panel.executableURL = URL(fileURLWithPath: app).appendingPathComponent("Contents/MacOS/AgentRoutes")
-        panel.arguments = ["--tray", "-automatic", "NO"]
+        // This test counts windows after a reveal, so run as a returning user.
+        panel.arguments = ["--tray", "-automatic", "NO", "-setupAssistantSeen", "YES"]
         panel.environment = [
             "HOME": home.path, "PATH": "/usr/bin:/bin", "XDG_STATE_HOME": home.appendingPathComponent("state").path,
             "XDG_CONFIG_HOME": home.appendingPathComponent("config").path

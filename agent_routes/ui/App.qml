@@ -76,6 +76,8 @@ Rectangle {
     }
     Workflow { id: workflow; app: root }
     function openWorkflow() { workflow.open() }
+    SetupAssistant { id: setup; app: root }
+    function openSetup() { setup.open() }
     property bool returnToWorkflow:false
     function workflowSettings(group,key) {
         workflow.close()

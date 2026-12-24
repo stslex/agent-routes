@@ -244,6 +244,26 @@ extension PanelGeometryTests {
             XCTAssertEqual(list.convert(list.rect(ofRow: settingsRow), to: nil), settingsFrame, page.rawValue)
             if page == .preferences { XCTAssertEqual(list.selectedRow, settingsRow) }
         }
+        step("present setup assistant")
+        let suite = "SetupPresentation-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertNil(window.attachedSheet)
+        store.showSetupAssistant(automatically: true, defaults: defaults)
+        for _ in 0..<100 {
+            if window.attachedSheet?.isVisible == true { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertEqual(window.attachedSheet?.isVisible, true)
+        store.showsSetupAssistant = false
+        for _ in 0..<100 {
+            if window.attachedSheet == nil { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertNil(window.attachedSheet)
+        store.showSetupAssistant(automatically: true, defaults: defaults)
+        XCTAssertFalse(store.showsSetupAssistant)
+        XCTAssertEqual(window.frame, original)
         step("close window")
     }
 

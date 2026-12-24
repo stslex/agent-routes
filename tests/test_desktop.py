@@ -106,6 +106,8 @@ class PanelTest(unittest.TestCase):
         config.save(settings)
         self.app = QApplication.instance() or QApplication([])
         self.panel = Panel()
+        # Normal navigation tests start as a returning user.
+        self.panel._appearance.setValue("setupAssistantSeen", True)
         self.panel.show()
         self.addCleanup(self.close_panel)
         self.root = self.panel.view.rootObject()
@@ -478,6 +480,129 @@ class PanelTest(unittest.TestCase):
         self.panel.setOwnerColor("target:gemini", -1)
         self.assertEqual(index("claude"), 3)
         self.assertEqual(self.panel.ownerColors, {})
+
+    def test_setup_only_on_first_visible_panel_and_reopen_from_preferences(self):
+        from PySide6.QtCore import QObject, Qt
+        from PySide6.QtTest import QTest
+
+        from agent_routes.desktop import Panel
+
+        self.panel.hide()
+        self.panel._appearance.remove("setupAssistantSeen")
+        before = config.CONFIG.read_bytes()
+        with patch("agent_routes.hosts.detect", return_value=[]) as detect:
+            first = Panel()
+            self.addCleanup(first.deleteLater)
+            self.addCleanup(first.hide)
+            popup = first.view.rootObject().findChild(QObject, "setup-assistant")
+            self.assertFalse(popup.property("visible"))
+            detect.assert_not_called()
+            first.show()
+            QTest.qWait(60)
+            self.assertTrue(popup.property("opened"))
+            detect.assert_called_once()
+            QTest.keyClick(first.view, Qt.Key_Escape)
+            QTest.qWait(40)
+            self.assertFalse(popup.property("visible"))
+            first.hide()
+            first.show()
+            self.assertFalse(popup.property("visible"))
+            first.hide()
+            self.panel.show()
+            self.assertTrue(self.panel._appearance.value("setupAssistantSeen", type=bool))
+            second = self.root.findChild(QObject, "setup-assistant")
+            self.assertFalse(second.property("visible"))
+            self.click("nav-preferences")
+            self.click("setup-open")
+            self.assertTrue(second.property("opened"))
+            second.close()
+        self.assertEqual(config.CONFIG.read_bytes(), before)
+
+    def test_setup_recovery_keeps_damaged_config_out_of_editor(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+
+        from agent_routes.desktop import Panel
+
+        self.panel.hide()
+        config.CONFIG.write_text("{broken")
+        recovery = Panel()
+        self.addCleanup(recovery.deleteLater)
+        self.addCleanup(recovery.hide)
+        recovery.show()
+        root = recovery.view.rootObject()
+        self.assertIsNone(root.findChild(QObject, "editor"))
+        root.openSetup()
+        QTest.qWait(50)
+        popup = root.findChild(QObject, "setup-assistant")
+        content = popup.property("contentItem")
+        summary = self.find_item("setup-summary", content)
+        self.assertFalse(summary.property("checked"))
+        self.assertFalse(summary.isEnabled())
+        self.find_item("setup-setup", content).click()
+        self.app.processEvents()
+        prompt = self.find_item("setup-prompt", content).property("text")
+        self.assertIn("agent-routes doctor", prompt)
+        self.assertNotIn("Local summary", prompt)
+        self.assertEqual(config.CONFIG.read_text(), "{broken")
+
+    def test_setup_edits_and_copies_only_the_selected_prompt(self):
+        from PySide6.QtCore import QObject, QPointF, Qt
+        from PySide6.QtTest import QTest
+
+        self.panel.settings.projects[str(self.home)] = False
+        config.save(self.panel.settings)
+        before = config.CONFIG.read_bytes()
+        self.panel.resize(870, 540)
+        self.root.setProperty("page", 4)
+        self.app.clipboard().setText("untouched")
+        self.click("setup-open")
+        popup = self.root.findChild(QObject, "setup-assistant")
+        content = popup.property("contentItem")
+
+        def find(name):
+            return self.find_item("setup-" + name, content)
+
+        def press(name):
+            QTest.qWait(50)
+            button = find(name)
+            self.assertTrue(button.isVisible() and button.isEnabled(), name)
+            pos = button.mapToScene(QPointF(button.width() / 2, button.height() / 2))
+            QTest.mouseClick(self.panel.view, Qt.LeftButton, Qt.NoModifier, pos.toPoint())
+            self.app.processEvents()
+
+        self.assertEqual(find("host").property("displayText"), "Help me choose")
+        press("language-ru")
+        self.assertEqual(find("host").property("displayText"), "Помоги выбрать")
+        find("host").setProperty("currentIndex", 3)
+        find("project").setProperty("currentIndex", 1)
+        press("workflow")
+        prompt = find("prompt")
+        self.assertIn("OpenCode 2 (opencode)", prompt.property("text"))
+        self.assertIn("Координация выключена", prompt.property("text"))
+        self.assertIn("routes_check_plan", prompt.property("text"))
+        self.assertNotIn(str(self.home), prompt.property("text"))
+        self.assertEqual(self.app.clipboard().text(), "untouched")
+        prompt.setProperty("text", "Проверь только сборку <test>.")
+        press("copy")
+        self.assertEqual(self.app.clipboard().text(), "Проверь только сборку <test>.")
+        self.assertTrue(popup.property("copied"))
+        prompt.setProperty("text", "  ")
+        self.assertFalse(popup.property("copied"))
+        self.assertFalse(find("copy").isEnabled())
+        press("back")
+        press("summary")
+        self.assertFalse(find("project").isEnabled())
+        for scenario in ("routes", "setup", "mcp"):
+            press(scenario)
+            self.assertIn("OpenCode 2 (opencode)", prompt.property("text"))
+            self.assertNotIn("Локальная сводка", prompt.property("text"))
+            press("back")
+        press("close")
+        self.assertFalse(popup.property("visible"))
+        self.assertEqual(prompt.property("text"), "")
+        self.assertEqual(config.CONFIG.read_bytes(), before)
+        self.assertFalse(history.RUNS.exists())
 
     def test_appearance_is_local_and_preserves_template_values(self):
         from PySide6.QtCore import QObject, QPointF, Qt

@@ -105,7 +105,11 @@ class Panel(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.settings = config.load()
+        try:
+            self.settings = config.load()
+        except (OSError, ValueError, RecursionError):
+            # Keep diagnostics available without opening a writable default catalog.
+            self.settings = None
         self._interface = json.loads((Path(__file__).with_name("ui") / "interface.json").read_text("utf-8"))
         self._appearance = QSettings(str(config.CONFIG.with_name("appearance.ini")), QSettings.IniFormat, self)
         self._grants = grants.Session()
@@ -137,7 +141,8 @@ class Panel(QMainWindow):
         self.view.setResizeMode(QQuickWidget.ResizeMode.SizeRootObjectToView)
         self.setCentralWidget(self.view)
         self.view.setInitialProperties({"bridge": self})
-        self.view.setSource(QUrl.fromLocalFile(str(Path(__file__).with_name("ui") / "App.qml")))
+        entry = "App.qml" if self.settings is not None else "SetupRecovery.qml"
+        self.view.setSource(QUrl.fromLocalFile(str(Path(__file__).with_name("ui") / entry)))
         if self.view.status() == QQuickWidget.Status.Error:
             raise RuntimeError("\n".join(e.toString() for e in self.view.errors()))
         self.refresh()
@@ -151,6 +156,36 @@ class Panel(QMainWindow):
     @Property("QVariantMap", notify=catalogChanged)
     def catalog(self):
         return self.settings.model_dump()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # A background tray launch can construct the panel without showing it.
+        if not self._appearance.value("setupAssistantSeen", False, type=bool):
+            self.view.rootObject().openSetup()
+
+    @Slot()
+    def setupShown(self):
+        self._appearance.setValue("setupAssistantSeen", True)
+
+    @Slot(result="QVariantMap")
+    def setupOptions(self):
+        from . import setup_guide
+
+        try:
+            return setup_guide.options()
+        except (OSError, ValueError, RecursionError):
+            return {"error": "Could not read the saved settings."}
+
+    @Slot(str, str, str, bool, result="QVariantMap")
+    def setupPrompt(self, scenario, host, project, include_summary):
+        from . import setup_guide
+
+        try:
+            return {"text": setup_guide.prompt(
+                scenario=scenario, language=self.language, host=host, project=project, include_summary=include_summary
+            )}
+        except (OSError, ValueError, RecursionError):
+            return {"error": "Check the saved settings and reopen the setup assistant."}
 
     def _translate_menu(self):
         labels = self._interface["ru"] if self.language == "ru" else {}
@@ -455,7 +490,7 @@ class Panel(QMainWindow):
         self.activateWindow()
 
     def closeEvent(self, event):
-        if self.settings.tray and QSystemTrayIcon.isSystemTrayAvailable():
+        if self.settings is not None and self.settings.tray and QSystemTrayIcon.isSystemTrayAvailable():
             self.hide()
             event.ignore()
         else:
@@ -471,6 +506,9 @@ class Panel(QMainWindow):
         self._refresh_workers()
 
     def _refresh_workers(self):
+        if self.settings is None:
+            self.setWindowTitle("Agent Routes")
+            return
         runs = self._activity.read()
         if runs != self._snapshot:
             self._snapshot = runs

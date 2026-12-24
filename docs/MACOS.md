@@ -8,6 +8,8 @@ The native SwiftUI and AppKit application runs on macOS 14 or newer. It includes
 
 ## Set up
 
+The [setup assistant](GUIDE.md#setup-assistant) appears the first time you bring the window forward. A menu bar launch leaves it closed until then. Reopen it with **⌘, → General → Open setup assistant**. Choose a task and leading client, review the optional local summary and copy the edited prompt into your chat. No request goes to an AI service from this window.
+
 1. Download the latest **macos-v** build from [Releases](https://github.com/stslex/agent-routes/releases). Choose arm64 for Apple Silicon or x86_64 for Intel. Verify the archive against the published SHA256SUMS. Check the release notes for signing status. Gatekeeper can block an ad hoc build downloaded from the web. A local build from reviewed source is also available below.
 2. Unzip and move **Agent Routes.app** into a writable Applications directory, for example `/Applications` or `~/Applications`. Start it before registering a host. Keep this location stable across upgrades. The server command points into the application bundle.
 3. In **Integrations** configure the client, model, effort for each phase and Hermes profile if applicable. Set the member order, concurrent worker limit and [review workflow](GUIDE.md#choose-a-review-workflow) in **Routes**. **Sync Route Skills** refreshes explicit commands in `~/.agents/skills`.
@@ -128,6 +130,7 @@ By default the build uses an ad hoc signature. For [Apple notarization](https://
 Use a disposable home and local Git fixture with no account credentials. Run the build, Swift tests and packaged smoke commands above on macOS, including `WorkflowTests`. The Linux Swift parser cannot test SwiftUI or Seatbelt.
 
 - [ ] Open **Routes → Workflow** and load the Android example. Compare vertical and horizontal layouts. Pan, pinch and fit the graph. Change a color under **Agents**, move a card, reconnect a dependency under **Links**, delete it, undo, redo, save and reopen. Compare the reopened fields and dependency order with the shared fixture.
+- [ ] Start in menu bar mode, reveal the dashboard and dismiss setup. Reopen the panel, then open the assistant in Settings. Check both languages, choose a host and project, edit a prompt and copy it. Verify the copied text excludes the project path and that turning off the summary removes all local counts.
 - [ ] Select an alternate model directly in a route, set a different policy model and override it in a node. Check the inspector and graph card, save, reopen, restore inheritance and remove the member. Verify that changing the route leaves the integration default intact. On a restricted fixture project check each model grant independently.
 - [ ] Use a fake model listing, close and reopen Integrations, and check that the cached ID remains selected. Inspect both appearances and use a failed refresh to verify the expired label.
 - [ ] Review a manual self-only policy in the native form. Change a field and verify that approval requires a new inspection. Check the Host preview without installing anything.

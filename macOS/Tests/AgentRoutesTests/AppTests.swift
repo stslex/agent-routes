@@ -379,12 +379,45 @@ final class AppTests: XCTestCase {
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: home) }
         let engine = Engine(executable: cli, environment: ["HOME": home.path, "PATH": "/usr/bin:/bin"])
+        let config = home.appendingPathComponent(".config/agent-routes/config.json")
+        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{broken".utf8).write(to: config)
+        do {
+            let _: Catalog = try await engine.call("load")
+            XCTFail("The broken configuration should have failed to load")
+        } catch is Problem {}
+        let fallback: SetupOptions = try await engine.call("setupOptions")
+        XCTAssertFalse(fallback.summaryAvailable)
+        XCTAssertTrue(fallback.projects.isEmpty)
+        let minimal = SetupSelection(host: "codex", includeSummary: false)
+        let generic: String = try await engine.call("setupPrompt", minimal.arguments(for: "setup", language: "en"))
+        XCTAssertTrue(generic.contains("agent-routes doctor --host codex"))
+        XCTAssertTrue(generic.contains("Agent Routes.app"))
+        XCTAssertFalse(generic.contains("Local summary"))
+        do {
+            let _: [AgentRoutes.Host] = try await engine.call("hosts")
+            XCTFail("Setup must not create a writable session")
+        } catch is EngineDisconnected {}
+        XCTAssertEqual(try Data(contentsOf: config), Data("{broken".utf8))
+        try FileManager.default.removeItem(at: config)
         let catalog: Catalog = try await engine.call("load")
         XCTAssertTrue(catalog.tray)
         let snapshot: Snapshot = try await engine.call("activity")
         XCTAssertTrue(snapshot.workers.isEmpty)
         let hosts: [AgentRoutes.Host] = try await engine.call("hosts")
         XCTAssertEqual(hosts.count, 4)
+        let setup: SetupOptions = try await engine.call("setupOptions")
+        XCTAssertTrue(setup.summaryAvailable)
+        XCTAssertEqual(Set(setup.hosts.map(\.id)), Set(hosts.map(\.id)))
+        XCTAssertEqual(setup.scenarios.map(\.id), ["setup", "routes", "workflow", "mcp"])
+        for scenario in setup.scenarios {
+            XCTAssertNotNil(InterfaceCatalog.shared.ru[scenario.title])
+            XCTAssertNotNil(InterfaceCatalog.shared.ru[scenario.detail])
+            let args = SetupSelection().arguments(for: scenario.id, language: "ru")
+            let prompt: String = try await engine.call("setupPrompt", args)
+            XCTAssertFalse(prompt.isEmpty)
+            XCTAssertFalse(prompt.contains(home.path))
+        }
         func library(_ operation: String, _ body: [String: Any]) async throws -> Data {
             let payload = String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
             let response: String = try await engine.call("coordinate", [

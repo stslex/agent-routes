@@ -221,6 +221,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
                     self.window.makeKeyAndOrderFront(nil)
                     NSApp.activate()
                     if !NSApp.isActive { self.window.orderFrontRegardless() }
+                    // The dashboard also exists during tray-only startup. Offer setup only on reveal.
+                    self.store.showSetupAssistant(automatically: true)
                 }
             case .showStatusItem:
                 ensureStatusItem()

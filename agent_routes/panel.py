@@ -336,6 +336,18 @@ class Session:
 
     def handle(self, request):
         action = request["action"]
+        if action in ("setupOptions", "setupPrompt"):
+            from . import setup_guide
+
+            if action == "setupOptions":
+                return setup_guide.options()
+            return setup_guide.prompt(
+                scenario=request["scenario"],
+                language=request["language"],
+                host=request["host"],
+                project=request["project"],
+                include_summary=request["includeSummary"],
+            )
         if action == "coordinate":
             from . import process, studio
 

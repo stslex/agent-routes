@@ -38,6 +38,11 @@ struct Dashboard: View {
                 if !store.hasCatalog && store.page != .activity {
                     ContentUnavailableView(ui("Connecting to the local engine"), systemImage: "ellipsis.circle")
                         .toolbar {
+                            if store.page == .preferences {
+                                Button(ui("Open setup assistant"), systemImage: "wand.and.stars") {
+                                    store.showSetupAssistant()
+                                }
+                            }
                             Button(ui("Reload Settings"), systemImage: "arrow.clockwise") {
                                 Task { await store.load() }
                             }
@@ -66,6 +71,7 @@ struct Dashboard: View {
             InterfaceSettings.shared.assignColors(to: Array(keys))
         }
         .onChange(of: InterfaceSettings.shared.language) { _, _ in languageChanged() }
+        .sheet(isPresented: $store.showsSetupAssistant) { SetupAssistant(store: store) }
     }
 
     private func item(_ page: Page, badge: Int = 0) -> some View {

@@ -176,15 +176,21 @@ struct OwnerColorPicker: View {
     }
 }
 
-struct InterfacePreferences: View {
-    let targets: [String: Integration]
+struct InterfaceLanguagePicker: View {
     @Bindable private var settings = InterfaceSettings.shared
     var body: some View {
+        Picker(ui("Language"), selection: $settings.language) {
+            Text(verbatim: "English").tag("en")
+            Text(verbatim: "Русский").tag("ru")
+        }
+    }
+}
+
+struct InterfacePreferences: View {
+    let targets: [String: Integration]
+    var body: some View {
         Section(ui("Appearance")) {
-            Picker(ui("Language"), selection: $settings.language) {
-                Text(verbatim: "English").tag("en")
-                Text(verbatim: "Русский").tag("ru")
-            }
+            InterfaceLanguagePicker()
             DisclosureGroup(ui("Workflow colors")) {
                 ForEach(["self", "native", "route"], id: \.self) { key in
                     LabeledContent(uiLabel(key)) { OwnerColorPicker(owner: key, name: uiLabel(key)) }

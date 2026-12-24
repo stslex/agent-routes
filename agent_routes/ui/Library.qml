@@ -150,6 +150,12 @@ Item {
                 onClicked: library.app.openBulk()
             }
             Button {
+                objectName: "setup-open"
+                visible: library.preferences
+                text: Skin.t("Setup assistant")
+                onClicked: library.app.openSetup()
+            }
+            Button {
                 objectName: "library-add"
                 primary: true
                 text: library.preferences ? Skin.t("Edit preferences") :

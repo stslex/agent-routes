@@ -67,7 +67,7 @@ def interrupt_panel(env, home):
     """Opt-in test of a disposable UI process while a supervised client is active."""
     app = CLI.parents[2] / "MacOS/AgentRoutes"
     lock = home / ".local/state/agent-routes/panel.lock"
-    panel = subprocess.Popen([app, "-automatic", "NO"], env=env, cwd="/")
+    panel = subprocess.Popen([app, "-automatic", "NO", "-setupAssistantSeen", "YES"], env=env, cwd="/")
     try:
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:

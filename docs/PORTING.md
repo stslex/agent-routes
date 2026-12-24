@@ -4,6 +4,12 @@ For optional Coordination v1 see [coordination and recovery](COORDINATION.md). T
 
 For the shipped SwiftUI and AppKit interface, worker differences, and build instructions see [macOS](MACOS.md). This document records the original porting plan and the shared contract. Qt is the Linux interface. The Mac app uses the same operations through `panel.py` and a dedicated `mac_sandbox.py` backend.
 
+## Keeping both desktop clients in sync
+
+Ship desktop features and fixes in both the Linux Qt panel and the native macOS app. Keep behavior in the shared Python engine and translations in `ui/interface.json`. Check the Qt interaction, the corresponding SwiftUI interaction and the packaged Mac engine. Document any platform-specific steps in the relevant setup guide.
+
+For example, `setup_guide.py` defines the setup tasks and builds the prompts. Qt calls it through `desktop.py`. SwiftUI uses the same data through `setupOptions` and `setupPrompt` on the local panel pipe. Both clients offer setup on the first visible dashboard and keep the dismissal in local appearance preferences.
+
 ## Original porting plan
 
 1. Install the checkout in a Python 3.12+ virtual environment with `python -m pip install -e '.[desktop]'`. Use a disposable home and test projects. Avoid installing MCP entries into live clients during development.

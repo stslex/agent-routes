@@ -858,6 +858,9 @@ struct Preferences: View {
         Form {
             InterfacePreferences(targets: store.catalog.targets)
             Section(ui("General")) {
+                Button(ui("Open setup assistant"), systemImage: "wand.and.stars") {
+                    store.showSetupAssistant()
+                }
                 TextField(ui("Application name"), text: $settings.name)
                 Toggle(ui("Keep Agent Routes in the menu bar when the window closes"), isOn: $settings.tray)
                 Text(ui("Quitting the app leaves running workers active.")).foregroundStyle(.secondary)

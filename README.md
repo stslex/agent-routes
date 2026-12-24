@@ -41,6 +41,8 @@ For system prerequisites, a Python installation or a persistent launcher, see [L
 
 ## Run your first review
 
+Want help choosing a host or setting up a route? The [setup assistant](docs/GUIDE.md#setup-assistant) opens the first time you bring up the panel. You can reopen it from **Preferences** on Linux or **Settings** on macOS. Pick a task, edit the suggested prompt and paste it into your AI chat.
+
 This example uses Codex as both the chat host and a separate worker. The route IDs below are examples you create. Existing users can edit a saved route instead.
 
 **Working across projects?** [Allow all](docs/GUIDE.md#run-without-registering-a-project) in Settings (Linux Preferences) lets you skip step 3. Use a Git checkout, a folder without Git or a snippet from chat. While enabled, every connected host can send code to any configured worker on an enabled route, including for previously restricted projects.

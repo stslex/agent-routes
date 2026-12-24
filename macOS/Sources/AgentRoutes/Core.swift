@@ -425,16 +425,20 @@ actor Engine {
         body["action"] = action
         guard JSONSerialization.isValidJSONObject(body) else { throw Problem("Invalid local engine request.") }
         let request = try JSONSerialization.data(withJSONObject: body)
+        // Setup reads the saved settings independently and can offer generic
+        // prompts even when loading the editable catalog failed.
+        let setup = action == "setupOptions" || action == "setupPrompt"
         if input == nil || process?.isRunning != true {
             if input != nil { disconnect() }
-            guard action == "load" else { throw EngineDisconnected("The local engine stopped. Reload settings to reconnect.") }
+            guard action == "load" || (setup && expected == nil) else {
+                throw EngineDisconnected("The local engine stopped. Reload settings to reconnect.")
+            }
             do { try start() } catch { throw EngineDisconnected(error.localizedDescription) }
         }
         if action == "load" {
             // A failed reload must not leave Python's previous catalog usable.
             session = nil
-        } else if action != "activity" || expected != nil {
-            // History can be read even when the settings file is invalid.
+        } else if expected != nil || (!setup && action != "activity") {
             guard let session else { throw EngineDisconnected("Reload settings before using the local engine.") }
             if let expected, expected != session {
                 throw EngineDisconnected("Settings were reloaded. Review the current values and try again.")
@@ -575,6 +579,7 @@ final class Store: ObservableObject {
     @Published private(set) var details: Details?
     @Published private(set) var findingSaves: Set<String> = []
     @Published var page: Page = .activity
+    @Published var showsSetupAssistant = false
     @Published var issue: String? {
         didSet {
             if issue == nil, let shownReadIssue { readIssues[shownReadIssue] = nil }
@@ -594,6 +599,12 @@ final class Store: ObservableObject {
     private var needsInspection = false
     private var needsHosts = true
     private var savingCatalog = false
+
+    func showSetupAssistant(automatically: Bool = false, defaults: UserDefaults = .standard) {
+        guard !automatically || !defaults.bool(forKey: "setupAssistantSeen") else { return }
+        showsSetupAssistant = true
+        defaults.set(true, forKey: "setupAssistantSeen")
+    }
 
     private func setReadIssue(_ source: ReadIssue, _ message: String?) {
         readIssues[source] = message
