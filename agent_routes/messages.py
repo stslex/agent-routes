@@ -175,6 +175,7 @@ _FIELDS = {
     "owners": "Choose at least one executor in Agents.",
     "nodes": "Add at least one node, up to 100.",
     "id": "Use 1–40 lowercase ASCII letters, digits or hyphens, starting with a letter.",
+    "host": "Choose one coordinating host.",
     "workflow": "Enter the run ID using lowercase letters, digits or hyphens.",
     "parallel": "Set a positive number of simultaneous workers.",
     "calls": "Set a positive call limit per workflow.",

@@ -14,6 +14,7 @@ RowLayout {
     function update(key,value) {
         const d=view.clone(policy)
         d[key]=value
+        if(key==="host" && value!=="codex" && d.native==="hybrid") d.native="managed"
         if(key==="mode") {
             d.workflow=value==="manual" ? "workflow" : null
             if(value==="commands") { d.graph=null; delete d.library }
@@ -42,6 +43,7 @@ RowLayout {
     function describe(value) {
         if (!value) return Skin.t("Off")
         const rows = [
+            Skin.t("Host") + " · " + (page.view.hostName(value.host) || Skin.t("None")),
             [Skin.label(value.mode), value.workflow, Skin.label(value.native)].filter(Boolean).join(" · "),
             Skin.t("Simultaneous workers") + " · " + value.parallel + "     " + Skin.t("Calls per workflow") + " · " + value.calls,
             value.mode==="commands" ? Skin.t("Installed commands only, including future installations. Project limits still apply.") :
@@ -60,8 +62,16 @@ RowLayout {
     }
     function preview(info) {
         if (!info) return ""
-        const rows = [info.project, Skin.t("Currently saved"), describe(info.current), "",
-            Skin.t("Proposed"), describe(info.proposed), ""]
+        const rows = [info.project, Skin.t("Currently saved"), describe(info.current)]
+        const reservations = info.host_change?.active_reservations || []
+        if (reservations.length) {
+            rows.push(Skin.t("Active reservations will remain after the host change."))
+            for (const row of reservations) {
+                rows.push([page.view.hostName(row.host), row.handle, Skin.t("Attempt") + " " + row.generation,
+                           Skin.label(row.state)].join(" · "))
+            }
+        }
+        rows.push("", Skin.t("Proposed"), describe(info.proposed), "")
         if(info.revision) rows.push(Skin.t("Graph revision")+" · "+info.revision.slice(0,12))
         const keys = Object.keys(info.recipients).sort()
         if (keys.length) rows.push(Skin.t("Recipients"))
@@ -95,6 +105,26 @@ RowLayout {
             width:left.availableWidth-14
             spacing:8
             Type { text:Skin.t("Project consent"); font.weight:Font.DemiBold }
+            WorkNote { text:Skin.t("Coordinating host") }
+            WorkChecks {
+                objectName:"workflow-host"
+                options:["codex","agy","opencode","zcode"]
+                values:[page.policy?.host || ""]
+                label:k=>{
+                    const row=(page.view.overview.hosts || []).find(h=>h.id===k)
+                    const name=row ? row.name : page.view.hostName(k)
+                    return row && !row.allowed ? name+" · "+Skin.t("not granted") : name
+                }
+                onPicked:k=>{ if(k!==page.policy.host) page.update("host",k) }
+            }
+            WorkNote {
+                visible:!page.policy?.host
+                text:Skin.t("Choose one approved host for this project before reviewing changes.")
+            }
+            WorkNote {
+                visible:!!page.policy?.host && !!(page.view.overview.hosts || []).find(h=>h.id===page.policy.host && !h.allowed)
+                text:Skin.t("Grant this host access in Projects before approving.")
+            }
             WorkChecks {
                 objectName:"workflow-mode"; label:k=>Skin.label(k); options:["commands","manual","auto"]; values:[page.policy?.mode]
                 onPicked:k=>{ if(k!==page.policy.mode) page.update("mode",k) }
@@ -109,12 +139,13 @@ RowLayout {
                 }
             }
             WorkNote {text:Skin.t(page.policy?.mode==="commands" ? "Installed commands only, including future installations. Project limits still apply." :
-                page.policy?.mode==="auto" ? "Future tasks for this root and Codex until paused or revoked." : "Use a new run ID for a different task. The workflow command stays the same.")}
+                page.policy?.mode==="auto" ? "Future tasks for this root and the selected host until paused or revoked." : "Use a new run ID for a different task. The workflow command stays the same.")}
             WorkChecks {
-                label:k=>Skin.label(k); options:["managed","hybrid"]; values:[page.policy?.native]
+                objectName:"workflow-native"
+                label:k=>Skin.label(k); options:page.policy?.host==="codex" || !page.policy?.host ? ["managed","hybrid"] : ["managed"]; values:[page.policy?.native]
                 onPicked:k=>page.update("native",k)
             }
-            WorkNote { text:Skin.t("Managed excludes native by host instruction. Hybrid requires registration before use.") }
+            WorkNote { text:Skin.t(page.policy?.host && page.policy.host!=="codex" ? "Native subagent registration is currently supported only for Codex." : "Managed excludes native by host instruction. Hybrid requires registration before use.") }
             WorkNote { visible:!!page.policy?.graph; text:Skin.t(page.policy?.library ? "Library" : "Project template")+" · "+(page.policy?.graph || "") }
             WorkNote { text:Skin.t("Concurrent workers  /  calls per workflow") }
             RowLayout {

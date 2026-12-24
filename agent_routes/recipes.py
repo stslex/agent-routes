@@ -91,8 +91,8 @@ def inspect(project):
     return entries
 
 
-def decide(project, action, scope, *, draft=None, body=None, enable=None, version=None):
-    with ownership.locked(project):
+def decide(project, action, scope, *, draft=None, body=None, enable=None, version=None, expected_host=None):
+    with ownership.locked(project, expected_host=expected_host):
         db = load(project)
         entry = db[scope]
         versions = entry["versions"]

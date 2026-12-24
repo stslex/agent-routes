@@ -44,6 +44,8 @@ import SwiftUI
     @State var clients: [String] = []
     @State var enabledPhases: [String] = []
     @State var instructions = ""
+    @State var instructionHost = "codex"
+    @State var instructionsSupportsAttach = true
     @State var template = ""
     @State var slots: [String] = []
     @State var bindings: [String] = []
@@ -55,6 +57,16 @@ import SwiftUI
     var nodes: [WorkflowStep] { document.value.graph.nodes }
     var targets: [String] { catalog.targets.keys.sorted() }
     var step: WorkflowStep? { nodes.first { $0.id == selected } }
+
+    nonisolated func hostName(_ id: String) -> String {
+        ["codex": "Codex", "agy": "Antigravity", "opencode": "OpenCode 2", "zcode": "ZCode · Z.ai"][id] ?? id
+    }
+
+    func syncInstructionHost(_ next: String) {
+        instructionHost = next
+        instructions = ""
+        instructionsSupportsAttach = next == "codex"
+    }
 
     func select(_ id: String) {
         if selected != id { source = ""; replacing = nil }
@@ -99,7 +111,15 @@ import SwiftUI
         delivery = nil
         overview = updated
         simulation = nil
-        if reset { policy = updated.policy }
+        if reset {
+            policy = updated.policy
+            let preferred = (updated.host?.isEmpty == false ? updated.host : nil)
+                ?? (updated.policy.host.isEmpty ? nil : updated.policy.host)
+                ?? "codex"
+            if preferred != instructionHost || !instructions.isEmpty {
+                syncInstructionHost(preferred)
+            }
+        }
         inspection = nil
     }
 
@@ -178,12 +198,19 @@ import SwiftUI
                         workflow?.saved?.installed = true
                     }
                     libraryRefresh += 1
-                    output = ui("Updated local Codex instructions. Restart Codex.")
+                    output = ui("Command installed. Restart your host to use it.")
                 case "instructions":
-                    let info = try decoder.decode([String: String].self, from: data)
-                    instructions = (info["skill"] ?? "") + (info["fragment"] ?? "")
-                case "attach", "detach", "install", "uninstall":
+                    struct Instructions: Decodable {
+                        let skill, fragment: String
+                        let supports_attach: Bool?
+                    }
+                    let info = try decoder.decode(Instructions.self, from: data)
+                    instructions = info.skill + info.fragment
+                    instructionsSupportsAttach = info.supports_attach ?? (instructionHost == "codex")
+                case "attach", "detach":
                     output = ui("Updated local Codex instructions. Restart Codex.")
+                case "install", "uninstall":
+                    output = ui("Updated shared coordinator skill. Restart your host.")
                 case "export":
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
@@ -239,6 +266,7 @@ import SwiftUI
     private func resetProject() {
         delivery = nil; overview = nil; inspection = nil; proposal = nil; simulation = nil
         policy = WorkflowPolicy()
+        syncInstructionHost("codex")
         recipient = ""; first = ""; second = ""; confirm = ""
         if !project.isEmpty && store.session != nil { request("overview") }
     }

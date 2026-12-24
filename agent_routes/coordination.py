@@ -1,4 +1,4 @@
-"""Opt-in Codex v1. Only local management can create or change consent."""
+"""Opt-in Coordination v1. Only local management can create or change consent."""
 
 import hashlib
 import time
@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, model_serializer, model_validator
+from pydantic import ConfigDict, Field, model_serializer, model_validator
 
 from . import (
     advice,
@@ -15,6 +15,8 @@ from . import (
     discovery,
     evidence,
     history,
+    hosts,
+    identity,
     jobs,
     models,
     ownership,
@@ -35,6 +37,19 @@ SCOPE = (
     "the full filtered diff. Reads are advisory. Writes constrain accepted patches only."
 )
 Owner = Literal["self", "native", "route"]
+HOST_CAPABILITIES: dict[discovery.HostId, dict[str, bool]] = {
+    "codex": {"mcp": True, "skills": True, "auto_instructions": True, "hooks": True, "native": True},
+    "agy": {"mcp": True, "skills": True, "auto_instructions": False, "hooks": False, "native": False},
+    "opencode": {"mcp": True, "skills": True, "auto_instructions": False, "hooks": False, "native": False},
+    "zcode": {"mcp": True, "skills": True, "auto_instructions": False, "hooks": False, "native": False},
+}
+
+
+def host_capabilities(host: discovery.HostId) -> dict[str, bool]:
+    return dict(HOST_CAPABILITIES[host])
+
+
+matches_host = ownership.matches_host
 
 
 class Node(config.Schema):
@@ -110,7 +125,7 @@ class Binding(config.Schema):
 
 class Policy(config.Schema):
     version: Literal[1]
-    host: Literal["codex"]
+    host: discovery.HostId
     mode: Literal["manual", "auto", "commands"]
     workflow: config.Slug | None = None
     native: Literal["hybrid", "managed"] = "managed"
@@ -140,11 +155,44 @@ class Policy(config.Schema):
             raise Error("Choose a saved workflow.")
         if any(b.group not in self.groups for b in self.targets.values()):
             raise Error("Set a concurrency limit for each budget group.")
+        if self.native == "hybrid" and not HOST_CAPABILITIES[self.host]["native"]:
+            raise Error("Hybrid native subagents are currently supported only for Codex. Use Managed only.")
         return self
+
+
+class SavedPolicy(config.Schema):
+    model_config = ConfigDict(str_strip_whitespace=False)
+    policy: Policy
+    stamp: str = Field(pattern=r"^[a-f0-9]{64}$")
+    consent: str = Field(pattern=r"^[a-f0-9]{32}$")
+    paused: bool = Field(strict=True)
 
 
 def path(project):
     return config.CONFIG.parent / "coordination-v1" / (digest(project) + ".json")
+
+
+def read_policy(project) -> tuple[dict, Policy]:
+    """Validate the entire record, keeping the original v1 fields for consent digests."""
+    try:
+        raw = history.read_json(path(project))
+        return raw, SavedPolicy.model_validate(raw).policy
+    except (ValueError, RecursionError, PermissionError) as exc:
+        raise Error("Saved coordination policy is invalid. Review and approve locally.") from exc
+
+
+def local_host(project) -> discovery.HostId:
+    """Local CLI/desktop management only. Never accept an MCP-supplied host here."""
+    try:
+        return read_policy(project)[1].host
+    except FileNotFoundError as exc:
+        raise Error("Coordination is off for this project.") from exc
+
+
+def require_host(project, expected_host):
+    """Local operations also work without a policy, but must respect an explicit selector."""
+    if expected_host and path(project).exists() and local_host(project) != expected_host:
+        raise Error("Project policy approves a different coordinating host.")
 
 
 def effective(settings, policy, route, step=None, chosen=None):
@@ -215,8 +263,9 @@ def _template(project, policy):
 
 def seal(settings, project, policy, *, resolved=None, labels=None, graph=None, approved=None):
     settings = settings.saved_grants()
-    if not settings.host_allowed(project, "codex") or str(Path(project).resolve()) != project:
-        raise Error("Choose a registered canonical root and grant Codex access.")
+    if not settings.host_allowed(project, policy.host) or str(Path(project).resolve()) != project:
+        host_label = hosts.BY_ID[policy.host].name.split(" · ")[0]
+        raise Error(f"Choose a registered canonical root and grant {host_label} access.")
     routes = {}
     for key in policy.routes:
         route = settings.routes.get(key)
@@ -274,13 +323,18 @@ def approve(project, policy, *, expected=None):
         stamp = seal(config.load(), project, policy)
         if expected is not None and stamp != expected:
             raise Error("The project or policy changed. Inspect again before approval.")
-        saved = history.read_json(path(project)) if path(project).exists() else {}
-        consent = saved["consent"] if saved.get("stamp") == stamp else uuid.uuid4().hex
+        try:
+            saved, current = read_policy(project)
+        except (FileNotFoundError, Error):
+            consent = uuid.uuid4().hex
+        else:
+            unchanged = current == policy and saved["stamp"] == stamp
+            consent = saved["consent"] if unchanged else uuid.uuid4().hex
         config.write_json(
             path(project),
             {"policy": policy.model_dump(), "stamp": stamp, "consent": consent, "paused": False},
         )
-    return {"approved": policy.mode, "scope": SCOPE}
+    return {"approved": policy.mode, "host": policy.host, "scope": SCOPE}
 
 
 def _command(settings, policy, project, name, pins):
@@ -312,10 +366,14 @@ def _run_command(settings, policy, project, run, consent, pins, *, cache=None):
 
 
 def _access(project, host, workflow=None, *, resolved=None, approved=None):
-    if host != "codex" or not path(project).exists():
-        raise Error("Codex coordination is off for this host and project.")
-    data = history.read_json(path(project))
-    policy = Policy.model_validate(data["policy"])
+    if host not in hosts.BY_ID:
+        raise Error("Managed coordination is off for this host and project.")
+    try:
+        data, policy = read_policy(project)
+    except (OSError, Error) as exc:
+        raise Error("Managed coordination is off for this host and project.") from exc
+    if host != policy.host:
+        raise Error("Managed coordination is off for this host and project.")
     if data["paused"]:
         raise Error("Coordination paused. Resume it in the project policy.")
     if workflow and policy.workflow and workflow != policy.workflow:
@@ -373,7 +431,7 @@ def options(key, target, binding, default, host_levels=None):
 
 def capabilities(project, host, phase):
     approved = {}
-    settings, policy, _, graph = _access(project, host, approved=approved)
+    settings, policy, consent, graph = _access(project, host, approved=approved)
     rows = []
     permitted = {}
     for name, key, scoped, step, levels in destinations(settings, policy, graph, project, phase):
@@ -408,11 +466,13 @@ def capabilities(project, host, phase):
         row["accepted"] = sum(
             w["integration"] == row["integration"]
             for a in active["attempts"]
-            if a["state"] == "accepted"
+            if a["state"] == "accepted" and a["consent"] == consent and matches_host(a, host)
             for w in a["workers"]
         )
     return {
         "version": 1,
+        "host": policy.host,
+        "host_capabilities": host_capabilities(policy.host),
         "graph": policy.graph,
         "recipes": policy.recipes,
         "mode": policy.mode,
@@ -475,7 +535,7 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
 
     if len(tasks) != 1 or competing or tasks[0].paths != node.writes:
         raise Error("One task per result. Match writes to paths. Competing is disabled.")
-    if node.owner == "native" and policy.native != "hybrid":
+    if node.owner == "native" and (policy.native != "hybrid" or not HOST_CAPABILITIES[policy.host]["native"]):
         raise Error("Only self and route are allowed.")
     if (phase == "implement") != bool(node.writes) or (phase == "review") != bool(node.reviews):
         raise Error("Implement needs writes. Review needs a reference to the accepted result.")
@@ -608,8 +668,8 @@ def integrated(project, row):
     return reviews.integrated(project, row)
 
 
-def check(project, journal, node, policy, summary, route, consent, task):
-    view = reviews.View(project, journal, node.workflow_id, consent)
+def check(project, journal, node, policy, summary, route, consent, task, host):
+    view = reviews.View(project, journal, node.workflow_id, consent, host=host)
     deps = view.dependencies(node.requires, node.reviews)
     last = view.latest.get(node.task_id)
     renew = False
@@ -653,8 +713,14 @@ def check(project, journal, node, policy, summary, route, consent, task):
             )
     key, words = ownership.logical(node.outcome)
     goal = digest(ownership.normalize(task.goal).split()) if policy.library else None
-    generation = ownership.check(project, journal, node, key, words, summary["inputs"], renew=renew, goal=goal)
-    spent = sum(len(r["workers"]) for r in journal["attempts"] if r["workflow"] == node.workflow_id)
+    generation = ownership.check(
+        project, journal, node, key, words, summary["inputs"], renew=renew, goal=goal, consent=consent, host=host
+    )
+    spent = sum(
+        len(r["workers"])
+        for r in journal["attempts"]
+        if r["workflow"] == node.workflow_id and matches_host(r, host)
+    )
     reserve = view.reserve(node.reviews)
     if spent + reserve + len(summary["workers"]) + len(summary["follow_up"]) > policy.calls:
         raise Error(
@@ -703,7 +769,7 @@ def submit(
         _, policy, _, _, summary, consent = evaluate(*args)
         journal = ownership.load(project)
         ownership.reconcile(journal)
-        check(project, journal, node, policy, summary, route, consent, tasks[0])
+        check(project, journal, node, policy, summary, route, consent, tasks[0], host)
         summary["recommendation"] = advice.recommend(
             project,
             journal,
@@ -718,9 +784,11 @@ def submit(
                     and r["task"] == node.reviews
                     and r["follow_up"]
                     and r["consent"] == consent
+                    and matches_host(r, host)
                     for r in journal["attempts"]
                 )
             ),
+            host=host,
         )
         return summary
     if not request_id or not preview_id:
@@ -742,7 +810,8 @@ def submit(
         journal = ownership.load(project)
         if receipt := journal["receipts"].get(request_id):
             previous = receipt["response"]
-            if ownership.lookup(journal, previous["id"], previous["generation"])["consent"] != consent:
+            existing = ownership.lookup(journal, previous["id"], previous["generation"])
+            if existing["consent"] != consent or not matches_host(existing, host):
                 raise Error("Receipt belongs to expired consent.")
             if receipt["request"] != request:
                 raise Error("Request ID reused with a different payload.")
@@ -752,7 +821,7 @@ def submit(
         ownership.reconcile(journal)
         settings, policy, specs, recipients, summary, consent = evaluate(*args)
         try:
-            key, words, goal = check(project, journal, node, policy, summary, route, consent, tasks[0])
+            key, words, goal = check(project, journal, node, policy, summary, route, consent, tasks[0], host)
         except ownership.Duplicate as exc:
             duplicate = exc.row
             duplicate["conflicts"] = duplicate.get("conflicts", 0) + 1
@@ -764,6 +833,7 @@ def submit(
         response = {"id": handle, "generation": generation, "owner": node.owner}
         row = {
             "handle": handle,
+            "host": host,
             "task_digest": digest(tasks[0].model_dump()),
             **({"goal_digest": goal} if goal else {}),
             "revision": summary["revision"],
@@ -818,6 +888,7 @@ def submit(
                 members=members,
                 run_id=handle,
                 managed={
+                    "host": host,
                     "generation": generation,
                     "workflow": node.workflow_id,
                     "task": node.task_id,
@@ -825,7 +896,7 @@ def submit(
                     "revision": row["revision"],
                     "follow_up": row["follow_up"],
                 },
-                declaration={"node": node.model_dump(), "base": base, "goal": tasks[0].model_dump()},
+                declaration={"host": host, "node": node.model_dump(), "base": base, "goal": tasks[0].model_dump()},
             )
         return response
 
@@ -836,11 +907,19 @@ def verify(batch, info, *, prepare=False, tree=None):
     node = Node.model_validate(declaration["node"])
     journal = ownership.load(project)
     row = ownership.lookup(journal, info["id"], info["managed"]["generation"])
-    if row["state"] not in ("queued", "running") or row["consent"] != info["managed"]["consent"]:
+    run_host = info.get("host")
+    if (
+        run_host not in hosts.BY_ID
+        or row["state"] not in ("queued", "running")
+        or row["consent"] != info["managed"]["consent"]
+        or not matches_host(row, run_host)
+        or not matches_host(info["managed"], run_host)
+        or not matches_host(declaration, run_host)
+    ):
         raise Error("Reservation closed.")
     settings, _, specs, recipients, summary, consent = evaluate(
         project,
-        info["host"],
+        run_host,
         node,
         info["route"],
         info["phase"],
@@ -852,7 +931,7 @@ def verify(batch, info, *, prepare=False, tree=None):
     )
     if consent != row["consent"]:
         raise Error("Consent changed after reservation.")
-    view = reviews.View(project, journal, node.workflow_id, consent)
+    view = reviews.View(project, journal, node.workflow_id, consent, host=run_host)
     if view.latest.get(node.task_id) is not row:
         raise Error("Superseded reservation.")
     proof = bind(summary["preview_id"], row["generation"], view.dependencies(node.requires, node.reviews))
@@ -880,7 +959,7 @@ async def admitted(job, info):
     try:
         while not jobs._cancelled(job):
             _, policy, stamp = access(info["project"], info["host"])
-            if stamp != info["managed"]["consent"]:
+            if stamp != info["managed"]["consent"] or not matches_host(info["managed"], info["host"]):
                 raise Error("Consent changed while queued.")
             group = info["spec"]["decision"]["group"]
             with ownership.capacity(info["project"], group, policy) as granted:
@@ -896,9 +975,15 @@ async def admitted(job, info):
 def visible(run, host):
     try:
         meta = run["managed"]
+        if run.get("host") != host or not matches_host(meta, host):
+            return False
         stamp = access(run["project"], host, meta["workflow"])[2]
         row = ownership.lookup(ownership.load(run["project"]), run["id"], meta["generation"])
-        return row["consent"] == stamp == meta["consent"] and row["state"] not in ("rejected", "unknown")
+        return (
+            row["consent"] == stamp == meta["consent"]
+            and matches_host(row, host)
+            and row["state"] not in ("rejected", "unknown")
+        )
     except (ValueError, KeyError, OSError):
         return False
 
@@ -946,7 +1031,7 @@ def progress(project, host, *, light=False, workflow=None, goal=None, run_id=Non
             ownership.save(project, journal)
     journal["attempts"] = [
         r for r in journal["attempts"]
-        if r["consent"] == consent and (run_id is None or r["workflow"] == run_id)
+        if r["consent"] == consent and matches_host(r, host) and (run_id is None or r["workflow"] == run_id)
     ]
     templates = {}
     commands = {}
@@ -962,7 +1047,7 @@ def progress(project, host, *, light=False, workflow=None, goal=None, run_id=Non
         else:
             templates[name] = graph
     journal["attempts"] = [r for r in journal["attempts"] if r["workflow"] in templates]
-    views = {name: reviews.View(project, journal, name, consent) for name in templates}
+    views = {name: reviews.View(project, journal, name, consent, host=host) for name in templates}
     for row in journal["attempts"]:
         if light:
             continue
@@ -1058,13 +1143,13 @@ def transition(project, host, handle, generation, owner, action, useful=None):
         settings, policy, consent, _ = _access(project, host, resolved=pins)
         journal = ownership.load(project)
         row = ownership.lookup(journal, handle, generation)
-        if row["owner"] != owner or row["consent"] != consent:
+        if row["owner"] != owner or row["consent"] != consent or not matches_host(row, host):
             raise Error("Wrong owner or expired consent.")
         if policy.mode == "commands":
             run = journal.get("commands", {}).get(row["workflow"])
             _run_command(settings, policy, project, run, consent, pins)
         ownership.reconcile(journal)
-        view = reviews.View(project, journal, row["workflow"], consent)
+        view = reviews.View(project, journal, row["workflow"], consent, host=host)
         if view.latest.get(row["task"]) is not row:
             raise Error("Superseded generation.")
         state = row["state"]
@@ -1079,6 +1164,34 @@ def transition(project, host, handle, generation, owner, action, useful=None):
         ):
             ownership.update(row, action)
         elif state == "ready" and action in ("accepted", "rejected"):
+            if owner == "route" and action == "accepted":
+                try:
+                    run_info = history.status(handle)
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    raise Error("Wrong owner or expired consent.") from exc
+                managed = run_info.get("managed")
+                if (
+                    not isinstance(managed, dict)
+                    or run_info.get("project") != project
+                    or run_info.get("host") != host
+                    or run_info.get("count") != len(row["workers"])
+                    or not matches_host(managed, host)
+                    or managed.get("consent") != consent
+                    or managed.get("generation") != generation
+                ):
+                    raise Error("Wrong owner or expired consent.")
+                if row["phase"] != "review":
+                    for worker in range(1, run_info["count"] + 1):
+                        try:
+                            saved = history.read_json(history.directory(handle, worker) / "identity.json")
+                        except (OSError, ValueError, KeyError, TypeError) as exc:
+                            raise Error("Wrong owner or expired consent.") from exc
+                        if (
+                            identity.reason(saved)
+                            or saved.get("host") != host
+                            or saved.get("project") != project
+                        ):
+                            raise Error("Wrong owner or expired consent.")
             if owner == "route" and row["phase"] == "implement" and action == "accepted":
                 row["patch_sha256"] = integrated(project, row)
             if action == "accepted":
@@ -1179,14 +1292,15 @@ def dry_run(project, host, graph, choices, accepted):
     return result
 
 
-def review_action(project, workflow, handle, generation, *, finding=None, reason=None):
+def review_action(project, workflow, handle, generation, *, finding=None, reason=None, host=None):
     """Local only. Authorize one replacement, never dispatch or refund a review."""
     with ownership.locked(project):
-        _, policy, consent, graph = _access(project, "codex", workflow)
+        host = host or local_host(project)
+        _, policy, consent, graph = _access(project, host, workflow)
         journal = ownership.load(project)
         ownership.reconcile(journal)
         row = ownership.lookup(journal, handle, generation)
-        view = reviews.View(project, journal, workflow, consent)
+        view = reviews.View(project, journal, workflow, consent, host=host)
         if row not in view.rows or not row["reviews"] or (finding and row["owner"] != "route"):
             raise Error("Choose a managed review under current consent.")
         status = view.status(row)
@@ -1228,7 +1342,11 @@ def review_action(project, workflow, handle, generation, *, finding=None, reason
                 or not predecessor and (impl["created"] >= row["created"] or target != reviews.reference(impl))
             ):
                 raise Error("Choose the latest stale mandatory review.")
-            spent = sum(len(r["workers"]) for r in journal["attempts"] if r["workflow"] == workflow)
+            spent = sum(
+                len(r["workers"])
+                for r in journal["attempts"]
+                if r["workflow"] == workflow and matches_host(r, host)
+            )
             if spent + view.reserve() + (0 if required else len(row["workers"])) > policy.calls:
                 raise Error(
                     "Workflow call limit exhausted. Review the budget locally and start a new workflow."

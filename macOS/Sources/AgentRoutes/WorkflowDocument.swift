@@ -159,7 +159,7 @@ struct WorkflowRecipient: Codable, Equatable {
 
 struct WorkflowPolicy: Codable, Equatable {
     var version = 1
-    var host = "codex"
+    var host = ""
     var mode = "commands"
     var workflow: String?
     var native = "managed"
@@ -181,6 +181,11 @@ struct WorkflowPolicy: Codable, Equatable {
 }
 
 struct WorkflowOverview: Decodable {
+    struct HostOption: Decodable, Identifiable, Equatable {
+        let id, name: String
+        let allowed: Bool
+        let capabilities: [String: Bool]?
+    }
     struct Destination: Decodable {
         let integration, budget, freshness, availability, issue: String
         let supported: [String]
@@ -189,7 +194,7 @@ struct WorkflowOverview: Decodable {
     }
     struct Run: Decodable {
         let title, detail: String
-        let handle, state: String?
+        let handle, state, host: String?
         let generation: Int?
     }
     struct Proposal: Decodable {
@@ -200,6 +205,8 @@ struct WorkflowOverview: Decodable {
         let body: [String: String]
     }
     let status: String
+    let host: String?
+    let hosts: [HostOption]?
     let policy: WorkflowPolicy
     let catalog: [Destination]
     let runs: [Run]
@@ -208,9 +215,18 @@ struct WorkflowOverview: Decodable {
 }
 
 struct WorkflowInspection: Decodable {
+    struct HostChange: Decodable {
+        struct Reservation: Decodable {
+            let handle, host, state: String
+            let generation: Int
+        }
+        let from, to: String
+        let active_reservations: [Reservation]
+    }
     let stamp, project, scope: String
     let revision: String?
     let current: WorkflowPolicy?
+    let host_change: HostChange?
     let proposed: WorkflowPolicy
     let recipients: [String: String]
 }

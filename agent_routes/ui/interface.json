@@ -1,25 +1,105 @@
 {
   "colors": [
-    { "name": "Denim", "light": "#466ba4", "dark": "#92b6eb" },
-    { "name": "Pine", "light": "#287367", "dark": "#79c5ae" },
-    { "name": "Violet", "light": "#76569d", "dark": "#bc9bdf" },
-    { "name": "Clay", "light": "#a0583d", "dark": "#e69b7f" },
-    { "name": "Fuchsia", "light": "#994f7a", "dark": "#db92bb" },
-    { "name": "Olive", "light": "#65732f", "dark": "#b4c37b" },
-    { "name": "Ocean", "light": "#286e85", "dark": "#81bdd3" },
-    { "name": "Amber", "light": "#8e621e", "dark": "#dab26e" },
-    { "name": "Indigo", "light": "#595ca1", "dark": "#a6a8eb" },
-    { "name": "Rose", "light": "#a3465c", "dark": "#e08ea1" },
-    { "name": "Moss", "light": "#467747", "dark": "#8fc28d" },
-    { "name": "Cocoa", "light": "#815a49", "dark": "#c9a28d" },
-    { "name": "Iris", "light": "#8a538e", "dark": "#cf9ad0" },
-    { "name": "Lagoon", "light": "#1d7576", "dark": "#79c5c6" },
-    { "name": "Ochre", "light": "#806c27", "dark": "#d4bd7b" },
-    { "name": "Slate", "light": "#54687f", "dark": "#9bb2cb" },
-    { "name": "Orchid", "light": "#885d78", "dark": "#d1a1bd" },
-    { "name": "Juniper", "light": "#497367", "dark": "#9abeb2" },
-    { "name": "Brick", "light": "#a24f49", "dark": "#ed988a" },
-    { "name": "Steel", "light": "#5e6671", "dark": "#adb7bf" }
+    {
+      "name": "Denim",
+      "light": "#466ba4",
+      "dark": "#92b6eb"
+    },
+    {
+      "name": "Pine",
+      "light": "#287367",
+      "dark": "#79c5ae"
+    },
+    {
+      "name": "Violet",
+      "light": "#76569d",
+      "dark": "#bc9bdf"
+    },
+    {
+      "name": "Clay",
+      "light": "#a0583d",
+      "dark": "#e69b7f"
+    },
+    {
+      "name": "Fuchsia",
+      "light": "#994f7a",
+      "dark": "#db92bb"
+    },
+    {
+      "name": "Olive",
+      "light": "#65732f",
+      "dark": "#b4c37b"
+    },
+    {
+      "name": "Ocean",
+      "light": "#286e85",
+      "dark": "#81bdd3"
+    },
+    {
+      "name": "Amber",
+      "light": "#8e621e",
+      "dark": "#dab26e"
+    },
+    {
+      "name": "Indigo",
+      "light": "#595ca1",
+      "dark": "#a6a8eb"
+    },
+    {
+      "name": "Rose",
+      "light": "#a3465c",
+      "dark": "#e08ea1"
+    },
+    {
+      "name": "Moss",
+      "light": "#467747",
+      "dark": "#8fc28d"
+    },
+    {
+      "name": "Cocoa",
+      "light": "#815a49",
+      "dark": "#c9a28d"
+    },
+    {
+      "name": "Iris",
+      "light": "#8a538e",
+      "dark": "#cf9ad0"
+    },
+    {
+      "name": "Lagoon",
+      "light": "#1d7576",
+      "dark": "#79c5c6"
+    },
+    {
+      "name": "Ochre",
+      "light": "#806c27",
+      "dark": "#d4bd7b"
+    },
+    {
+      "name": "Slate",
+      "light": "#54687f",
+      "dark": "#9bb2cb"
+    },
+    {
+      "name": "Orchid",
+      "light": "#885d78",
+      "dark": "#d1a1bd"
+    },
+    {
+      "name": "Juniper",
+      "light": "#497367",
+      "dark": "#9abeb2"
+    },
+    {
+      "name": "Brick",
+      "light": "#a24f49",
+      "dark": "#ed988a"
+    },
+    {
+      "name": "Steel",
+      "light": "#5e6671",
+      "dark": "#adb7bf"
+    }
   ],
   "labels": {
     "self": "Host",
@@ -46,6 +126,10 @@
     "paused": "Paused",
     "active": "Active",
     "accepted": "Accepted",
+    "reserved": "Reserved",
+    "queued": "Queued",
+    "running": "Running",
+    "unknown": "Unknown",
     "ready": "Ready",
     "optional": "Optional",
     "waiting": "Waiting",
@@ -70,6 +154,8 @@
     "Unknown": "Неизвестно",
     "accepted": "принято",
     "Previous approval": "Предыдущее разрешение",
+    "Active reservations will remain after the host change.": "После смены ведущего агента активные резервирования сохранятся.",
+    "Reserved": "Зарезервировано",
     "reconcile before release": "проверьте историю перед снятием брони",
     "Attempt": "Попытка",
     "Previous run": "Предыдущий запуск",
@@ -180,7 +266,6 @@
     "Only implementation nodes write files. Native nodes are read-only.": "Уберите пути для изменений или выберите «Реализация». Субагент может только читать файлы.",
     "Choose safe relative paths.": "Укажите относительные пути внутри проекта, исключите служебные и закрытые файлы.",
     "Specify allowed levels for choose, one level for fixed, none for inherit.": "В разделе «Исполнители» выберите один фиксированный уровень рассуждения, несколько допустимых или наследование настроек.",
-    "Codex coordination is off for this host and project.": "Для этого проекта координация Codex выключена. Проверьте права на вкладке «Правила».",
     "Coordination paused. Resume it in the project policy.": "Координация приостановлена. Возобновите её в настройках прав проекта.",
     "Open Workflows, finish this workflow and install its command again.": "Завершите сценарий и заново установите его команду.",
     "Use the approved revision from routes_workflow.": "Версия сценария изменилась. Откройте сохранённую версию и проверьте права проекта.",
@@ -1125,6 +1210,37 @@
     "to": "на",
     "Remove this route?": "Удалить этот маршрут?",
     "Remove this project?": "Удалить этот проект?",
-    "Remove this integration?": "Удалить эту интеграцию?"
+    "Remove this integration?": "Удалить эту интеграцию?",
+    "Host instructions": "Инструкции ведущего",
+    "not granted": "нет доступа",
+    "Choose one coordinating host.": "Выберите одного ведущего хоста.",
+    "Choose one approved host for this project before reviewing changes.": "Выберите разрешённого ведущего хоста для этого проекта перед проверкой изменений.",
+    "Grant this host access in Projects before approving.": "Разрешите этому хосту доступ в «Проектах» перед утверждением.",
+    "Choose a registered canonical root and grant host access.": "Выберите корневую папку Git и разрешите выбранному хосту доступ к ней в «Проектах».",
+    "Choose a registered canonical root and grant Antigravity access.": "Выберите корневую папку Git и разрешите Antigravity доступ к ней в «Проектах».",
+    "Choose a registered canonical root and grant OpenCode 2 access.": "Выберите корневую папку Git и разрешите OpenCode 2 доступ к ней в «Проектах».",
+    "Choose a registered canonical root and grant ZCode access.": "Выберите корневую папку Git и разрешите ZCode доступ к ней в «Проектах».",
+    "Coordination is off for this host and project.": "Координация выключена для этого хоста и проекта. Проверьте права на вкладке «Правила».",
+    "Managed coordination is off for this host and project.": "Управляемая координация выключена для этого хоста и проекта. Проверьте права на вкладке «Правила».",
+    "Coordination is off for this project.": "Координация выключена для этого проекта.",
+    "Saved coordination policy is invalid. Review and approve locally.": "Сохранённые правила координации повреждены. Проверьте и утвердите их локально.",
+    "Hybrid native subagents are currently supported only for Codex. Use Managed only.": "Гибридные встроенные субагенты сейчас поддерживаются только для Codex. Выберите «Без субагентов».",
+    "Native subagent registration is currently supported only for Codex.": "Регистрация встроенных субагентов сейчас поддерживается только для Codex.",
+    "Future tasks for this root and the selected host until paused or revoked.": "Будущие задачи для этого корня и выбранного хоста до паузы или отзыва.",
+    "No project recipes. The coordinating host can propose a draft after a successful result.": "Рецептов проекта пока нет. Ведущий хост может предложить черновик после успешного результата.",
+    "Command installed. Restart your host to use it.": "Команда установлена. Перезапустите хост для её вызова.",
+    "Install the command, restart your host, then invoke it in an approved project. Installation gives no access to files.": "Установите команду, перезапустите хост и вызовите её в проекте с подтверждённым доступом. Установка команды не даёт доступа к файлам.",
+    "Updated shared coordinator skill. Restart your host.": "Общий навык координатора обновлён. Перезапустите хост.",
+    "Automatic global instruction attach is only supported for Codex. Use the shared skill or MCP tools directly.": "Автоматическая вставка глобальных инструкций поддерживается только для Codex. Используйте общий навык или инструменты MCP напрямую.",
+    "Automatic AGENTS.md instructions and observation hooks are Codex-only and are not written for this host. You can install the shared skill in ~/.agents/skills or invoke MCP tools manually after registering the host.": "Автоматические инструкции AGENTS.md и хуки наблюдения доступны только для Codex и не записываются для этого хоста. Вы можете установить общий навык в ~/.agents/skills или вызывать инструменты MCP вручную после регистрации хоста.",
+    "These actions affect the local Codex home and ~/.agents/skills across projects. Installing the skill or attaching the automatic instruction grants no project access. Restart Codex after changes.": "Эти действия затрагивают локальный каталог Codex и ~/.agents/skills для всех проектов. Установка навыка или автоинструкции не даёт доступа к проектам. Перезапустите Codex после изменений.",
+    "Observation hooks for spawn_agent are only supported for Codex.": "Хуки наблюдения для spawn_agent поддерживаются только для Codex.",
+    "Cannot approve retry for an attempt from a previous host or consent.": "Нельзя разрешить повтор попытки из прежнего хоста или согласия.",
+    "Choose a supported MCP host.": "Выберите поддерживаемый хост MCP.",
+    "Choose a coordinating host with --host.": "Укажите ведущего хоста через --host.",
+    "Project policy approves a different coordinating host.": "Политика проекта утверждает другого ведущего хоста.",
+    "Conflicting --host and policy JSON host.": "Конфликт между --host и полем host в JSON политики.",
+    "Host defines the public KMP contract": "Ведущий определяет публичный контракт KMP",
+    "Host checks patches and runs Gradle": "Ведущий проверяет патчи и запускает Gradle"
   }
 }

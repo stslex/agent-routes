@@ -1036,6 +1036,113 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(graph()["nodes"][-1]["owners"], ["self", "route"])
         editor.close()
 
+    def test_workflow_host_selection_preview_reopen_and_instructions(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+
+        from agent_routes import coordination, ownership
+
+        self.panel.resize(1160, 770)
+        root = str(self.home)
+        self.panel.settings.projects[root] = False
+        self.panel.settings.policies[root] = config.ProjectPolicy(hosts=["opencode"])
+        config.save(self.panel.settings)
+        self.panel.catalogChanged.emit()
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        content = editor.property("contentItem")
+
+        def press(name):
+            QTest.qWait(50)
+            control = self.find_item("workflow-" + name, content)
+            self.assertTrue(control and control.isVisible(), name)
+            control.clicked.emit()
+            QTest.qWait(40)
+
+        press("new")
+        press("tab-2")
+        self.find_item("workflow-access-project", content).activated.emit(1)
+        QTest.qWait(60)
+        # Single allowed host (opencode) is preselected — never silently Codex
+        self.assertEqual(self.qml_value(editor, "policy")["host"], "opencode")
+        press("mode-manual")
+        press("inspect")
+        preview_en = self.find_item("workflow-policy-preview", content).property("text")
+        self.assertIn("OpenCode 2", preview_en)
+        self.panel.setLanguage("ru")
+        self.app.processEvents()
+        preview_ru = self.find_item("workflow-policy-preview", content).property("text")
+        self.assertIn("OpenCode 2", preview_ru)
+        self.assertIn("Ведущий", preview_ru)
+        self.panel.setLanguage("en")
+        press("approve")
+        self.assertEqual(coordination.local_host(root), "opencode")
+        self.assertIn("OpenCode 2", self.find_item("workflow-status", content).property("text"))
+
+        # Tab 6 (Host): non-Codex hides attach/detach and never writes ~/.codex/AGENTS.md
+        press("tab-6")
+        press("instructions-host-opencode")
+        press("preview-instructions")
+        self.assertIsNotNone(self.find_item("workflow-instruction-install", content))
+        self.assertIsNone(self.find_item("workflow-instruction-attach", content))
+        press("instruction-install")
+        self.assertTrue((self.home / ".agents/skills/route-coordinator-v1/SKILL.md").is_file())
+        self.assertFalse((self.home / ".codex").exists())
+
+        # Reopen editor and verify opencode persists
+        editor.close()
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        content = editor.property("contentItem")
+        press("new")
+        press("tab-2")
+        self.find_item("workflow-access-project", content).activated.emit(1)
+        QTest.qWait(60)
+        self.assertEqual(self.qml_value(editor, "policy")["host"], "opencode")
+        self.assertIn("OpenCode 2", self.find_item("workflow-status", content).property("text"))
+
+        # Project with multiple granted hosts leaves draft host empty, resets hybrid->managed on switch,
+        # and shows both current and proposed hosts when changing a saved host
+        self.panel.settings.policies[root] = config.ProjectPolicy(hosts=["codex", "opencode"])
+        config.save(self.panel.settings)
+        self.panel.catalogChanged.emit()
+        press("host-codex")
+        press("native-hybrid")
+        self.assertEqual(self.qml_value(editor, "policy")["native"], "hybrid")
+        press("host-opencode")
+        self.assertEqual(self.qml_value(editor, "policy")["native"], "managed")
+        press("host-codex")
+        journal = ownership.load(root)
+        journal["attempts"].append({
+            "handle": "0123456789abcdef", "host": "opencode", "owner": "self",
+            "generation": 2, "state": "reserved",
+        })
+        ownership.save(root, journal)
+        press("inspect")
+        switch_preview = self.find_item("workflow-policy-preview", content).property("text")
+        self.assertIn("OpenCode 2", switch_preview)
+        self.assertIn("Codex", switch_preview)
+        self.assertIn("Active reservations will remain after the host change.", switch_preview)
+        self.assertIn("OpenCode 2 · 0123456789abcdef · Attempt 2 · Reserved", switch_preview)
+        self.panel.setLanguage("ru")
+        self.app.processEvents()
+        switch_ru = self.find_item("workflow-policy-preview", content).property("text")
+        self.assertIn("После смены ведущего агента", switch_ru)
+        self.assertIn("Попытка 2 · Зарезервировано", switch_ru)
+        self.panel.setLanguage("en")
+        press("revoke")
+        self.assertEqual(self.qml_value(editor, "policy")["host"], "")
+
+        # Project with zero granted hosts leaves draft host empty (never defaults to Codex)
+        self.panel.settings.policies[root] = config.ProjectPolicy(hosts=[])
+        config.save(self.panel.settings)
+        self.panel.catalogChanged.emit()
+        press("revoke")
+        self.assertEqual(self.qml_value(editor, "policy")["host"], "")
+        press("inspect")
+        self.assertIn("Choose one coordinating host", editor.property("feedback"))
+        editor.close()
+
     def test_bulk_access_review_apply_and_undo(self):
         from PySide6.QtTest import QTest
 

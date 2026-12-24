@@ -7,7 +7,7 @@ from . import (
     coordination,
     coordinator,
     delivery,
-    history,
+    hosts,
     ownership,
     process,
     recipes,
@@ -15,9 +15,15 @@ from . import (
 )
 
 
+def _host_name(host):
+    spec = hosts.BY_ID.get(host)
+    return spec.name if spec else host
+
+
 def _describe(policy):
     mode = "Manual · " + policy.workflow if policy.workflow else policy.mode.capitalize()
     lines = [
+        f"Host · {_host_name(policy.host)} ({policy.host})",
         f"{mode} · {policy.native} · {policy.parallel} simultaneous · {policy.calls} calls per workflow",
         "Installed commands only, including future installations. Project limits still apply."
         if policy.mode == "commands" else "Template · " + (policy.graph or "Any valid plan"),
@@ -36,10 +42,13 @@ def _inspect(project, data):
     policy = coordination.Policy.model_validate(data["policy"])
     # A legacy manual template can be approved again after switching policies.
     # Show the fresh ID in the receipt before the user consents to it.
+    path = coordination.path(project)
     if policy.library and policy.workflow == policy.graph:
-        path = coordination.path(project)
-        current = history.read_json(path)["policy"] if path.exists() else {}
-        if current.get("library") != policy.library:
+        try:
+            _, saved = coordination.read_policy(project)
+        except (OSError, ValueError):
+            saved = None
+        if not saved or saved.library != policy.library:
             used = {row["workflow"] for row in ownership.load(project)["attempts"]}
             suffix = 1
             while policy.workflow in used:
@@ -50,13 +59,23 @@ def _inspect(project, data):
     if policy.graph and "graph" in data and process.Graph.model_validate(data["graph"]).revision != info["revision"]:
         raise ValueError("Save the edited template before approving this policy.")
     current = coordination.Policy.model_validate(info["current"]) if info["current"] else None
-    previous = _describe(current) if current else "Off"
+    previous = (
+        _describe(current)
+        if current
+        else ("Saved coordination policy is invalid. Review and approve locally." if path.exists() else "Off")
+    )
+    change = info.get("host_change")
+    if change and change["active_reservations"]:
+        previous += "\nActive reservations will remain after the host change."
+        for row in change["active_reservations"]:
+            previous += f"\n{_host_name(row['host'])} · {row['handle']} · Attempt {row['generation']} · {row['state']}"
     recipients = "\n".join(f"{key} · {label}" for key, label in info["recipients"].items())
     return {
         # Keep the original text for older clients. Native editors render the
         # exact inspected values, translating only headings and enum labels.
         "project": str(project),
         "current": current.model_dump() if current else None,
+        **({"host_change": change} if change else {}),
         "proposed": info["policy"],
         "revision": info["revision"],
         "recipients": info["recipients"],
@@ -78,6 +97,9 @@ def _attempts(project, work):
         handle = item.get("handle") or item["id"]
         name = item.get("workflow", "")
         state = item["state"]
+        host = item.get("host", "codex")
+        task = item.get("task", handle)
+        title = f"{titles.get(name, name)} / {task}" if name else task
         details = [handle, f"Attempt {item['generation']}"]
         if item.get("owner"):
             details.append(f"{item['owner']} · {item['reason']} · {item['phase']}")
@@ -96,8 +118,9 @@ def _attempts(project, work):
             )
         rows.append(
             {
-                "title": f"{titles.get(name, name)} / {item.get('task', handle)} · {state}",
+                "title": f"{title} · {_host_name(host)} · {state}",
                 "detail": "\n".join(details),
+                "host": host,
                 "handle": handle,
                 "generation": item["generation"],
                 "state": state,
@@ -114,14 +137,18 @@ def _attempts(project, work):
                 )
     # Expired consent hides results but must not hide a reservation that still blocks work.
     visible = {r.get("handle") for r in rows}
-    for entry in ownership.load(project)["attempts"]:
+    journal = ownership.load(project)
+    ownership.reconcile(journal)
+    for entry in journal["attempts"]:
         if entry["handle"] in visible:
             continue
         if entry["state"] in ownership.ACTIVE:
+            prev_id = entry.get("host", "codex")
             rows.append(
                 {
-                    "title": entry["handle"],
+                    "title": f"{entry['handle']} · {_host_name(prev_id)}",
                     "detail": "Previous approval · reconcile before release",
+                    "host": prev_id,
                     **{k: entry[k] for k in ("handle", "state", "generation")},
                 }
             )
@@ -163,14 +190,34 @@ def _overview(project):
                     f"{', '.join(enabled['phases'])}\n{v['hash']}",
                 }
             )
-    policy = (
-        state["policy"]
-        or coordination.Policy(
-            version=1, host="codex", mode="commands", targets={}, groups={}, routes=[]
-        ).model_dump()
-    )
+    settings = config.load().saved_grants()
+    allowed_hosts = [spec.id for spec in hosts.SPECS if settings.host_allowed(project, spec.id)]
+    policy = state["policy"] or {
+        "version": 1,
+        "host": allowed_hosts[0] if len(allowed_hosts) == 1 else "",
+        "mode": "commands",
+        "workflow": None,
+        "native": "managed",
+        "routes": [],
+        "targets": {},
+        "groups": {},
+        "parallel": 2,
+        "calls": 4,
+        "graph": None,
+        "recipes": [],
+    }
     return {
         "status": state["status"],
+        "host": state["host"],
+        "hosts": [
+            {
+                "id": spec.id,
+                "name": spec.name,
+                "allowed": spec.id in allowed_hosts,
+                "capabilities": coordination.host_capabilities(spec.id),
+            }
+            for spec in hosts.SPECS
+        ],
         "policy": policy,
         "catalog": catalog,
         "runs": _attempts(project, state["work"]),
@@ -378,7 +425,7 @@ def editor(project, action, data):
     if action == "check":
         return coordination.dry_run(
             project,
-            "codex",
+            coordination.local_host(project),
             process.Graph.model_validate(data["graph"]),
             data.get("choices", {}),
             data.get("accepted", []),

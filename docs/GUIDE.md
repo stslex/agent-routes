@@ -1,6 +1,6 @@
 # Agent Routes user guide
 
-[Codex coordination v1](COORDINATION.md) is optional. Its manual and persistent permissions, workflow editor, recovery and removal are separate from the ordinary explicit route examples below.
+[Coordination v1](COORDINATION.md) is optional. Its host choice, manual and persistent permissions, workflow editor, recovery and removal are separate from the ordinary explicit route examples below.
 
 See the [quick start](../README.md) for your first review or the [macOS guide](MACOS.md) for the native app. The examples below use the `agent-routes` command. On macOS, substitute the [CLI inside the installed bundle](MACOS.md#window-and-background-behavior). On Linux, use the installed command or `./result/bin/agent-routes` after a Nix build.
 

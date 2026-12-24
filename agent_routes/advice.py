@@ -5,7 +5,7 @@ from pathlib import Path
 from . import evidence, reviews
 
 
-def recommend(project, journal, node, consent, choices, required):
+def recommend(project, journal, node, consent, choices, required, *, host=None):
     reasons = []
     if any(
         Path(p).stem.lower()
@@ -21,7 +21,7 @@ def recommend(project, journal, node, consent, choices, required):
         for c in evidence.criteria(db).values()
     ):
         reasons.append("A required criterion lacks coverage.")
-    view = reviews.View(project, journal, node.workflow_id, consent)
+    view = reviews.View(project, journal, node.workflow_id, consent, host=host)
     if any(
         r["reviews"] and "blocking_findings" in view.status(r)["reasons"] for r in view.latest.values()
     ):

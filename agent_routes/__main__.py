@@ -15,9 +15,14 @@ def main():
         from .mac_files import serve
 
         return serve()
+    from typing import get_args
+
+    from . import discovery
+
+    host_ids = get_args(discovery.HostId)
     parser = argparse.ArgumentParser(prog="agent-routes")
     sub = parser.add_subparsers(dest="action", required=True)
-    management = sub.add_parser("coordinate", help="Local Codex v1 management")
+    management = sub.add_parser("coordinate", help="Local Coordination v1 management")
     if sys.argv[1:2] == ["coordinate"]:
         from . import coordinator
 
@@ -26,7 +31,7 @@ def main():
     register.add_argument("--command", help="Stable absolute launcher path")
     serve = sub.add_parser("mcp")
     for p in (register, serve):
-        p.add_argument("--host", default="codex", choices=("codex", "agy", "opencode", "zcode"))
+        p.add_argument("--host", default="codex", choices=host_ids)
     bar_parser = sub.add_parser("bar")
     bar_parser.add_argument("--watch", action="store_true")
     bar_parser.add_argument(
@@ -39,7 +44,7 @@ def main():
     preview.add_argument("route")
     preview.add_argument("--project", default=os.getcwd(),
                          help="Saved Git root, or with Allow all an absolute folder or '' for task text only")
-    preview.add_argument("--host", default="codex", choices=("codex", "agy", "opencode", "zcode"))
+    preview.add_argument("--host", default="codex", choices=host_ids)
     preview.add_argument("--phase", default="implement", choices=("implement", "investigate", "review"))
     preview.add_argument("--member", action="append", help="Select a route integration, repeat in assignment order")
     stats = sub.add_parser("analytics", help="Summarize finished runs from local history")
@@ -58,8 +63,8 @@ def main():
     doctor.add_argument("--integration", help="Saved Antigravity integration ID")
     doctor.add_argument("--agy-login", choices=("google", "gemini"),
                         help="Check an agy acp login mode on macOS without changing saved settings")
-    doctor.add_argument("--host", choices=["agy", "codex", "opencode", "zcode"], default="agy",
-                        help="Coordinating host to check (default: agy)")
+    doctor.add_argument("--host", choices=host_ids, default="agy",
+                        help="MCP host to check (default: agy)")
     doctor.add_argument("--project", help="Saved project root for grant checks")
     doctor.add_argument("--json", action="store_true", help="Print Antigravity checks as JSON")
     for name in ("_panel", "hosts", "tray", "sync", "init"):

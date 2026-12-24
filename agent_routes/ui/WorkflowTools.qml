@@ -7,6 +7,9 @@ C.ScrollView {
     id: page
     required property var view
     property var instructions:null
+    property string instructionHost: ""
+    readonly property string activeInstructionHost: instructionHost || view.policy?.host || view.overview?.host || "codex"
+    onActiveInstructionHostChanged: instructions = null
     property string transferText: ""
     property var transfer: null
     property var slots: []
@@ -124,7 +127,7 @@ C.ScrollView {
         }
         ColumnLayout {
             visible:page.view.tab===4; Layout.fillWidth:true
-            WorkNote { text:Skin.t(page.proposals.length ? "Choose a draft or an approved version. Review all changes before enabling a recipe." : "No project recipes. Codex can propose a draft after a successful result.") }
+            WorkNote { text:Skin.t(page.proposals.length ? "Choose a draft or an approved version. Review all changes before enabling a recipe." : "No project recipes. The coordinating host can propose a draft after a successful result.") }
             Repeater {
                 model:page.view.tab===4 ? page.proposals : []
                 delegate: Button {
@@ -200,18 +203,36 @@ C.ScrollView {
         }
         ColumnLayout {
             visible:page.view.tab===6; Layout.fillWidth:true
-            Type { text:Skin.t("Codex instructions"); font.weight:Font.DemiBold }
-            WorkNote { text:Skin.t("These actions affect the local Codex home across projects. Installing the skill or attaching the automatic instruction grants no project access. Restart Codex after changes.") }
-            Button { text:Skin.t("Preview instructions"); onClicked:page.instructions=page.view.call("instructions") }
-            WorkNote { text:page.instructions ? page.instructions.skill+page.instructions.fragment : ""; mono:true }
+            Type { text:Skin.t("Host instructions"); font.weight:Font.DemiBold }
+            WorkChecks {
+                objectName:"workflow-instructions-host"
+                options:["codex","agy","opencode","zcode"]
+                values:[page.activeInstructionHost]
+                label:k=>page.view.hostName(k)
+                onPicked:k=>{ page.instructionHost=k; page.instructions=null }
+            }
+            WorkNote {
+                text:Skin.t(page.activeInstructionHost==="codex"
+                    ? "These actions affect the local Codex home and ~/.agents/skills across projects. Installing the skill or attaching the automatic instruction grants no project access. Restart Codex after changes."
+                    : "Automatic AGENTS.md instructions and observation hooks are Codex-only and are not written for this host. You can install the shared skill in ~/.agents/skills or invoke MCP tools manually after registering the host.")
+            }
+            Button {
+                objectName:"workflow-preview-instructions"
+                text:Skin.t("Preview instructions")
+                onClicked:page.instructions=page.view.call("instructions",{host:page.activeInstructionHost})
+            }
+            WorkNote { text:page.instructions ? page.instructions.skill+(page.instructions.fragment || "") : ""; mono:true }
             Flow {
                 visible:!!page.instructions; Layout.fillWidth:true; spacing:6
                 Repeater {
-                    model:[["install","Install skill"],["uninstall","Remove skill"],["attach","Attach auto instruction"],["detach","Detach auto instruction"]]
+                    model:page.instructions?.supports_attach
+                        ? [["install","Install skill"],["uninstall","Remove skill"],["attach","Attach auto instruction"],["detach","Detach auto instruction"]]
+                        : [["install","Install skill"],["uninstall","Remove skill"]]
                     delegate:Button {
                         required property var modelData
+                        objectName:"workflow-instruction-"+modelData[0]
                         text:Skin.t(modelData[1])
-                        onClicked:if(page.view.call(modelData[0])) page.view.report(Skin.t(modelData[1])+" · "+Skin.t("Done"))
+                        onClicked:if(page.view.call(modelData[0],{host:page.activeInstructionHost})) page.view.report(Skin.t(modelData[1])+" · "+Skin.t("Done"))
                     }
                 }
             }

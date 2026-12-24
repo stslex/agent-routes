@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from decimal import Decimal
 
-from . import accounting, activity, config, history, reports, request_costs
+from . import accounting, activity, config, history, ownership, reports, request_costs
 from .cli_events import TOKEN_SUBSETS
 
 DECISIONS = ("unchecked", "confirmed", "duplicate", "false_positive")
@@ -471,8 +471,17 @@ def coordinated_results():
         for row in attempts:
             if row["state"] != "accepted":
                 continue
-            related = [a for a in attempts if a["logical"] == row["logical"]
-                       and a["workflow"] == row["workflow"] and a["generation"] <= row["generation"]]
+            row_host = row.get("host", "codex")
+            row_consent = row.get("consent")
+            related = [
+                a
+                for a in attempts
+                if a["logical"] == row["logical"]
+                and a["workflow"] == row["workflow"]
+                and a["generation"] <= row["generation"]
+                and ownership.matches_host(a, row_host)
+                and (row_consent is None or a.get("consent") == row_consent)
+            ]
             groups = Counter()
             waits, turns, missing = [], [], 0
             for attempt in related:
@@ -495,10 +504,17 @@ def coordinated_results():
                         missing += 1
                     if tokens.get("turns"):
                         turns.append(tokens["turns"])
-            checks = [a for a in attempts if a["workflow"] == row["workflow"] and
-                      a["reviews"] == row["task"] and a["state"] == "accepted"]
+            checks = [
+                a
+                for a in attempts
+                if a["workflow"] == row["workflow"]
+                and a["reviews"] == row["task"]
+                and a["state"] == "accepted"
+                and ownership.matches_host(a, row_host)
+                and (row_consent is None or a.get("consent") == row_consent)
+            ]
             yield {
-                "handle": row["handle"], "owner": row["owner"], "launches_by_group": dict(groups),
+                "handle": row["handle"], "host": row_host, "owner": row["owner"], "launches_by_group": dict(groups),
                 "accepted_reviews": len(checks),
                 "useful_reviews": sum(a["useful"] for a in checks) if all("useful" in a for a in checks) else None,
                 "retries": len(related) - 1,

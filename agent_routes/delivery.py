@@ -3,7 +3,7 @@
 import time
 import uuid
 
-from . import coordination, evidence, ownership, requirements, reviews
+from . import coordination, evidence, hosts, ownership, requirements, reviews
 from .permissions import PlanError, digest
 
 SCOPE = (
@@ -509,10 +509,11 @@ def _edited_checks(db, old, data):
     return result, keys
 
 
-def local(project, action, data, *, host="codex"):
+def local(project, action, data, *, host=None):
     workflow = data["workflow"]
     with ownership.locked(project):
-        _, _, consent, graph = coordination._access(project, host, workflow)
+        active_host = coordination.local_host(project) if host is None else host
+        _, _, consent, graph = coordination._access(project, active_host, workflow)
         db = evidence.load(project, workflow, consent)
         if action == "spec":
             return requirements.propose(project, data["path"])
@@ -553,7 +554,7 @@ def local(project, action, data, *, host="codex"):
             evidence.save(project, consent, db)
         journal = ownership.load(project)
         ownership.reconcile(journal)
-        view = reviews.View(project, journal, workflow, consent)
+        view = reviews.View(project, journal, workflow, consent, host=active_host)
         result = summary(project, db, graph, view)
         if action == "decision":
             if data["proof"] != result["proof"]:
@@ -597,6 +598,8 @@ def local(project, action, data, *, host="codex"):
 
 
 def compact(project, host, workflow, criterion=None):
+    if host not in hosts.BY_ID:
+        raise PlanError("Coordination is off for this host and project.")
     info = local(project, "delivery", {"workflow": workflow}, host=host)
     rows = info.pop("criteria")
     info.pop("replacements")

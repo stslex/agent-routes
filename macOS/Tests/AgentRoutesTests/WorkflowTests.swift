@@ -225,6 +225,7 @@ final class WorkflowTests: XCTestCase {
 
     func testPolicyEditorKeepsSharedLimitsAndRoundTrips() throws {
         var policy = WorkflowPolicy()
+        policy.host = "opencode"
         policy.set("one", recipient: WorkflowRecipient(group: "chatgpt"))
         policy.groups["chatgpt"] = 2
         policy.set("two", recipient: WorkflowRecipient(group: "chatgpt", model: "different"))
@@ -232,5 +233,72 @@ final class WorkflowTests: XCTestCase {
         XCTAssertEqual(policy.groups, ["chatgpt": 2])
         let data = try JSONEncoder().encode(policy)
         XCTAssertEqual(try JSONDecoder().decode(WorkflowPolicy.self, from: data), policy)
+        for host in ["codex", "agy", "opencode", "zcode"] {
+            var variant = WorkflowPolicy(host: host)
+            variant.mode = "manual"
+            variant.workflow = "small-fix"
+            let encoded = try JSONEncoder().encode(variant)
+            XCTAssertEqual(try JSONDecoder().decode(WorkflowPolicy.self, from: encoded).host, host)
+        }
+        let overviewRaw = Data("""
+        {"status":"manual","host":"opencode",
+         "hosts":[{"id":"opencode","name":"OpenCode 2","allowed":true,"capabilities":{"mcp":true,"native":false}}],
+         "policy":{"version":1,"host":"opencode","mode":"manual","workflow":"small-fix","native":"managed",
+                   "routes":[],"targets":{},"groups":{},"parallel":2,"calls":4,"recipes":[]},
+         "catalog":[],"runs":[{"title":"OpenCode 2 · reserved","detail":"Attempt 2","host":"opencode",
+                              "handle":"0123456789abcdef","generation":2,"state":"reserved"}],
+         "workflows":[],"proposals":[]}
+        """.utf8)
+        let overview = try JSONDecoder().decode(WorkflowOverview.self, from: overviewRaw)
+        XCTAssertEqual(overview.host, "opencode")
+        XCTAssertEqual(overview.hosts?.first?.name, "OpenCode 2")
+        XCTAssertEqual(overview.policy.host, "opencode")
+        XCTAssertEqual(overview.runs.first?.host, "opencode")
+
+        let emptyOverviewRaw = Data("""
+        {"status":"off","host":null,
+         "hosts":[{"id":"codex","name":"Codex","allowed":true,"capabilities":{"mcp":true,"native":true}},
+                  {"id":"opencode","name":"OpenCode 2","allowed":true,"capabilities":{"mcp":true,"native":false}}],
+         "policy":{"version":1,"host":"","mode":"commands","workflow":null,"native":"managed",
+                   "routes":[],"targets":{},"groups":{},"parallel":2,"calls":4,"recipes":[]},
+         "catalog":[],"runs":[],"workflows":[],"proposals":[]}
+        """.utf8)
+        let emptyOverview = try JSONDecoder().decode(WorkflowOverview.self, from: emptyOverviewRaw)
+        XCTAssertNil(emptyOverview.host)
+        XCTAssertEqual(emptyOverview.policy.host, "")
+
+        let inspectionRaw = Data("""
+        {"project":"/tmp/example","stamp":"abc","scope":"Local project","recipients":{},
+         "text":"Host · OpenCode 2 -> Codex",
+         "host_change":{"from":"opencode","to":"codex","active_reservations":[
+             {"host":"opencode","handle":"0123456789abcdef","generation":2,"state":"reserved"}]},
+         "current":{"version":1,"host":"opencode","mode":"manual","workflow":"w","native":"managed",
+                    "routes":[],"targets":{},"groups":{},"parallel":2,"calls":4,"recipes":[]},
+         "proposed":{"version":1,"host":"codex","mode":"manual","workflow":"w","native":"managed",
+                     "routes":[],"targets":{},"groups":{},"parallel":2,"calls":4,"recipes":[]}}
+        """.utf8)
+        let inspection = try JSONDecoder().decode(WorkflowInspection.self, from: inspectionRaw)
+        XCTAssertEqual(inspection.current?.host, "opencode")
+        XCTAssertEqual(inspection.proposed.host, "codex")
+        let change = try XCTUnwrap(inspection.host_change)
+        XCTAssertEqual(change.from, "opencode")
+        XCTAssertEqual(change.to, "codex")
+        let reservation = try XCTUnwrap(change.active_reservations.first)
+        XCTAssertEqual(reservation.host, "opencode")
+        XCTAssertEqual(reservation.handle, "0123456789abcdef")
+        XCTAssertEqual(reservation.generation, 2)
+        XCTAssertEqual(reservation.state, "reserved")
+
+        let catalog = InterfaceCatalog.shared
+        for key in [
+            "Coordinating host",
+            "Active reservations will remain after the host change.",
+            "Host instructions",
+            "not granted",
+            "Choose one coordinating host.",
+            "Managed coordination is off for this host and project.",
+        ] {
+            XCTAssertNotNil(catalog.ru[key], key)
+        }
     }
 }

@@ -75,7 +75,7 @@ def extra(project, files, env):
     }
 
 
-def execute(project, spec, argv, *, imported=False):
+def execute(project, spec, argv, *, imported=False, host=None):
     """Publish a pending attempt first. A crash or lost response cannot resurrect a green run."""
     from . import coordination, workspace
 
@@ -87,7 +87,8 @@ def execute(project, spec, argv, *, imported=False):
     request = digest([spec.model_dump(), argv, imported])
     key = spec.request_id or uuid.uuid4().hex
     with ownership.locked(project):
-        _, _, consent, graph = coordination._access(project, "codex", spec.workflow)
+        host = host or coordination.local_host(project)
+        _, _, consent, graph = coordination._access(project, host, spec.workflow)
         db = load(project, spec.workflow, consent)
         for previous in db["checks"]:
             if previous["id"] == key:
@@ -122,6 +123,7 @@ def execute(project, spec, argv, *, imported=False):
             if (
                 r["workflow"] == spec.workflow
                 and r["consent"] == consent
+                and coordination.matches_host(r, host)
                 and r["task"] in tasks
                 and r["state"] in ("ready", "accepted")
             ):
@@ -192,7 +194,7 @@ def execute(project, spec, argv, *, imported=False):
         db = load(project, spec.workflow, consent)
         index = next(i for i, v in enumerate(db["checks"]) if v["id"] == key)
         try:
-            if coordination.access(project, "codex", spec.workflow)[2] != consent:
+            if coordination.access(project, host, spec.workflow)[2] != consent:
                 raise ValueError("Expired consent.")
         except (ValueError, OSError):
             db["checks"][index]["state"] = "access_changed"

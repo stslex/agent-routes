@@ -164,6 +164,64 @@ class SessionTest(unittest.TestCase):
                 self.assertEqual(conn.getresponse().status, 403)
                 conn.close()
 
+    def test_coordinate_session_opencode_save_and_reopen(self):
+        project = self.home / "repo"
+        project.mkdir()
+        workspace.git(project, "init", "--template=")
+        (project / "f.txt").write_text("a\n")
+        workspace.git(project, "add", "f.txt")
+        workspace.git(
+            project,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-m",
+            "base",
+        )
+        root = str(project.resolve())
+        settings = config.load()
+        settings.projects[root] = False
+        settings.policies[root] = config.ProjectPolicy(hosts=["opencode"])
+        config.save(settings)
+
+        ov = json.loads(
+            self.session.handle(
+                {"action": "coordinate", "project": root, "operation": "overview", "payload": "{}"}
+            )
+        )
+        self.assertIsNone(ov["host"])
+        self.assertEqual(ov["policy"]["host"], "opencode")
+
+        draft = {**ov["policy"], "mode": "manual", "workflow": "small-fix"}
+        inspected = json.loads(
+            self.session.handle(
+                {
+                    "action": "coordinate",
+                    "project": root,
+                    "operation": "review-policy",
+                    "payload": json.dumps({"policy": draft}),
+                }
+            )
+        )
+        self.assertEqual(inspected["proposed"]["host"], "opencode")
+        self.session.handle(
+            {
+                "action": "coordinate",
+                "project": root,
+                "operation": "confirm-policy",
+                "payload": json.dumps({"policy": draft, "stamp": inspected["stamp"]}),
+            }
+        )
+        reopened = json.loads(
+            panel.Session().handle(
+                {"action": "coordinate", "project": root, "operation": "overview", "payload": "{}"}
+            )
+        )
+        self.assertEqual(reopened["host"], "opencode")
+        self.assertEqual(reopened["policy"]["host"], "opencode")
+
 
 @unittest.skipUnless(sys.platform == "darwin", "Requires macOS Seatbelt")
 class IsolationTest(unittest.TestCase):

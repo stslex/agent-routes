@@ -54,6 +54,39 @@ class Probes(unittest.TestCase):
             if keep_model:
                 self.assertEqual(result["choices"][0]["levels"], ["low"])
 
+    def test_missing_model_reopens_only_the_unprompted_agy_session(self):
+        ready = Mock()
+        agent = acp.Agent(None, ready)
+        options = [
+            {"id": "m", "category": "model", "currentValue": self.target.model},
+            {"id": "e", "category": "thought_level", "currentValue": "high"},
+            {"id": "mode", "category": "mode", "currentValue": "default"},
+        ]
+        agent.call = AsyncMock(side_effect=[
+            {"protocolVersion": 1},
+            {"sessionId": "first", "configOptions": options[1:]},
+            {"sessionId": "second", "configOptions": options},
+            {"configOptions": [*options[:2], {**options[2], "currentValue": "accept-edits"}]},
+        ])
+        asyncio.run(agent.connect(self.target, "high", True))
+        self.assertEqual([c.args[0] for c in agent.call.await_args_list],
+                         ["initialize", "session/new", "session/new", "session/set_config_option"])
+        self.assertEqual(agent.call.await_args.kwargs["sessionId"], "second")
+        ready.assert_called_once_with("ready", model=self.target.model, effort="high")
+
+    def test_missing_model_retry_is_bounded_and_agy_only(self):
+        hermes = config.Target(name="Hermes", kind="hermes", model="example")
+        for target, attempts in ((self.target, 2), (hermes, 1)):
+            with self.subTest(kind=target.kind), patch.object(sys, "platform", "linux"):
+                agent = acp.Agent(None, Mock())
+                agent.call = AsyncMock(side_effect=[
+                    {"protocolVersion": 1}, *[{"sessionId": str(i)} for i in range(attempts)]
+                ])
+                with self.assertRaisesRegex(acp.ProtocolError, "Missing ACP model selector"):
+                    asyncio.run(agent.connect(target, "high", False))
+                self.assertEqual(agent.call.await_count, attempts + 1)
+                agent.emit.assert_not_called()
+
     def test_rpc_failure_cannot_echo_a_private_message(self):
         proc = Mock()
         proc.stdout.readline = AsyncMock(return_value=(

@@ -1,6 +1,6 @@
 # Nix package and releases
 
-The same package includes the optional [Codex v1 workflow editor](COORDINATION.md). Building it does not install a coordinator skill, authorize any project or register a hook.
+The same package includes the optional [Coordination v1 workflow editor](COORDINATION.md). Building it does not install a coordinator skill, authorize any project or register a hook.
 
 The root [flake](../flake.nix) targets `x86_64-linux`. The package uses the `nixpkgs` revision in [flake.lock](../flake.lock). The desktop files, Python environment, Qt paths, Git and isolation helpers are assembled in [nix/package.nix](../nix/package.nix). The selected model clients must be installed separately.
 

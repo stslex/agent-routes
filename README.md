@@ -1,6 +1,6 @@
 # Agent Routes
 
-For optional per-project Codex delegation, see [Coordination v1](docs/COORDINATION.md). Try the offline Android graph under **Routes → Workflows**. [Installed workflow commands](docs/COORDINATION.md#call-a-workflow-by-name) use the current task’s repository. Configure its permissions separately in **Policy**. The feature starts off. [Verify a delivery](docs/DELIVERY.md) against the integrated tree and inspect cached account limits before starting workers.
+The host you approve for the project plans the work, integrates patches and verifies the result. [Coordination v1](docs/COORDINATION.md) is optional. Choose one supported host (`codex`, `agy`, `opencode`, or `zcode`) in the project policy. Changing that host requires local approval. Ordinary routes still require explicit selection. Try the offline Android graph under **Routes → Workflows**. [Installed workflow commands](docs/COORDINATION.md#call-a-workflow-by-name) use the current task’s repository. Configure its permissions separately in **Policy**. The feature starts off. [Verify a delivery](docs/DELIVERY.md) against the integrated tree and inspect cached account limits before starting workers.
 
 Ask Hermes, Codex and Antigravity to review the same Git diff. Run two at a time, watch the third wait in the queue, then compare their findings in your chat.
 

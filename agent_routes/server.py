@@ -61,7 +61,7 @@ def require_access(run_id):
 server = MCPServer(
     "agent-routes",
     instructions=(
-        "Ordinary routes require explicit user selection. Only Codex v1 may choose automatically when routes_capabilities returns auto. Manual requires an explicit workflow. In commands mode, use only a user-selected installed workflow. Never silently reroute. "
+        "Ordinary routes require explicit user selection. Only the approved Coordination v1 host may choose automatically when routes_capabilities returns auto. Manual requires an explicit workflow. In commands mode, use only a user-selected installed workflow. Never silently reroute. "
         "Within that route you can choose members per call for a focused check or independent work. "
         "Use routes_preview first. Keep the full reviewer plan for mandatory follow-up."
     ),
@@ -300,7 +300,7 @@ def routes_cancel(run_id: RunID, worker: Worker | None = None) -> dict:
 
 @server.tool(annotations=read)
 def routes_capabilities(project: str, phase: config.Phase, policy: Literal[1] = 1) -> dict:
-    """Codex coordination only. List locally approved choices. Never infer quota or grant access."""
+    """Coordination v1 only. List locally approved choices for the selected host. Never infer quota or grant access."""
     try:
         return coordination.capabilities(project, host, phase)
     except permissions.PlanError as exc:

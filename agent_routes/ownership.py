@@ -13,6 +13,13 @@ Error = permissions.PlanError
 ACTIVE = {"reserved", "queued", "running", "ready", "unknown"}
 
 
+def matches_host(record, host) -> bool:
+    """Legacy host-less records bind only to Codex; explicit records must match."""
+    if "host" in record:
+        return record["host"] == host
+    return host == "codex"
+
+
 def folder(project):
     return history.RUNS.parent / "coordination-v1" / permissions.digest(project)
 
@@ -22,8 +29,14 @@ def load(project):
     return history.read_json(path) if path.exists() else {"attempts": [], "receipts": {}}
 
 
-def locked(project):
-    return locked_digest(permissions.digest(project))
+@contextmanager
+def locked(project, *, expected_host=None):
+    with locked_digest(permissions.digest(project)):
+        if expected_host is not None:
+            from . import coordination
+
+            coordination.require_host(project, expected_host)
+        yield
 
 
 @contextmanager
@@ -76,7 +89,8 @@ def reconcile(journal):
             if time.time() - row["created"] > 10:
                 update(row, "unknown", at=row["created"] + 10)
             continue
-        if run.get("managed", {}).get("generation") != row["generation"]:
+        managed = run.get("managed")
+        if not isinstance(managed, dict) or managed.get("generation") != row["generation"]:
             update(row, "unknown", at=row["updated"])
         elif run["finished"]:
             workers = run["workers"]
@@ -126,12 +140,18 @@ class Duplicate(Error):
         super().__init__("Duplicate result or overlapping writes. Join " + row["handle"])
 
 
-def check(project, journal, node, key, words, version, *, renew=False, goal=None):
+def check(project, journal, node, key, words, version, *, renew=False, goal=None, consent=None, host=None):
     for run in history.scan():
         if run and run.get("checkout", run["project"]) == project and "managed" not in run and not run["finished"]:
             raise Error("Wait for the existing ordinary run to finish.")
     previous = None
     same_task = None
+    same_gen = 0
+    logical_gen = 0
+    # Generated command IDs change with consent. A prior acceptance cannot
+    # be reused by the new run. Manual IDs still protect identical goals.
+    command = journal.get("commands", {}).get(node.workflow_id, {})
+    scoped_run = consent is not None and command.get("consent") == consent
     for row in journal["attempts"]:
         same = (node.workflow_id, node.task_id) == (row["workflow"], row["task"])
         # A library template fixes the outcome text. A freshly authorized
@@ -140,28 +160,61 @@ def check(project, journal, node, key, words, version, *, renew=False, goal=None
         if (goal and row.get("goal_digest") and row["goal_digest"] != goal
                 and row["workflow"] != node.workflow_id and row["state"] == "accepted"):
             continue
+        row_host = row.get("host", "codex")
+        same_host = host is None or matches_host(row, host)
+        same_consent = consent is None or row.get("consent") == consent
+        if row["state"] in ACTIVE:
+            other = set(row["words"])
+            near = bool(
+                words
+                and len(other & set(words)) >= 0.7 * len(other | set(words))
+                and not node.separation
+            )
+            if not same_host:
+                if same or row["logical"] == key or intersects(node.writes, row["writes"]) or near:
+                    raise Error(
+                        f"Active reservation {row['handle']} (attempt {row['generation']}) belongs to previous host "
+                        f"{row_host}. Reconcile and release it locally with coordinate release."
+                    )
+            else:
+                if same and row["logical"] != key:
+                    raise Error("Task ID already describes a different result.")
+                if row["logical"] == key or intersects(node.writes, row["writes"]):
+                    raise Duplicate(row)
+                if near:
+                    raise Error("Possible duplicate. Join " + row["handle"] + " or explain separation.")
+        if not same_host or (
+            row["state"] not in ACTIVE and not same_consent
+            and (row["state"] != "accepted" or same or scoped_run)
+        ):
+            if same:
+                same_gen = max(same_gen, row["generation"])
+            elif row["logical"] == key:
+                logical_gen = max(logical_gen, row["generation"])
+            continue
         if same and row["logical"] != key:
             raise Error("Task ID already describes a different result.")
         if same:
             same_task = row
+            same_gen = max(same_gen, row["generation"])
         if same or row["logical"] == key:
             previous = row
-        if row["state"] in ACTIVE:
-            if row["logical"] == key or intersects(node.writes, row["writes"]):
-                raise Duplicate(row)
-            other = set(row["words"])
-            if words and len(other & set(words)) >= 0.7 * len(other | set(words)) and not node.separation:
-                raise Error("Possible duplicate. Join " + row["handle"] + " or explain separation.")
-        elif not same and row["state"] == "accepted" and row["logical"] == key and row["inputs"] == version:
+            if row["logical"] == key:
+                logical_gen = max(logical_gen, row["generation"])
+        if row["state"] not in ACTIVE and not same and row["state"] == "accepted" and row["logical"] == key and row["inputs"] == version:
             raise Error("Already accepted. Reuse " + row["handle"])
     # An earlier acceptance must not hide a newer reservation or point a
     # concurrent start at a superseded generation.
     if same_task and same_task["state"] == "accepted" and not renew:
         raise Error("Already accepted. Reuse " + same_task["handle"])
     previous = same_task or previous
-    if previous and previous["state"] != "accepted" and not previous.get("retry_approved"):
-        raise Error("Review the last attempt locally and approve a retry before previewing again.")
-    return (previous["generation"] + 1) if previous else 1
+    if previous and previous["state"] != "accepted":
+        retry_ok = bool(previous.get("retry_approved")) and (
+            consent is None or previous.get("consent") == consent
+        )
+        if not retry_ok:
+            raise Error("Review the last attempt locally and approve a retry before previewing again.")
+    return (same_gen + 1) if same_gen else ((logical_gen + 1) if logical_gen else 1)
 
 
 @contextmanager
@@ -191,9 +244,9 @@ def capacity(project, group, limits):
         yield True
 
 
-def resolve(project, handle, generation, action):
+def resolve(project, handle, generation, action, *, expected_host=None):
     """Local only. Never infer provider cancellation from timeout or lock loss."""
-    with locked(project):
+    with locked(project, expected_host=expected_host):
         journal = load(project)
         reconcile(journal)
         row = lookup(journal, handle, generation)
@@ -202,6 +255,15 @@ def resolve(project, handle, generation, action):
                 raise Error("Wait for the supervisor to exit.")
             update(row, "rejected")
         elif action == "retry" and row["state"] in ("rejected", "failed", "cancelled", "stale"):
+            from . import coordination
+
+            try:
+                saved, policy = coordination.read_policy(project)
+            except FileNotFoundError as exc:
+                raise Error("Coordination is off for this project.") from exc
+            saved_consent = permissions.digest({**saved, "paused": False})
+            if row["consent"] != saved_consent or not matches_host(row, policy.host):
+                raise Error("Cannot approve retry for an attempt from a previous host or consent.")
             row["retry_approved"] = True
         else:
             raise Error("Resolve unknown outcomes first. Active workers must stop before release.")

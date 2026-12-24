@@ -207,8 +207,14 @@ class Agent:
         if init.get("protocolVersion") != 1:
             raise ProtocolError("ACP protocol v1 is required")
         s = await self.call("session/new", cwd=worker_root.get(), mcpServers=[])
+        # Antigravity can return a session before its model catalog is ready.
+        # Retry only session creation, before selecting options or sending a prompt.
+        if target.kind == "agy" and not any(
+            opt.get("category") == "model" for opt in (s.get("configOptions") or [])
+        ):
+            s = await self.call("session/new", cwd=worker_root.get(), mcpServers=[])
         self.sid = s["sessionId"]
-        self.options = s.get("configOptions", [])
+        self.options = s.get("configOptions") or []
         return s
 
     async def connect(self, target, level, editable):

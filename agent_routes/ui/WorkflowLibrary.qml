@@ -73,7 +73,7 @@ ColumnLayout {
     function install(item) {
         if(!view.call("library-install",{id:item.id,version:item.version})) return
         if(current?.id===item.id) current=Object.assign({},current,{installed:true})
-        if(refresh()) view.report(Skin.t("Command installed. Restart Codex to use it."))
+        if(refresh()) view.report(Skin.t("Command installed. Restart your host to use it."))
     }
     function copy(item) {
         view.app.bridge.copyTemplate("$workflow-"+item.id)
@@ -203,6 +203,6 @@ ColumnLayout {
         }
     }
     WorkNote {
-        text:Skin.t("Install the command, restart Codex, then type it in an approved project. Installation gives no access to files.")
+        text:Skin.t("Install the command, restart your host, then invoke it in an approved project. Installation gives no access to files.")
     }
 }

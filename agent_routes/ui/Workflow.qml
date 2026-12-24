@@ -43,6 +43,9 @@ C.Popup {
     readonly property var levels: ["low","medium","high","xhigh","max","default"]
     readonly property var phases: ["investigate","implement","review"]
     function blank() { return {graph:{version:1,id:"workflow",nodes:[]},layout:{}} }
+    function hostName(id) {
+        return ({codex:"Codex", agy:"Antigravity", opencode:"OpenCode 2", zcode:"ZCode · Z.ai"})[id] || id || ""
+    }
     function clone(obj) { return JSON.parse(JSON.stringify(obj)) }
     function copy() { return clone(document) }
     function toggle(list,k) { return list.includes(k) ? list.filter(v=>v!==k) : list.concat([k]) }
@@ -335,9 +338,10 @@ C.Popup {
             }
             Item { Layout.fillWidth:true }
             Type {
+                objectName:"workflow-status"
                 visible:view.tab>=2 && view.tab<=4 && !!view.root
                 Layout.maximumWidth:Math.max(80,view.width-548)
-                text:"Codex  ·  "+Skin.message(Skin.label(view.overview.status || "off"))
+                text:(view.hostName(view.overview.host) || Skin.t("Coordination"))+"  ·  "+Skin.message(Skin.label(view.overview.status || "off"))
                 showFull:true; color:Skin.quiet
             }
         }

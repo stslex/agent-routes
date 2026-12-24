@@ -1,6 +1,8 @@
-# Codex coordination v1
+# Coordination v1
 
-Coordination starts **off**. Codex remains the only planner and integrator. Nothing reads a Max or Ultra flag, changes the host model, or asks a second model to select a worker. Existing commands such as `$work-glm` still need explicit selection. Their generated skills keep implicit invocation disabled.
+The host you approve for the project plans the work, integrates patches and verifies the result. Coordination v1 is optional. Choose one supported host (`codex`, `agy`, `opencode`, or `zcode`) in the project policy. Changing that host requires local approval. Ordinary routes still require explicit selection.
+
+Coordination starts **off**. The selected host remains the only planner and integrator under the active consent. Codex CLI, its login and its project grants are not required when you approve another host and non-Codex workers. Nothing reads a Max or Ultra flag, changes the host model, or asks a second model to select a worker. Existing commands such as `$work-glm` still need explicit selection. Their generated skills keep implicit invocation disabled.
 
 ## Try it in five minutes
 
@@ -21,9 +23,9 @@ Open **Routes → Workflows** to see every saved workflow on this device. Search
 ### Call a workflow by name
 
 1. Give the graph a name such as **Проверка сборки**. Leave the command field blank to generate an ID from the name or enter `build-check`. Save. The resulting command for that ID is `$workflow-build-check`. The display name, card positions and command are separate.
-2. Choose **Install command** and restart Codex. After upgrading, use this button again for older commands so they pass the task and run ID. Edited files are preserved. The generated skill contains no task text, project paths or credentials. Installation alone grants no access. You can install several commands without selecting a repository.
-3. For each repository where you want these commands, open **Policy → Project access** and choose its registered Git root. Select **Installed commands**. Check the allowed routes, recipient models, phases, limits and file access, then choose **Review changes → Approve locally**. This explicitly permits compatible installed commands, including future installations, when requested by name. It does not enable automatic work. Leave the routes and recipients empty for host-only tasks. Existing manual and automatic policies keep their original scope until changed locally.
-4. Type `$workflow-build-check Check this build` in the current repository. Codex calls `routes_workflow(project=<current Git root>, workflow="build-check", goal=<task>)`. The engine checks the installed graph, permissions and destinations, then returns the template and its `workflow_id`. Use that ID for all steps. Use `run_id` instead of `goal` to resume a specific run. Repeating the same normalized task on this revision under the same consent reuses the ID. A different goal gets a separate run. A legacy manual policy still requires a locally approved run ID.
+2. Choose **Install command** and restart your host. After upgrading, use this button again for older commands so they pass the task and run ID. Edited files are preserved. The generated skill contains no task text, project paths or credentials. Installation alone grants no access. You can install several commands without selecting a repository.
+3. For each repository where you want these commands, open **Policy → Project access** and choose its registered Git root. Choose one approved **Coordinating host** and select **Installed commands**. Check the allowed routes, recipient models, phases, limits and file access, then choose **Review changes → Approve locally**. This explicitly permits compatible installed commands, including future installations, when requested by name. It does not enable automatic work. Leave the routes and recipients empty for host-only tasks. Existing manual and automatic policies keep their original scope until changed locally.
+4. Type `$workflow-build-check Check this build` (or call the MCP tool directly if your host does not auto-load skills from `~/.agents/skills`) in the current repository. The host calls `routes_workflow(project=<current Git root>, workflow="build-check", goal=<task>)`. The engine checks the installed graph, permissions and destinations, then returns the template and its `workflow_id`. Use that ID for all steps. Use `run_id` instead of `goal` to resume a specific run. Repeating the same normalized task on this revision under the same consent reuses the ID. A different goal gets a separate run. A legacy manual policy still requires a locally approved run ID.
 
 **Library** returns to the list. **Delete workflow** asks for confirmation. Changing the graph or command, deleting a workflow or saving a draft removes its unmodified generated skill. Install again after completing changes. User edits to skill files are preserved. Moving cards or editing only the display name keeps the installation. Installing a different workflow does not replace the first one.
 
@@ -39,11 +41,11 @@ Use **Settings** on macOS or **Preferences** on Linux to switch between English 
 2. Under **Agents**, choose who can perform the task. **Host** performs it directly, **Subagent** delegates read-only work, and **Route** uses configured integrations. Card counts describe the available choices. **Runs** shows who actually participated. A review uses its entire route team. Picking a model adds that integration as a candidate. Use the first row to follow the policy or route, or choose an exact ID to pin it here. If the integration has no default, enter a model ID in the step and choose **Pin**. Removing an alternative clears its model. Undo restores both. Deselect unbound demo slots when replacing them with real integrations. For a fixed effort select one level. For host choice select the allowed levels.
 3. Vertical layout follows dependencies from top to bottom. Switch to horizontal for left-to-right reading. Drag from an output port to an input or select the ports in sequence. An arrow A → B means B requires an accepted result from A. Select B and open **Links** to toggle A, reconnect the dependency or choose which result a review inspects.
 4. Drag a card to move it. Drag the background or scroll to pan, pinch to zoom and use **Fit** for an overview. **Arrange** clears manual positions and lays out dependencies again. **Undo** and **Redo** include position changes. **Save** updates this workflow in the library. **Open** reloads the graph and its positions together. Saving grants no access.
-5. In **Check plan**, mark the contract as accepted and pick a candidate per node. **Check structure** simulates readiness without project consent. After choosing a root in **Policy**, **Check project plan** additionally validates the approved bindings, required reviews and selected candidates. A review uses its entire team. The checks run locally without a reservation, workspace, client call or permission change. The results describe the supplied scenario. They do not predict a decision by Codex.
-6. In **Policy**, choose installed commands, manual or automatic consent, managed or hybrid native agents, concurrency and call limits. For a self-only test leave routes and recipients empty. Otherwise select routes, then include each individual integration and choose its phases, budget group, group limit, preference and effort rule. Pick a model under a recipient to set a project-wide default for managed work. A node can select a model from the approved destinations. To allow another model, change the recipient or host choices and review the new access. Review the current and proposed policy, recipient descriptions and data scope under **Review changes**. Only **Approve locally** writes consent. Pause, resume or revoke here.
+5. In **Check plan**, mark the contract as accepted and pick a candidate per node. **Check structure** simulates readiness without project consent. After choosing a root in **Policy**, **Check project plan** additionally validates the approved bindings, required reviews and selected candidates. A review uses its entire team. The checks run locally without a reservation, workspace, client call or permission change. The results describe the supplied scenario. They do not predict a decision by the coordinating host.
+6. In **Policy**, choose the coordinating host, installed commands, manual or automatic consent, managed or hybrid native agents (hybrid is Codex-only), concurrency and call limits. For a self-only test leave routes and recipients empty. Otherwise select routes, then include each individual integration and choose its phases, budget group, group limit, preference and effort rule. Pick a model under a recipient to set a project-wide default for managed work. A node can select a model from the approved destinations. To allow another model, change the recipient or host choices and review the new access. Review the current and proposed host, policy, recipient descriptions and data scope under **Review changes**. Only **Approve locally** writes consent. Pause, resume or revoke here.
 7. **Runs** shows attempts, readiness, pending reviews and the actual workers. Select two accepted results to compare them. Reconcile an unknown outcome before releasing it. **Recipes** shows proposed changes, their local evidence and version history. Edit the prose and choose clients and phases before approval. Reject, disable or restore versions here.
 8. Under **Transfer** choose **Copy template**. In the destination editor use **Read from clipboard**, select a saved integration for each anonymous slot, then **Open as draft**. Fill in the private result descriptions, checks and paths. Review and approve access independently.
-9. **Host → Preview instructions** shows the skill and the automatic instruction before any installation. The four explicit actions install or remove the skill and attach or detach the marked instruction. These affect the local Codex home across projects. Restart Codex after changes.
+9. **Host → Preview instructions** shows the shared coordinator skill and, for Codex, the automatic `AGENTS.md` instruction before any installation. Installing or removing the shared skill writes only to `~/.agents/skills/route-coordinator-v1/`. Attaching or detaching the automatic instruction is Codex-only and never writes to the Codex home when another host is selected. Restart your host after changes.
 
 See the [requirements and verification matrix](COORDINATION-AUDIT.md) for enforcement boundaries and platform coverage.
 
@@ -59,37 +61,51 @@ Open **Routes → Workflows → Runs → Open delivery** for one workflow ID. Ca
 
 ## First use
 
-1. Install the CLI and connect the Codex MCP server as described in [the guide](GUIDE.md#connect-a-host). Use the same user, config and state roots for the desktop, MCP and supervisors. Run the commands below from the registered Git root, or add `--project /absolute/canonical/root` to each project action.
-2. In **Integrations** save a client. Its default model is optional. Review the endpoint and network choice. Add the integration to a route and review its model, roles, limit and review policy. You can [override its model](GUIDE.md#choose-a-model) in the route, project policy or an approved node. Grant each distinct recipient in restricted projects. Under **Projects**, register the Git root and approve Codex and the recipients. Prefer restricted projects. Ordinary project access remains necessary.
+1. Install the CLI and connect your chosen MCP host as described in [the guide](GUIDE.md#connect-a-host). MCP registration connects a client to `agent-routes mcp --host <id>`, while the project policy separately authorizes which single host may coordinate that Git root. Use the same user, config and state roots for the desktop, MCP and supervisors. Run the commands below from the registered Git root, or add `--project /absolute/canonical/root` to each project action.
+2. In **Integrations** save a client. Its default model is optional. Review the endpoint and network choice. Add the integration to a route and review its model, roles, limit and review policy. You can [override its model](GUIDE.md#choose-a-model) in the route, project policy or an approved node. Grant each distinct recipient in restricted projects. Under **Projects**, register the Git root and approve your selected coordinating host and the worker recipients. Prefer restricted projects. Ordinary project access remains necessary.
 3. Inspect the local catalog. Only explicit refresh may start a client, consult a login or consume quota. A provider alias cannot establish its underlying model. Verify aliases with the provider before sharing code. An unverified system keyring identity or unpinnable Google login cannot participate in v1.
 4. Review the coordinator skill and install it only if wanted. Installation has no effect on existing grants, MCP registration, account logins or hooks.
 
 ```sh
 agent-routes coordinate catalog
-agent-routes coordinate instructions
-agent-routes coordinate install
+agent-routes coordinate instructions --host opencode
+agent-routes coordinate install --host opencode
 # Optional, for an existing integration named implementation
 agent-routes coordinate refresh --json '{"integration":"implementation"}'
 ```
 
-The skill lives at `~/.agents/skills/route-coordinator-v1/`. The automatic instruction uses the active Codex home. [Codex skills](https://developers.openai.com/codex/skills/) vary across versions. CLI 0.176 and newer can omit descriptions from the initial skill list. Restart Codex after installing. If a global override, a project instruction or an older host prevents loading the fragment, invoke the skill manually and check capabilities. Instructions convey intent. The server independently checks local consent on every use.
+The shared skill lives at `~/.agents/skills/route-coordinator-v1/`. Automatic `AGENTS.md` instruction attach (`coordinate attach`), `spawn_agent` observation hooks, and `hybrid` native subagent registration are currently Codex-only; for `agy`, `opencode`, and `zcode`, use the MCP tools directly (`routes_capabilities`, `routes_workflow`, `routes_preview`, `routes_start`, `routes_decide`, `routes_delivery`) or shared skills where the client supports them. [Codex skills](https://developers.openai.com/codex/skills/) vary across versions. CLI 0.176 and newer can omit descriptions from the initial skill list. Restart your host after installing. Instructions convey intent. The server independently checks local consent and host identity on every use.
 
-### Manual workflow
+### Host capabilities
 
-Start with a self-only test. This allows exactly one named workflow on this root. It spends no worker quota.
+| Host (`--host`) | Managed MCP tools | Shared skill (`~/.agents/skills`) | Auto `AGENTS.md` attach | `hybrid` native / hooks |
+| --- | --- | --- | --- | --- |
+| `codex` (Codex) | Supported (stdio verified) | Supported | Supported (`$CODEX_HOME/AGENTS.md`) | Supported (host instruction + optional hook) |
+| `agy` (Antigravity) | Supported (stdio verified) | Shared file only (client discovery depends on client) | Not supported | Not supported (`managed` only) |
+| `opencode` (OpenCode 2) | Supported (stdio verified) | Shared file only (client discovery depends on client) | Not supported | Not supported (`managed` only) |
+| `zcode` (ZCode · Z.ai) | Supported (stdio verified) | Shared file only (client discovery depends on client) | Not supported | Not supported (`managed` only) |
+
+### Manual workflow without Codex (OpenCode 2 example)
+
+MCP registration and project coordination policy serve separate functions: registering `agent-routes mcp --host opencode` connects OpenCode 2 to the server, while project grants and the local Coordination v1 policy authorize OpenCode 2 for a specific Git root. No Codex CLI, Codex login, or Codex project grant is required.
+
+1. Register the MCP server for OpenCode 2 (`agent-routes register --host opencode` or configure `agent-routes mcp --host opencode`).
+2. In **Projects**, register the canonical Git root and grant **OpenCode 2** host access (under a restricted policy or legacy host switch).
+3. Inspect and approve a self-only manual policy for `opencode`. This spends no worker quota.
 
 ```sh
-policy='{"version":1,"host":"codex","mode":"manual","workflow":"small-fix","routes":[],"targets":{},"groups":{},"native":"managed"}'
+policy='{"version":1,"host":"opencode","mode":"manual","workflow":"small-fix",
+ "routes":[],"targets":{},"groups":{},"native":"managed"}'
 agent-routes coordinate inspect --json "$policy"
 agent-routes coordinate approve --json "$policy"
 agent-routes coordinate show
 ```
 
-Paste into a **new Codex session** in that project.
+4. In a fresh **OpenCode 2** session in that repository, ask the host to call `routes_capabilities(project="<root>", phase="investigate")`, then reserve and complete a `self` node with `routes_preview`, `routes_start` (`route="coordinator"`, no `members`), and `routes_decide` (`ready`, then `accepted`).
 
-> $route-coordinator-v1 Use workflow small-fix in this Git root. Check routes_capabilities, reserve a self node for a short README consistency check, inspect the evidence and report completion. Do not edit files or start external workers.
+The same flow works for `codex`, `agy`, or `zcode` by substituting `host` and granting that host in **Projects**.
 
-Manual authorization covers one workflow including its dependent stages. The user must request it explicitly. MCP cannot authenticate the wording of a chat message. Use a new workflow ID for a different request and revoke the old grant. A tool argument, a repository instruction and a preset cannot enable v1.
+Manual authorization covers one workflow including its dependent stages. The user must request it explicitly. MCP cannot authenticate the wording of a chat message. Use a new workflow ID for a different request and revoke the old grant. Changing `host` requires a new local approval and invalidates prior previews, receipts, results, retry approvals and proofs for the previous host. A tool argument, a repository instruction and a preset cannot enable v1.
 
 ### Persistent choice
 
@@ -112,9 +128,9 @@ agent-routes coordinate attach
 agent-routes coordinate show
 ```
 
-`attach` appends one marked fragment to `$CODEX_HOME/AGENTS.md` or `~/.codex/AGENTS.md`. It applies the skill only when capabilities return `auto` for the current root. It does not replace existing prose. Start a fresh Codex session. Subsequent tasks need no special prefix when the instructions load. **Routes → Workflows → Policy** offers the same settings through native controls. Check the current policy and recipients before approval. Editing data scope, endpoint, model, route, grants or a bound graph revision invalidates consent. Reinspect and approve locally. Moving cards leaves the revision intact.
+`attach` appends one marked fragment to `$CODEX_HOME/AGENTS.md` or `~/.codex/AGENTS.md` (Codex-only). It applies the skill only when capabilities return `auto` for the current root. It does not replace existing prose. Start a fresh session. Subsequent tasks need no special prefix when the instructions load. **Routes → Workflows → Policy** offers the same settings through native controls. Check the current and proposed host, policy and recipients before approval. Editing the coordinating host, data scope, endpoint, model, route, grants or a bound graph revision invalidates consent. Reinspect and approve locally. Moving cards leaves the revision intact.
 
-Use `"graph":"android"` only after saving a locally bound graph. The optional Android example assumes Codex defines the contract, a GLM slot implements it and a Qwen slot writes separate public contract tests. Replace both slots with approved integration IDs and select real source directories. When tests need a new private API, change the dependency from `contract` to `implementation`. Codex integrates both patches and runs Gradle. Use the optional native race investigation only for a remaining question. For an always-review route add a required route review for each implementation, reference its task in `reviews` and `requires` and list the complete team. Codex integrates the patch before accepting the implementation. Connect the review to downstream nodes that require that implementation. A final integration check can then depend on both reviews. Making review wait on that downstream check would deadlock and is rejected. Keep manual reviews optional and start them only on user request. A small coupled edit needs only self.
+Use `"graph":"android"` only after saving a locally bound graph. The optional Android example assumes the coordinating host defines the contract, a GLM slot implements it and a Qwen slot writes separate public contract tests. Replace both slots with approved integration IDs and select real source directories. When tests need a new private API, change the dependency from `contract` to `implementation`. The host integrates both patches and runs Gradle. Use the optional native race investigation only for a remaining question when coordinating with Codex in `hybrid` mode. For an always-review route add a required route review for each implementation, reference its task in `reviews` and `requires` and list the complete team. The host integrates the patch before accepting the implementation. Connect the review to downstream nodes that require that implementation. A final integration check can then depend on both reviews. Making review wait on that downstream check would deadlock and is rejected. Keep manual reviews optional and start them only on user request. A small coupled edit needs only self.
 
 ## Tools and data boundary
 
@@ -148,9 +164,9 @@ Start returns `id`, `owner` and `generation`. Register native before spawning. P
 
 A dependent node needs acceptance under the same consent and a fresh preview. Reapproving an unchanged policy preserves that consent. After a substantive change or revocation start a new workflow and revalidate the work. For review reference the implementation task in both `reviews` and `requires`. Use the original implementation base commit and the integrated tree. Leave `members` out. Mandatory roles and effort must match the original full plan. Check `review_due` before finishing. When accepting a review, optionally record `useful` as a boolean. Unrated usefulness stays unknown. A clean process exit cannot accept a result or complete the host's obligations.
 
-## Native visibility
+## Native visibility (Codex only)
 
-`managed` rejects native nodes. `hybrid` permits preregistered read-only native work by host instruction. Neither mode controls agents launched outside MCP. Codex CLI 0.179.0 locally advertised PreToolUse, PostToolUse, SubagentStart and SubagentStop in its app-server schema. There was no separate failed-spawn event in that schema. [Codex hooks](https://developers.openai.com/codex/hooks/) describe tool coverage and exceptions. SubagentStart cannot deny a launch. A successful spawn is not task completion.
+`managed` rejects native nodes. `hybrid` is currently supported only for `codex` and permits preregistered read-only native work by host instruction. Neither mode controls agents launched outside MCP. Codex CLI 0.179.0 locally advertised PreToolUse, PostToolUse, SubagentStart and SubagentStop in its app-server schema. There was no separate failed-spawn event in that schema. [Codex hooks](https://developers.openai.com/codex/hooks/) describe tool coverage and exceptions. SubagentStart cannot deny a launch. A successful spawn is not task completion.
 
 Preview an optional observation-only hook for a specific session with `agent-routes coordinate hooks --session SESSION_ID`. If manually installed using a trusted local executable, the hook matches only the exact root, parent session, spawn_agent and a reserved native message containing `[reservation HANDLE]`. It stores hashed call correlation only. Missing events mean unknown coverage. It never approves or blocks a tool, reads a transcript or installs itself. Report actual completion and errors through `routes_decide`.
 
@@ -194,8 +210,18 @@ agent-routes coordinate pause
 agent-routes coordinate resume
 # For complete shutdown, stop active work and reconcile reservations first
 agent-routes coordinate revoke
-agent-routes coordinate detach
+agent-routes coordinate detach --host codex  # Codex only
 agent-routes coordinate uninstall
 ```
 
 Pause and revoke prevent new managed dispatches. They cannot recall submitted data. Detach removes only the intact global instruction block. Uninstall removes only matching generated skill files. Remove any observation hook you installed separately. Repeat revocation per project. Local history and recipes remain private on disk. Ordinary routes continue to require explicit selection.
+
+### Switching hosts and recovery
+
+- Existing `host: "codex"` policies keep their consent after upgrading; legacy host-less journal entries bind only to Codex under confirmed Codex consent. Downgrading to an older binary that only accepts `host: "codex"` fails closed for non-Codex projects.
+- Changing `policy.host` (including switching `A → B → A`) always requires local approval and rotates consent. Previews, receipts, results, retry approvals and evidence from the previous host cannot be reused by the new host. To repeat an installed command, supply the goal again to get a new run ID.
+- **Review changes** lists active reservations from all hosts before a switch. **Runs** keeps their host names visible even after pause or revocation.
+- Use `--host` with commands such as `coordinate pause`, `coordinate revoke` and `coordinate verify` to guard against a concurrent host switch. If the project approves another host while the command waits for the project lock, the operation stops.
+- If the saved policy is invalid, review and approve the policy again locally. This creates fresh consent. Local diagnostics can show the approved host. MCP diagnostics omit the coordination policy.
+- Queued or running route workers from the previous host fail closed at their next verification check. Active `self` or `native` reservations from the previous host continue blocking overlapping work until you reconcile them and run `agent-routes coordinate release --json '{"handle":"HANDLE","generation":1}'`; `agent-routes coordinate show` and **Workflow → Runs** display each active reservation's `host`.
+- `agent-routes coordinate retry` refuses attempts from a previous host; previewing the task under the new host starts cleanly at the next generation.

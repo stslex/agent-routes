@@ -1,10 +1,10 @@
 # Verify a workflow locally
 
-Use an approved Codex workflow at the canonical Git root. Coordination remains optional. Codex plans, integrates and inspects the result. A local host check runs with **your own privileges**. Read the command and build scripts first. Workers and MCP have no command runner for this feature.
+Use an approved Coordination v1 workflow at the canonical Git root. Coordination remains optional. The selected host plans, integrates and inspects the result. A local host check runs with **your own privileges**. Read the command and build scripts first. Workers and MCP have no command runner for this feature.
 
 ## A small change without OpenSpec
 
-Start with the [manual policy](COORDINATION.md#manual-workflow) for `small-fix`. Before work starts, open **Routes → Workflow → Runs**, enter `small-fix` and choose **Open delivery**. **Add criterion** records the original intent and a stable ID. Enter one or more task IDs. Choose **Host inspection** for an explicit human check, or **All checks** for a test or review. Leave the task list empty for a requirement the plan missed. These controls are shared by Qt Quick and SwiftUI.
+Start with the [manual policy](COORDINATION.md#manual-workflow-without-codex-opencode-2-example) for `small-fix`. Before work starts, open **Routes → Workflow → Runs**, enter `small-fix` and choose **Open delivery**. **Add criterion** records the original intent and a stable ID. Enter one or more task IDs. Choose **Host inspection** for an explicit human check, or **All checks** for a test or review. Leave the task list empty for a requirement the plan missed. These controls are shared by Qt Quick and SwiftUI.
 
 The equivalent local command replaces the workflow's requirements. Omitted criteria remain visible as removals.
 
@@ -25,7 +25,7 @@ agent-routes coordinate define --workflow small-fix --json - <<'JSON'
 JSON
 ```
 
-Ask Codex to use the approved workflow and reserve self task `edit` with `routes_preview` and `routes_start`. Inspect the edit and record `ready`, then `accepted` with `routes_decide`. Run the following in the root. The CLI passes the arguments after `--` directly to the executable.
+Ask the selected host to use the approved workflow and reserve self task `edit` with `routes_preview` and `routes_start`. Inspect the edit and record `ready`, then `accepted` with `routes_decide`. Run the following in the root. The CLI passes the arguments after `--` directly to the executable.
 
 ```sh
 agent-routes coordinate verify --workflow small-fix --check whitespace \

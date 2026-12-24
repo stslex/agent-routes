@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from typing import Protocol
 
-from . import config, history, models, permissions, relay
+from . import config, history, models, ownership, permissions, relay
 
 TTL = 300
 
@@ -88,14 +88,15 @@ def _locked(path):
         yield history.read_json(path) if path.exists() else {"version": 1}
 
 
-def refresh(project, key, provider: QuotaProvider | None = None):
+def refresh(project, key, provider: QuotaProvider | None = None, *, host=None):
     """Compare account and consent again after I/O. Ignore superseded responses."""
     from . import coordination
 
-    def approved():
+    def approved(expected_host=None):
         verified, pins = {}, {}
+        host = expected_host or coordination.local_host(project)
         settings, policy, consent, graph = coordination._access(
-            project, "codex", approved=verified, resolved=pins
+            project, host, approved=verified, resolved=pins
         )
         for _, k, scoped, _, _ in coordination.destinations(settings, policy, graph, project):
             if k != key:
@@ -112,12 +113,12 @@ def refresh(project, key, provider: QuotaProvider | None = None):
                 or permissions.denial(scoped, project, key, dest)
             ):
                 break
-            return dest, consent
+            return dest, consent, host
         raise ValueError(
             "Choose an approved ChatGPT login. Other budgets have unknown quota."
         )
 
-    dest, consent = approved()
+    dest, consent, host = approved(host)
     # Hermes normally receives a relay credential. Use the same verified file
     # snapshot for app-server, without reopening the active login.
     raw = dest.quota_login
@@ -131,17 +132,21 @@ def refresh(project, key, provider: QuotaProvider | None = None):
         raise ValueError("Login changed. Check the Codex account.")
     path = _path(dest.quota_scope)
     nonce = uuid.uuid4().hex
-    with _locked(path) as cache:
+    # A refresh for another project may hold the shared account lock while
+    # this project's approval changes. Recheck before publishing the nonce.
+    with _locked(path) as cache, ownership.locked(project):
+        if coordination.access(project, host)[2] != consent:
+            raise ValueError("Account or access changed during refresh.")
         config.write_json(path, {**cache, "refresh": nonce})
     try:
         values = (provider or Codex()).read(raw)
         observed = time.time()
     except (*models.ERRORS, TimeoutError, BrokenPipeError):
         values = None
-    with _locked(path) as cache:
+    with _locked(path) as cache, ownership.locked(project):
         if cache.get("refresh") != nonce:
             raise ValueError("A newer refresh superseded this response.")
-        current, stamp = approved()
+        current, stamp, _ = approved(host)
         if current.quota_scope != dest.quota_scope or stamp != consent:
             raise ValueError("Account or access changed during refresh.")
         if values:

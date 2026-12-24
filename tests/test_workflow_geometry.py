@@ -122,7 +122,7 @@ class WorkflowGeometryTest(unittest.TestCase):
             for edge in scene["links"]:
                 curve = edge["curve"]
                 self.assertGreater(len(curve), len(edge["points"]))
-                self.assertTrue(any(x != u and y != v for (x, y), (u, v) in zip(curve, curve[1:])))
+                self.assertTrue(any(x != u and y != v for (x, y), (u, v) in itertools.pairwise(curve)))
                 for corner in edge["points"][1:-1]:
                     self.assertNotIn(corner, curve)
             self.assert_clear_connections(scene, horizontal)

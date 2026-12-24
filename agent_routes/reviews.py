@@ -5,7 +5,16 @@ import json
 from functools import cached_property
 from pathlib import Path
 
-from . import analytics, history, identity, ownership, reports, test_reports, workspace
+from . import (
+    analytics,
+    history,
+    hosts,
+    identity,
+    ownership,
+    reports,
+    test_reports,
+    workspace,
+)
 from .integration import MissingEvidence, integrated
 from .permissions import PlanError, digest
 
@@ -39,7 +48,10 @@ def delivered(info, number, report):
         ownership.save(project, journal)
 
 
-def inspect(project, row):
+_matches_host = ownership.matches_host
+
+
+def inspect(project, row, *, host=None):
     """Only open reports once the whole group has stopped. Never retain report text."""
     count = len(row["workers"])
     result = {
@@ -51,6 +63,16 @@ def inspect(project, row):
         "reasons": [],
     }
     reasons = result["reasons"]
+    if host is not None:
+        if host not in hosts.BY_ID or not _matches_host(row, host):
+            reasons.append("wrong_attempt")
+            return result
+        expected_host = host
+    elif "host" in row and row["host"] in hosts.BY_ID:
+        expected_host = row["host"]
+    else:
+        reasons.append("wrong_attempt")
+        return result
     try:
         run = history.status(row["handle"])
         result["completed"] = run["completed"]
@@ -61,7 +83,8 @@ def inspect(project, row):
             reasons.append("incomplete_team")
         if (
             run["project"] != project
-            or run["host"] != "codex"
+            or run.get("host") != expected_host
+            or not _matches_host(run.get("managed", {}), expected_host)
             or run["phase"] != "review"
             or run["id"] != row["handle"]
             or run["route"] != row["route"]
@@ -88,7 +111,7 @@ def inspect(project, row):
             saved = history.read_json(folder / "identity.json")
             fields = {
                 "project": project,
-                "host": "codex",
+                "host": expected_host,
                 "route": row["route"],
                 "phase": "review",
                 "integration": expected["integration"],
@@ -158,12 +181,17 @@ def inspect(project, row):
 class View:
     """One selection for dependencies, calls, decisions and presentation."""
 
-    def __init__(self, project, journal, workflow, consent):
+    def __init__(self, project, journal, workflow, consent, *, host=None):
+        if host is None:
+            from . import coordination
+
+            host = coordination.local_host(project)
         self.project = project
+        self.host = host
         self.rows = [
             r
             for r in journal["attempts"]
-            if r["workflow"] == workflow and r["consent"] == consent
+            if r["workflow"] == workflow and r["consent"] == consent and _matches_host(r, host)
         ]
         self.latest = {r["task"]: r for r in self.rows}
         self.base_inputs = {}
@@ -206,7 +234,7 @@ class View:
 
     def _status(self, row):
         result = (
-            inspect(self.project, row) if row["owner"] == "route" else {"reasons": []}
+            inspect(self.project, row, host=self.host) if row["owner"] == "route" else {"reasons": []}
         )
         reasons = result["reasons"]
         target = self.latest.get(row["reviews"])

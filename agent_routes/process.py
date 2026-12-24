@@ -253,9 +253,9 @@ def coordinates(ids, layout):
     return coords
 
 
-def save(project, graph, layout):
+def save(project, graph, layout, *, expected_host=None):
     data, positions = paths(project)
-    with ownership.locked(project):
+    with ownership.locked(project, expected_host=expected_host):
         coords = coordinates(graph.ids, layout)
         config.write_json(data, graph.model_dump())
         config.write_json(positions, coords)
@@ -279,7 +279,7 @@ def demo():
         version=1,
         id="android",
         nodes=[
-            step("contract", "Codex defines the public KMP contract", "self"),
+            step("contract", "Host defines the public KMP contract", "self"),
             step(
                 "implementation",
                 "Implement the agreed behavior",
@@ -296,7 +296,7 @@ def demo():
                 ["shared/src/commonTest"],
                 ["qwen-slot"],
             ),
-            step("integrate", "Codex checks patches and runs Gradle", "self", ["implementation", "tests"]),
+            step("integrate", "Host checks patches and runs Gradle", "self", ["implementation", "tests"]),
             step("race", "Inspect the remaining race question", "native", ["integrate"], optional=True),
         ],
     )

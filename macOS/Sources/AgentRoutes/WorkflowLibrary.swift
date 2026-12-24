@@ -152,6 +152,7 @@ extension WorkflowView {
                      unsaved: Bool = false) {
         project = ""
         policy = WorkflowPolicy()
+        syncInstructionHost("codex")
         overview = nil
         document = WorkflowHistory(value)
         workflow = WorkflowLibraryEdit(name: name, document: unsaved ? nil : value, saved: saved)
@@ -222,7 +223,7 @@ extension WorkflowView {
                 perform("library-install", item.revision)
             }
         }
-        .help(ui("Install the command, restart Codex, then type it in an approved project. Installation gives no access to files."))
+        .help(ui("Install the command, restart your host, then invoke it in an approved project. Installation gives no access to files."))
     }
 
     var libraryPane: some View {
@@ -281,7 +282,7 @@ extension WorkflowView {
                         .disabled(busy || session == nil)
                 }.listStyle(.inset)
             }
-            Text(ui("Install the command, restart Codex, then type it in an approved project. Installation gives no access to files."))
+            Text(ui("Install the command, restart your host, then invoke it in an approved project. Installation gives no access to files."))
                 .font(.callout).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }

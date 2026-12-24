@@ -5,7 +5,7 @@
     "nodes": [
       {
         "id": "contract",
-        "outcome": "Codex defines the public KMP contract",
+        "outcome": "Host defines the public KMP contract",
         "acceptance": "Report evidence, checks and remaining uncertainty.",
         "phase": "investigate",
         "owners": [
@@ -68,7 +68,7 @@
       },
       {
         "id": "integrate",
-        "outcome": "Codex checks patches and runs Gradle",
+        "outcome": "Host checks patches and runs Gradle",
         "acceptance": "Report evidence, checks and remaining uncertainty.",
         "phase": "investigate",
         "owners": [

@@ -862,10 +862,13 @@ def _refresh(job, info):
     if "managed" in info:
         from . import coordination
 
-        _, specs, recipients = coordination.verify(job.parent, info, prepare=True)
+        settings, specs, recipients = coordination.verify(job.parent, info, prepare=True)
         spec = specs[int(job.name) - 1]
         if spec != info["spec"]:
             raise permissions.PlanError("Assignment changed.")
+        current = identity.record(info, spec, recipients[spec["integration"]], settings, job.parent)
+        if current != read_json(job / "identity.json"):
+            raise permissions.PlanError("Worker plan changed while queued. Preview a new run.")
         return recipients[spec["integration"]].credentials
     project, spec = info["project"], info["spec"]
     key = spec["integration"]

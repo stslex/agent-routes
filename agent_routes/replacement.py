@@ -117,7 +117,7 @@ def _reviews(graph, view, row, policy, settings, db):
     return related, costs
 
 
-def _plan(project, journal, view, row, policy, settings, graph):
+def _plan(project, journal, view, row, policy, settings, graph, host):
     task = row["task"]
     if view.latest.get(task) is not row:
         raise PlanError("Superseded generation. Reload Delivery.")
@@ -147,7 +147,16 @@ def _plan(project, journal, view, row, policy, settings, graph):
         workflow_id=row["workflow"], task_id=task, writes=row["writes"], separation=""
     )
     generation = ownership.check(
-        project, journal, node, row["logical"], row["words"], view.tree, renew=True, goal=row.get("goal_digest")
+        project,
+        journal,
+        node,
+        row["logical"],
+        row["words"],
+        view.tree,
+        renew=True,
+        goal=row.get("goal_digest"),
+        consent=row["consent"],
+        host=host,
     )
     if generation != row["generation"] + 1:
         raise PlanError("Superseded generation. Reload Delivery.")
@@ -160,7 +169,7 @@ def _plan(project, journal, view, row, policy, settings, graph):
     used = sum(
         len(r["workers"])
         for r in journal["attempts"]
-        if r["workflow"] == row["workflow"]
+        if r["workflow"] == row["workflow"] and coordination.matches_host(r, host)
     )
     if used + reserved > policy.calls:
         raise PlanError(
@@ -229,15 +238,17 @@ def _plan(project, journal, view, row, policy, settings, graph):
     return plan, proposed
 
 
-def local(project, data, *, accept):
+def local(project, data, *, accept, host=None):
     workflow = data["workflow"]
     with ownership.locked(project):
-        settings, policy, consent, graph = coordination._access(project, "codex", workflow)
+        host = host or coordination.local_host(project)
+        settings, policy, consent, graph = coordination._access(project, host, workflow)
         journal = ownership.load(project)
         ownership.reconcile(journal)
         row = ownership.lookup(journal, data["handle"], data["generation"])
         if (
             row["consent"] != consent
+            or not coordination.matches_host(row, host)
             or row["workflow"] != workflow
             or row["task"] != data["task"]
         ):
@@ -256,13 +267,13 @@ def local(project, data, *, accept):
                 receipt["duplicates"] += 1
                 ownership.save(project, journal)
                 return receipt["response"]
-        view = reviews.View(project, journal, workflow, consent)
-        plan, pairs = _plan(project, journal, view, row, policy, settings, graph)
+        view = reviews.View(project, journal, workflow, consent, host=host)
+        plan, pairs = _plan(project, journal, view, row, policy, settings, graph, host)
         if not accept:
             return plan
         if (
             proof != plan["proof"]
-            or coordination.access(project, "codex", workflow)[2] != consent
+            or coordination.access(project, host, workflow)[2] != consent
         ):
             raise PlanError("Replacement changed. Inspect a fresh preview-replacement.")
         live = integration.current(project, integration.load(project, row))
@@ -290,6 +301,7 @@ def local(project, data, *, accept):
         }
         successor.update(
             handle=uuid.uuid4().hex[:16],
+            host=host,
             generation=row["generation"] + 1,
             previous=reviews.reference(row),
             origin="manual",

@@ -131,6 +131,27 @@ for line in sys.stdin:
             co.approve(self.project, self.policy)
             self.assertEqual(server.routes_preview(**self.args)["quota"]["accounts"], [])
 
+    def test_host_change_waiting_for_quota_lock_prevents_provider_call(self):
+        self.settings.access[self.project].append("host-opencode")
+        config.save(self.settings)
+        co.approve(self.project, self.policy)
+        next_policy = self.policy.model_copy(update={"host": "opencode", "native": "managed"})
+        real_lock = quota._locked
+
+        def switch_before_lock(path):
+            co.approve(self.project, next_policy)
+            return real_lock(path)
+
+        with (
+            patch.object(quota, "_locked", side_effect=switch_before_lock),
+            patch.object(quota.Codex, "read") as read,
+            self.assertRaisesRegex(ValueError, "off for this host"),
+        ):
+            coordinator.local(self.project, "quota-refresh", {"integration": "one"}, expected_host="codex")
+        read.assert_not_called()
+        scope = permissions.resolve("one", self.settings.targets["one"]).quota_scope
+        self.assertFalse(quota._path(scope).exists())
+
     def test_prepared_fingerprint_must_match(self):
         resolve = permissions.resolve
 

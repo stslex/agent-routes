@@ -124,7 +124,7 @@ def _auth(add, target, platform):
         add("auth", "unchecked", "This platform has no Antigravity worker backend.")
 
 
-def _grants(add, settings, integration, project, host):
+def _grants(add, settings, integration, project, host, *, source):
     if settings.allow_all and (project is None or settings.project_allowed(project)):
         for check in ("host_grant", "recipient_grant"):
             add(check, "ok", "Allow all is on for ordinary routes.")
@@ -146,6 +146,29 @@ def _grants(add, settings, integration, project, host):
     else:
         add("host_grant", "missing", f"The project has no {hosts.BY_ID[host].name} host grant.",
             "Review host access in Projects.")
+
+    from . import coordination
+
+    if source == "local" and coordination.path(project).exists():
+        try:
+            coord_host = coordination.local_host(project)
+        except ValueError:
+            add(
+                "coordination_host",
+                "failed",
+                "The saved Coordination v1 policy is invalid.",
+                "Open Workflows and review the project policy locally.",
+            )
+        else:
+            coord_name = hosts.BY_ID[coord_host].name
+            if coord_host == host:
+                add("coordination_host", "ok", f"Coordination v1 approves {coord_name} for this project.")
+            else:
+                add(
+                    "coordination_host",
+                    "ok",
+                    f"Coordination v1 approves {coord_name} for this project (checked MCP host: {hosts.BY_ID[host].name}).",
+                )
 
     if project in settings.policies and settings.targets[integration].google_login:
         add("recipient_grant", "failed", "The active Google account cannot be pinned for restricted access.",
@@ -324,5 +347,5 @@ def test_connection(integration, project=None, *, settings=None, select_default=
                 "Check that the installed Antigravity CLI supports ACP.")
 
     _auth(add, target, platform)
-    _grants(add, settings, integration, project, host)
+    _grants(add, settings, integration, project, host, source=source)
     return result

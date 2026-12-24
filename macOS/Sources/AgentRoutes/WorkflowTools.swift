@@ -95,6 +95,7 @@ extension WorkflowView {
             scope = ui("Any valid plan")
         }
         var rows = [
+            ui("Host") + " · " + (value.host.isEmpty ? ui("None") : hostName(value.host)),
             [uiLabel(value.mode), value.workflow, uiLabel(value.native)].compactMap { $0 }.joined(separator: " · "),
             ui("Simultaneous workers") + " · \(value.parallel)     " + ui("Calls per workflow") + " · \(value.calls)",
             scope,
@@ -118,6 +119,13 @@ extension WorkflowView {
                 Text(verbatim: inspection.project).font(.headline)
                 Text(ui("Currently saved")).font(.headline)
                 Text(verbatim: describe(inspection.current))
+                if let rows = inspection.host_change?.active_reservations, !rows.isEmpty {
+                    Text(ui("Active reservations will remain after the host change.")).font(.headline)
+                    ForEach(rows, id: \.handle) { row in
+                        Text(verbatim: [hostName(row.host), row.handle, ui("Attempt") + " " + String(row.generation),
+                                        uiLabel(row.state)].joined(separator: " · "))
+                    }
+                }
                 Text(ui("Proposed")).font(.headline)
                 Text(verbatim: describe(inspection.proposed))
                 if let revision = inspection.revision {
@@ -137,7 +145,26 @@ extension WorkflowView {
                 Button(ui("Approve locally")) { request("confirm-policy") }.buttonStyle(.borderedProminent)
             }
         } else {
-            Section(ui("Project consent") + " · " + uiMessage(uiLabel(overview?.status ?? "off"))) {
+            Section((overview?.host.flatMap { $0.isEmpty ? nil : hostName($0) } ?? ui("Coordination")) + " · " + uiMessage(uiLabel(overview?.status ?? "off"))) {
+                Picker(ui("Coordinating host"), selection: Binding(get: { policy.host }, set: { next in
+                    policy.host = next
+                    if next != "codex" && policy.native == "hybrid" { policy.native = "managed" }
+                    if !next.isEmpty { syncInstructionHost(next) }
+                })) {
+                    if policy.host.isEmpty { Text(ui("Choose…")).tag("") }
+                    ForEach(["codex", "agy", "opencode", "zcode"], id: \.self) { id in
+                        let option = overview?.hosts?.first { $0.id == id }
+                        let name = option?.name ?? hostName(id)
+                        Text(option?.allowed == false ? name + " · " + ui("not granted") : name).tag(id)
+                    }
+                }
+                if policy.host.isEmpty {
+                    Text(ui("Choose one approved host for this project before reviewing changes."))
+                        .foregroundStyle(.secondary)
+                } else if overview?.hosts?.first(where: { $0.id == policy.host })?.allowed == false {
+                    Text(ui("Grant this host access in Projects before approving."))
+                        .foregroundStyle(.secondary)
+                }
                 Picker(ui("Mode"), selection: Binding(get: { policy.mode }, set: { mode in
                     policy.mode = mode
                     policy.workflow = mode == "manual" ? "workflow" : nil
@@ -156,9 +183,19 @@ extension WorkflowView {
                     Text(ui("Use a new run ID for a different task. The workflow command stays the same."))
                         .foregroundStyle(.secondary)
                 }
+                if policy.mode == "auto" {
+                    Text(ui("Future tasks for this root and the selected host until paused or revoked."))
+                        .foregroundStyle(.secondary)
+                }
                 Picker(ui("Native agents"), selection: $policy.native) {
                     Text(ui("Managed only")).tag("managed")
-                    Text(ui("Hybrid · register first")).tag("hybrid")
+                    if policy.host.isEmpty || policy.host == "codex" {
+                        Text(ui("Hybrid · register first")).tag("hybrid")
+                    }
+                }
+                if !policy.host.isEmpty && policy.host != "codex" {
+                    Text(ui("Native subagent registration is currently supported only for Codex."))
+                        .foregroundStyle(.secondary)
                 }
                 if let graph = policy.graph {
                     Text(ui(policy.library != nil ? "Library" : "Project template") + " · " + graph)
@@ -316,15 +353,27 @@ extension WorkflowView {
             if tab == "Check plan" { simulationEditor }
             else if tab == "Transfer" { transfer }
             else if tab == "Host" {
-                Text(ui("These actions affect the local Codex home across projects. No project access is granted."))
-                Button(ui("Preview instructions")) { request("instructions") }
+                Picker(ui("Coordinating host"), selection: Binding(get: { instructionHost }, set: { next in
+                    syncInstructionHost(next)
+                })) {
+                    ForEach(["codex", "agy", "opencode", "zcode"], id: \.self) { id in
+                        Text(hostName(id)).tag(id)
+                    }
+                }
+                Text(ui(instructionHost == "codex"
+                        ? "These actions affect the local Codex home and ~/.agents/skills across projects. Installing the skill or attaching the automatic instruction grants no project access. Restart Codex after changes."
+                        : "Automatic AGENTS.md instructions and observation hooks are Codex-only and are not written for this host. You can install the shared skill in ~/.agents/skills or invoke MCP tools manually after registering the host."))
+                    .foregroundStyle(.secondary)
+                Button(ui("Preview instructions")) { request("instructions", ["host": instructionHost]) }
                 if !instructions.isEmpty {
                     Text(instructions).textSelection(.enabled).font(.system(.body, design: .monospaced))
                     HStack {
-                        Button(ui("Install skill")) { request("install") }
-                        Button(ui("Remove skill")) { request("uninstall") }
-                        Button(ui("Attach auto instruction")) { request("attach") }
-                        Button(ui("Detach auto instruction")) { request("detach") }
+                        Button(ui("Install skill")) { request("install", ["host": instructionHost]) }
+                        Button(ui("Remove skill")) { request("uninstall", ["host": instructionHost]) }
+                        if instructionsSupportsAttach {
+                            Button(ui("Attach auto instruction")) { request("attach", ["host": instructionHost]) }
+                            Button(ui("Detach auto instruction")) { request("detach", ["host": instructionHost]) }
+                        }
                     }
                 }
             }
