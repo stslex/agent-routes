@@ -2,10 +2,9 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-RowLayout {
+Item {
     id: view
     required property var app
-    spacing: 0
     property string selected: ""
     property string leader: ""
     property string status: ""
@@ -68,9 +67,9 @@ RowLayout {
         }
     }
     ColumnLayout {
-        Layout.preferredWidth: Math.min(390, view.width * 0.37)
-        Layout.maximumWidth: Layout.preferredWidth
-        Layout.fillHeight: true
+        id: sidebar
+        width: Math.min(390, view.width * 0.37)
+        height: view.height
         spacing: 10
         RowLayout {
             Layout.margins: 12
@@ -155,25 +154,30 @@ RowLayout {
         }
     }
     Rectangle {
-        implicitWidth: 1
-        Layout.fillHeight: true
+        id: divider
+        anchors.left: sidebar.right
+        width: 1
+        height: view.height
         color: app.line
     }
     Label {
         visible: !view.active.length
-        Layout.fillWidth: true
+        anchors.left: divider.right
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
         horizontalAlignment: Text.AlignHCenter
         color: app.quiet
         text: app.runs.length ? app.t("No matches", "Ничего не найдено") : app.t("Start a command in your chat", "Запустите команду в чате")
     }
     ScrollView {
         visible: view.active.length > 0
-        Layout.fillWidth: true
-        Layout.fillHeight: true
+        anchors.left: divider.right
+        anchors.right: parent.right
+        height: view.height
         contentWidth: availableWidth
         clip: true
         ColumnLayout {
-            width: parent.width - 44
+            width: Math.max(1, parent.width - 44)
             x: 22
             spacing: 13
             Item {

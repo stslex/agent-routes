@@ -220,7 +220,7 @@ struct Participants: View {
                 Picker(p.t("Assignment","Назначение"),selection:Binding(get:{ rows[index]["id"].str },set:{ selected = $0 })) {
                     ForEach(rows.list.indices,id:\.self) { i in
                         let r = rows[i]
-                        Text("\(i+1)   \(r["name"].str)   \(r["integration"].str)   \(r["id"].str.prefix(8))").tag(r["id"].str)
+                        Text("\(i+1)   \(r["name"].str)   \(r["integration"].str)   \(r["id"].str.suffix(8))").tag(r["id"].str)
                     }
                 }
                 ParticipantFields(person:$rows[index], keys:keys).id(rows[index]["id"].str)
@@ -237,6 +237,9 @@ struct ParticipantFields: View {
     var body: some View {
         Group {
             Picker(p.t("Integration","Интеграция"), selection:$person["integration"].text) {
+                if !keys.contains(person["integration"].str) {
+                    Text(p.t("Missing", "Отсутствует") + " · " + person["integration"].str).tag(person["integration"].str)
+                }
                 ForEach(keys,id:\.self) { Text($0) }
             }
             TextField(p.t("Display name","Имя"),text:$person["name"].text)
@@ -265,7 +268,7 @@ struct ParticipantFields: View {
                 let result = try await p.engine.send("models",["key":person["integration"]])
                 if !Task.isCancelled { options = result }
             } catch {
-                if !Task.isCancelled { p.error = error.localizedDescription }
+                if !Task.isCancelled { p.error = p.message(error.localizedDescription) }
             }
         }
     }

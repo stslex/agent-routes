@@ -35,6 +35,7 @@ mkdir -p "$HOME"
 "$engine" init
 "$engine" doctor
 smoke fresh
+grep -qx 'Smoke: updater verified extracted app' "$lab/fresh.log"
 grep -qx 'Smoke: mouse drag updated layout' "$lab/fresh.log"
 grep -qx 'Smoke: light en tab 4' "$lab/fresh.log"
 grep -qx 'Smoke: dark ru tab 4' "$lab/fresh.log"

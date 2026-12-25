@@ -54,14 +54,23 @@ struct Release: Decodable, Sendable {
         guard asset?.digest == "sha256:" + hash else { throw Problem("The update checksum did not match GitHub.") }
     }
 
-    private func run(_ path: String, _ arguments: [String]) throws {
+    private func run(_ path: String, _ arguments: [String], expecting output: String? = nil) throws {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
         proc.arguments = arguments
         proc.standardError = FileHandle.nullDevice
+        let reply = Pipe()
+        if output != nil { proc.standardOutput = reply }
         try proc.run()
+        let data = output == nil ? nil : try reply.fileHandleForReading.readToEnd()
         proc.waitUntilExit()
         guard proc.terminationStatus == 0 else { throw Problem("Could not unpack or verify the new app.") }
+        if let output {
+            let actual = String(decoding: data ?? Data(), as: UTF8.self)
+            guard actual.trimmingCharacters(in: .whitespacesAndNewlines) == output else {
+                throw Problem("Wrong application or version in this release.")
+            }
+        }
     }
 
     func validate(_ app: URL, installed: URL) throws {
@@ -79,7 +88,7 @@ struct Release: Decodable, Sendable {
                   FileManager.default.isExecutableFile(atPath: binary.path) else {
                 throw Problem("Missing or invalid executable.")
             }
-            try run("/usr/bin/lipo", ["-verify_arch", "arm64", binary.path])
+            try run("/usr/bin/lipo", ["-archs", binary.path], expecting: "arm64")
             try run("/usr/bin/codesign", ["--verify", "--strict", binary.path])
         }
         // A Developer ID installation must keep satisfying its original designated requirement.

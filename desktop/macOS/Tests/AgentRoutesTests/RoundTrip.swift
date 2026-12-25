@@ -82,4 +82,19 @@ private func people() -> [Doc] {
     #expect(Release.latest(list, after: "1.0.8")?.version == "1.0.10")
     #expect(Release.latest(list, after: "1.0.10") == nil)
     #expect(Release.latest(list, after: "invalid") == nil)
+    #expect(throws: Problem.self) { try list[0].verify(Data("damaged archive".utf8)) }
+}
+
+@Test func replacementCanBeReversedInTemporaryDirectory() throws {
+    let fm = FileManager.default
+    let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? fm.removeItem(at: dir) }
+    let a = dir.appendingPathComponent("current"), b = dir.appendingPathComponent("staged")
+    try Data("old".utf8).write(to: a)
+    try Data("new".utf8).write(to: b)
+    try Release.swap(a, b)
+    #expect(try Data(contentsOf: a) == Data("new".utf8))
+    try Release.swap(a, b)
+    #expect(try Data(contentsOf: a) == Data("old".utf8))
 }

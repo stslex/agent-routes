@@ -83,7 +83,7 @@ import RyokuDesign
             self.error = message == "catalog changed, reload before saving"
                 ? t("The catalog changed. Copy your edits, then reset to load the latest version.",
                     "Каталог изменился. Скопируйте свои правки и нажмите «Сброс», чтобы загрузить новую версию.")
-                : message
+                : self.message(message)
         }
     }
     func send(_ action: String, _ args: [String: Doc] = [:]) { Task { await call(action, args) } }
@@ -210,6 +210,11 @@ import RyokuDesign
                 }
             }
             if !panel.migrationPending {
+                let app = Bundle.main.bundleURL
+                let release = Release(tag_name: "macos-v" + Updates.current, draft: false, prerelease: false, assets: [])
+                do { try release.validate(app, installed: app) }
+                catch { log(error.localizedDescription); exit(9) }
+                log("updater verified extracted app")
                 guard await exerciseCanvas(panel) else { log("node did not move"); exit(8) }
                 log("mouse drag updated layout")
             }

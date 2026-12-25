@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-RowLayout {
+Item {
     id: lib
     required property var app
     required property string group
@@ -138,12 +138,12 @@ RowLayout {
         anchors.centerIn: Overlay.overlay
         onAccepted: lib.send(true)
     }
-    spacing: 0
     ColumnLayout {
-        Layout.preferredWidth: Math.min(295, lib.width * .28)
-        Layout.maximumWidth: Layout.preferredWidth
-        Layout.fillHeight: true
-        Layout.margins: 12
+        id: sidebar
+        x: 12
+        y: 12
+        width: Math.min(295, lib.width * .28)
+        height: Math.max(1, lib.height - 24)
         Button {
             text: "+   " + app.t("New", "Создать")
             Layout.fillWidth: true
@@ -183,14 +183,19 @@ RowLayout {
         }
     }
     Rectangle {
-        implicitWidth: 1
-        Layout.fillHeight: true
+        id: divider
+        anchors.left: sidebar.right
+        anchors.leftMargin: 12
+        width: 1
+        height: lib.height
         color: app.line
     }
     ColumnLayout {
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        Layout.margins: 16
+        anchors.left: divider.right
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.margins: 16
         Label {
             visible: !lib.draft
             Layout.fillWidth: true
@@ -234,7 +239,7 @@ RowLayout {
             clip: true
             ColumnLayout {
                 visible: !!lib.draft
-                width: parent.width - 12
+                width: Math.max(1, parent.width - 12)
                 spacing: 10
                 RowLayout {
                     TextField {

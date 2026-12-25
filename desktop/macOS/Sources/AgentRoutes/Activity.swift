@@ -2,6 +2,42 @@ import SwiftUI
 import RyokuDesign
 
 extension Panel {
+    func message(_ text: String) -> String {
+        guard t("en", "ru") == "ru" else { return text }
+        let messages = [
+            "No check yet": "Проверки ещё не было",
+            "Checking GitHub…": "Проверяем GitHub…",
+            "No newer build available.": "Установлена последняя версия.",
+            "Downloading and verifying…": "Загружаем и проверяем…",
+            "The update checksum did not match GitHub.": "Контрольная сумма обновления отличается от указанной на GitHub.",
+            "GitHub is unavailable. Try again later.": "GitHub недоступен. Повторите попытку позже.",
+            "No matching archive.": "Нет подходящего архива.",
+            "Download failed.": "Ошибка загрузки.",
+            "Wrong application or version in this release.": "Неверное приложение или версия в архиве.",
+            "Could not unpack or verify the new app.": "Не удалось распаковать или проверить приложение.",
+            "The update has a different signing identity.": "Подпись обновления принадлежит другому разработчику.",
+            "Save edits and finish active work before updating.": "Сохраните изменения и завершите работу перед обновлением.",
+            "Move Agent Routes to a writable Applications folder and reopen it.": "Переместите Agent Routes в доступную для записи папку «Программы» и откройте снова.",
+            "Could not replace the app. Check folder permissions.": "Не удалось заменить приложение. Проверьте права на папку.",
+            "The local engine stopped responding.": "Локальный движок перестал отвечать.",
+            "The local engine closed the connection.": "Локальный движок закрыл соединение.",
+            "The previous local engine is still stopping.": "Предыдущий процесс движка ещё завершается.",
+            "invalid paths": "Проверьте пути чтения и записи. Для реализации укажите пути патча или поручите выбор ведущему.",
+            "invalid or duplicate step": "У шага неверный или повторяющийся идентификатор.",
+            "missing dependency or cycle": "В графе есть цикл или отсутствует зависимость.",
+            "missing or disabled reference": "Проверьте подключения и включённые маршруты.",
+            "missing outcome or acceptance": "Укажите ожидаемый результат и критерии приёмки.",
+            "entry in use": "Запись используется в других назначениях.",
+            "review requires input step": "Добавьте проверяемый шаг в зависимости.",
+            "native is legacy-only": "Шаги native поддерживаются только при переносе.",
+            "independent review in progress": "Дождитесь завершения всех независимых проверок."
+        ]
+        if text.hasPrefix("Version "), text.hasSuffix(" available") {
+            return "Доступна версия " + text.dropFirst(8).dropLast(10)
+        }
+        return messages[text] ?? text
+    }
+
     func notice(_ message: String) -> String {
         guard t("en", "ru") == "ru" else { return message }
         return message
@@ -277,7 +313,7 @@ struct Preferences: View {
                 Toggle(p.t("Check automatically","Проверять автоматически"),isOn:$updates.automatic)
                 HStack {
                     Button(p.t("Check now","Проверить")) { updates.check() }.disabled(updates.busy)
-                    Text(updates.status == "No check yet" ? p.t("No check yet", "Проверки ещё не было") : updates.status)
+                    Text(p.message(updates.status))
                     if let release = updates.available {
                         Button(p.t("Install","Установить")) { updates.install(release) }.disabled(updates.busy || !p.canRestart)
                     }
