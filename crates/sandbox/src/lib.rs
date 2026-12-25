@@ -45,6 +45,7 @@ pub struct Launch<'a> {
     pub relay: Option<&'a Path>,
     pub port: Option<u16>,
     pub skills: Option<&'a Path>,
+    pub snapshot_helper: Option<&'a Path>,
     pub keyring: Option<&'a Path>,
     pub google_login: bool,
 }
@@ -148,6 +149,7 @@ pub fn probe_worker(memory_home: bool) -> Result<()> {
         relay: None,
         port: None,
         skills: None,
+        snapshot_helper: None,
         keyring: None,
         google_login: false,
     })?;
@@ -342,6 +344,12 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
     }
     if l.edit {
         profile.push_str("(allow file-write* (subpath (param \"WORK\")))\n")
+    }
+    if let Some(helper) = l.snapshot_helper {
+        let helper = helper.canonicalize()?;
+        profile.push_str("(allow file-read* process-exec (literal (param \"SNAPSHOT\")))\n");
+        c.arg(format!("-DSNAPSHOT={}", helper.display()));
+        parents.extend(helper.ancestors().skip(1).map(Path::to_owned));
     }
     if let Some(p) = l.skills {
         profile.push_str("(allow file-read* (subpath (param \"SKILLS\")))\n");

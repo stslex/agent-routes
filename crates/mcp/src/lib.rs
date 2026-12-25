@@ -6,6 +6,10 @@ use rmcp::{RoleServer, ServerHandler, ServiceExt, model::*, service::RequestCont
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 type Ctx = RequestContext<RoleServer>;
+#[cfg(target_os = "macos")]
+mod files;
+#[cfg(target_os = "macos")]
+pub use files::serve_snapshot;
 struct Server {
     session: Mutex<Session>,
     cwd: PathBuf,

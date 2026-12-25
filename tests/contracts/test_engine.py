@@ -1266,6 +1266,70 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         os.uname().sysname == "Darwin" and os.getenv("AR_ISOLATION_TEST"),
         "requires Darwin sandbox-exec",
     )
+    def test_darwin_snapshot_tools_inside_worker(self):
+        import shlex
+
+        fake = Path(self.env["HOME"]) / "codex"
+        script = r"""#!/bin/bash
+set -eu
+read -r -d '' task || true
+[[ "$*" == *"--disable shell_tool"* && "$*" == *"mcp_servers.snapshot="* ]]
+paths='[]'
+if [[ "$task" == *implement* ]]; then
+    [[ "$*" == *"write_file"* ]]
+    paths='["file"]'
+else
+    [[ "$*" != *"write_file"* ]]
+fi
+{
+    echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"offline","version":"1"}}}'
+    for i in {1..100}; do
+        [[ -s "$HOME/replies" ]] && break
+        /bin/sleep 0.05
+    done
+    echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+    echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"file"}}}'
+    echo '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"../private"}}}'
+    echo '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"write_file","arguments":{"path":"other","content":"bad"}}}'
+    for i in {1..100}; do
+        [[ $(/usr/bin/grep -c '"jsonrpc"' "$HOME/replies") == 4 ]] && break
+        /bin/sleep 0.05
+    done
+    echo '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"write_file","arguments":{"path":"file","content":"after"}}}'
+    for i in {1..100}; do
+        [[ $(/usr/bin/grep -c '"jsonrpc"' "$HOME/replies") == 5 ]] && break
+        /bin/sleep 0.05
+    done
+} | SNAPSHOT_BIN _files "$paths" > "$HOME/replies"
+[[ "$(<"$HOME/replies")" == *before* ]]
+count=$(/usr/bin/grep -c '"isError":true' "$HOME/replies")
+if [[ "$paths" == '[]' ]]; then
+    [[ "$count" == 3 && "$(<file)" == before ]]
+else
+    [[ "$count" == 2 && "$(<file)" == after && ! -e other ]]
+fi
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"snapshot checked"}}'
+"""
+        fake.write_text(script.replace("SNAPSHOT_BIN", shlex.quote(str(BIN))))
+        peer, req = self.replica(None)
+        req["assignments"] = req["assignments"][:1]
+        for phase in ["investigate", "implement"]:
+            req["phase"] = phase
+            if phase == "implement":
+                req["assignments"][0]["paths"] = ["file"]
+            run = self.dispatch(peer, req, phase)
+            self.assertEqual(
+                self.wait_done(peer, run)["workers"][0]["state"], "completed"
+            )
+            self.assertEqual(
+                peer.call("result", run_id=run, worker=1)["report"], "snapshot checked"
+            )
+        self.assertEqual((self.root / "file").read_text(), "before\n")
+
+    @unittest.skipUnless(
+        os.uname().sysname == "Darwin" and os.getenv("AR_ISOLATION_TEST"),
+        "requires Darwin sandbox-exec",
+    )
     def test_darwin_worker_boundary_and_descendants(self):
         home = Path(self.env["HOME"])
         binaries = home / "test clients"
@@ -1553,6 +1617,39 @@ printf '{"type":"text","part":{"text":"%s"}}\n' "$model"
             )
             a.call("decide", run_id=retry, action="accepted", error=n == 2)
         self.assertEqual(a.call("status", run_id=run)["workers"], first["workers"])
+        # A retry is a new attempt of the same original selection. Accepting
+        # the completed set once must close all its sibling decision handles.
+        a.call("decide", run_id=run, action="accepted", error=True)
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_competing_retry_has_one_winner(self):
+        peer, req = self.replica(1)
+        req.update(
+            phase="implement",
+            competing=True,
+            assignments=[
+                dict(x, goal="local test wait", paths=["file"])
+                for x in req["assignments"][:2]
+            ],
+        )
+        run = self.dispatch(peer, req, "alternatives")
+        peer.call("cancel", run_id=run, worker=2)
+        self.assertEqual(self.wait_done(peer, run)["workers"][1]["state"], "cancelled")
+        retry = peer.call("retry_preview", run_id=run, worker=2)
+        child = peer.call(
+            "retry",
+            invocation_id=req["invocation_id"],
+            preview_id=retry["preview_id"],
+            request_id="retry",
+        )["run_id"]
+        row = self.wait_done(peer, child)["workers"][0]
+        self.assertEqual(row["state"], "completed")
+        (self.root / "file").write_text("after\n")
+        peer.call("decide", run_id=child, action="accepted", worker=1)
+        peer.call("decide", run_id=run, action="accepted", worker=1, error=True)
+        self.assertEqual(
+            self.cli("status", run)["winner"]["attempt_id"], row["attempt_id"]
+        )
 
     @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
     def test_stale_and_competing(self):

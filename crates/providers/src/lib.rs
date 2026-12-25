@@ -224,10 +224,14 @@ pub async fn execute(
     t: &Integration,
     expected: &Value,
     work: &Path,
-    edit: bool,
+    paths: &[String],
     prompt: &str,
     before_launch: impl FnOnce() -> Result<()>,
 ) -> Result<Value> {
+    let edit = !paths.is_empty();
+    let helper = (cfg!(target_os = "macos") && t.kind == "codex")
+        .then(env::current_exe)
+        .transpose()?;
     let model = text(&expected["model"])?;
     let level = text(&expected["effort"])?;
     let Prepared {
@@ -280,7 +284,7 @@ pub async fn execute(
                 json!(format!("{home_name}/.codex")),
                 json!(project)
             );
-            [
+            let mut args = [
                 "exec",
                 "--json",
                 "--ephemeral",
@@ -308,10 +312,42 @@ pub async fn execute(
                 "plugins",
                 "--disable",
                 "browser_use",
-                "-",
             ]
             .map(String::from)
-            .to_vec()
+            .to_vec();
+            if let Some(binary) = &helper {
+                // A nested sandbox-exec cannot run inside the Darwin worker.
+                // Supply only file operations on the staged copy to Codex.
+                let mut tools = vec!["list_files", "read_file"];
+                if edit {
+                    tools.push("write_file");
+                }
+                let approvals = tools
+                    .iter()
+                    .map(|name| format!("{name}={{approval_mode=\"approve\"}}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let definition = format!(
+                    "mcp_servers.snapshot={{command={},args={},cwd={},required=true,enabled_tools={},tools={{{approvals}}}}}",
+                    json!(binary),
+                    json!(["_files", json!(paths).to_string()]),
+                    json!(project),
+                    json!(tools)
+                );
+                args.extend(
+                    [
+                        "--disable",
+                        "shell_tool",
+                        "-c",
+                        "project_doc_max_bytes=0",
+                        "-c",
+                        &definition,
+                    ]
+                    .map(String::from),
+                );
+            }
+            args.push("-".into());
+            args
         }
         "agy" => {
             proxy = antigravity::bus(&bus)?;
@@ -398,6 +434,7 @@ pub async fn execute(
         relay: server.as_ref().map(|_| sock.as_path()),
         port,
         skills: skills.as_deref(),
+        snapshot_helper: helper.as_deref(),
         google_login: t.google_login,
         keyring: proxy.as_ref().map(|_| bus.as_path()),
     })?;

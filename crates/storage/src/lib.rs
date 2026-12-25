@@ -210,10 +210,22 @@ impl Db {
         self.event(run, n, json!({"state":"running"}))?;
         Ok(true)
     }
-    pub fn decide(&self, run: &str, action: &str, winner: &Value) -> Result<()> {
-        ensure!(self.0.execute("UPDATE runs SET decision=?,info=json_set(info,'$.winner',json(?))
-            WHERE id=? AND decision IS NULL AND NOT EXISTS(SELECT 1 FROM jobs WHERE run=? AND state IN ('queued','running','cancelling'))",
-            params![action,winner.to_string(),run,run])?==1,"running or decided");
+    pub fn decide(&mut self, run: &str, batch: &str, action: &str, winner: &Value) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(tx.execute("UPDATE runs SET decision=?
+            WHERE id=? AND decision IS NULL AND json_extract(info,'$.accepted_run') IS NULL
+            AND NOT EXISTS(SELECT 1 FROM jobs WHERE run=? AND state IN ('queued','running','cancelling'))",
+            params![action,run,run])?==1,"running or decided");
+        // A retry can supply the accepted worker for its original selection.
+        // Keep individual outcomes, but close every handle to that same batch.
+        if action == "accepted" {
+            tx.execute("UPDATE runs SET info=json_set(info,'$.winner',json(?),'$.accepted_run',?)
+                WHERE json_extract(info,'$.batch_id')=? AND owner=(SELECT owner FROM runs WHERE id=?)",
+                params![winner.to_string(),run,batch,run])?;
+        }
+        tx.commit()?;
         Ok(())
     }
     pub fn mark(&self, run: &str, key: &str, v: &Value) -> Result<()> {

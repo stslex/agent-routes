@@ -24,6 +24,27 @@ fn joins_live_references_and_cycles() {
 }
 
 #[test]
+fn implementation_needs_one_patch_policy() {
+    let c: Catalog = serde_json::from_value(
+        json!({"version":2,"name":"test","timeout_minutes":10,"tray":false,
+        "targets":{"one":{"kind":"codex"}},"routes":{},"workflows":{}}),
+    )
+    .unwrap();
+    let mut g: Graph = serde_json::from_value(json!({"kind":"workflow","nodes":[
+        {"id":"edit","outcome":"code","acceptance":"tests","phase":"implement","participants":[{"integration":"one"}]}
+    ]})).unwrap();
+    assert!(check(&c, &g).is_err());
+    g.nodes[0].host_paths = true;
+    check(&c, &g).unwrap();
+    g.nodes[0].writes = vec!["src".into()];
+    assert!(check(&c, &g).is_err());
+    g.nodes[0].host_paths = false;
+    check(&c, &g).unwrap();
+    g.nodes[0].phase = "review".into();
+    assert!(check(&c, &g).is_err());
+}
+
+#[test]
 fn canonical_model_names_ignore_harness_and_effort_aliases() {
     for name in [
         "openai/gpt-sample-2026-10-12",

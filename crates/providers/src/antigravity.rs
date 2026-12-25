@@ -72,6 +72,7 @@ pub fn account(exe: &Path, t: &Integration) -> Result<String> {
         relay: None,
         port: None,
         skills: None,
+        snapshot_helper: None,
         edit: false,
         keyring: proxy.as_ref().map(|_| socket.as_path()),
         google_login: t.google_login,

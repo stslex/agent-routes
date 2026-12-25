@@ -252,7 +252,7 @@ impl Session {
                         },
                     );
                 }
-                "routes_decide" => return self.invocation(&status)?.decide(&db, &status, &v),
+                "routes_decide" => return self.invocation(&status)?.decide(&mut db, &status, &v),
                 "routes_delivery" => return ar_insights::delivery(&db, run),
                 "routes_retry_preview" => {
                     let n = index(&v)?;
@@ -355,6 +355,10 @@ impl Session {
                     }
                 }
                 p.info["run_id"] = json!(run);
+                p.info["batch_id"] = match &p.retry {
+                    Some((parent, _)) => json!(inv.origin(parent)?),
+                    None => json!(run),
+                };
                 for w in &mut p.rows {
                     w["attempt_id"] = json!(AttemptId::default())
                 }
@@ -649,6 +653,7 @@ impl Invocation {
         if let Some((parent, idx)) = &retry {
             ensure!(
                 self.current_batch(parent)?
+                    && Db::open()?.status(None, parent)?["accepted_run"].is_null()
                     && self.attempts[parent].info["dependencies"] == json!(dependencies),
                 "superseded attempt"
             );
@@ -908,7 +913,7 @@ impl Invocation {
             retry,
         })
     }
-    fn decide(&mut self, db: &Db, status: &Value, v: &Value) -> Result<Value> {
+    fn decide(&mut self, db: &mut Db, status: &Value, v: &Value) -> Result<Value> {
         let run = field(status, "run_id")?;
         let action = field(v, "action")?;
         ensure!(
@@ -916,6 +921,10 @@ impl Invocation {
             "unknown decision"
         );
         let p = self.attempts.get(run).context("unknown run")?;
+        ensure!(
+            status["accepted_run"].is_null(),
+            "selection already accepted"
+        );
         let k = key(&p.request.workflow, &p.request.step);
         let mut winner = Value::Null;
         if action == "accepted" {
@@ -933,6 +942,10 @@ impl Invocation {
             let initial = &self.attempts[origin];
             let selected = if initial.request.competing {
                 if p.retry.is_some() {
+                    ensure!(
+                        v.get("worker").is_none() || index(v)? == 1,
+                        "invalid retry worker"
+                    );
                     vec![
                         initial
                             .rows
@@ -994,7 +1007,7 @@ impl Invocation {
                 json!({"lead":true,"report":report,"attempt_id":p.rows[0]["attempt_id"]}),
             )?;
         }
-        db.decide(run, action, &winner)?;
+        db.decide(run, self.origin(run)?, action, &winner)?;
         if action == "accepted" {
             self.accepted.insert(k, run.into());
         }

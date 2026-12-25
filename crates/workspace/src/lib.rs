@@ -185,6 +185,40 @@ fn open(dir: &File, name: &str) -> Result<File> {
     Ok(file)
 }
 type Tree = Map<(bool, Vec<u8>)>;
+/// File interface for a Darwin worker that cannot start a second sandbox.
+/// The caller's OS profile also confines every operation to the staged copy.
+#[cfg(target_os = "macos")]
+pub fn staged_text(root: &Path, path: &str, offset: usize) -> Result<String> {
+    ensure!(safe(path) || path == ".agent-routes.diff", "unsafe file");
+    let data = bytes(&File::open(root)?, path)?.1;
+    Ok(String::from_utf8_lossy(&data)
+        .chars()
+        .skip(offset)
+        .take(32_000)
+        .collect())
+}
+
+#[cfg(target_os = "macos")]
+pub fn replace_staged(root: &Path, name: &str, allowed: &[String], content: &str) -> Result<()> {
+    ensure!(
+        safe(name)
+            && content.len() as u64 <= LIMIT
+            && allowed
+                .iter()
+                .any(|p| safe(p) && Path::new(name).starts_with(p)),
+        "outside patch scope"
+    );
+    let dest = root.join(name);
+    for part in dest.ancestors().take_while(|p| *p != root) {
+        ensure!(!part.is_symlink(), "unsafe output");
+    }
+    let executable = dest.try_exists()? && bytes(&File::open(root)?, name)?.0;
+    atomic(&dest, content.as_bytes())?;
+    if executable {
+        fs::set_permissions(dest, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
 fn bytes(dir: &File, name: &str) -> Result<(bool, Vec<u8>)> {
     let file = open(dir, name)?;
     let m = file.metadata()?;

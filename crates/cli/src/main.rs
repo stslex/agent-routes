@@ -33,6 +33,11 @@ enum Action {
     },
     #[command(name = "_panel", hide = true)]
     PanelPipe,
+    #[cfg(target_os = "macos")]
+    #[command(name = "_files", hide = true)]
+    Snapshot {
+        paths: String,
+    },
     #[command(name = "_worker", hide = true)]
     Worker {
         run: String,
@@ -122,6 +127,10 @@ async fn main() -> Result<()> {
     let value = match Args::parse().action {
         Action::Mcp { host, lead_model } => return ar_mcp::serve(host, lead_model).await,
         Action::PanelPipe => return ar_desktop_api::serve(),
+        #[cfg(target_os = "macos")]
+        Action::Snapshot { paths } => {
+            return ar_mcp::serve_snapshot(serde_json::from_str(&paths)?).await;
+        }
         Action::Worker { run, fingerprint } => {
             return ar_runtime::supervise(&run, &fingerprint).await;
         }

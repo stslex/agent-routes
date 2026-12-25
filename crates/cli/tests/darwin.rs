@@ -44,6 +44,7 @@ echo done
             relay: None,
             port: None,
             skills: None,
+            snapshot_helper: None,
             google_login: false,
             keyring: None,
         })?;

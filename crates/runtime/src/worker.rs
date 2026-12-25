@@ -66,7 +66,7 @@ async fn perform(p: &Plan, n: usize, deadline: tokio::time::Instant) -> Result<V
         prompt.push('\n');
         prompt.push_str(ar_insights::REVIEW_FORMAT);
     }
-    let mut result = providers::execute(t, dest, &work, req.phase == "implement", &prompt, || {
+    let mut result = providers::execute(t, dest, &work, &a.paths, &prompt, || {
         ensure!(
             Db::open()?.state(run, n)? == "running" && tokio::time::Instant::now() < deadline,
             "assignment expired"
