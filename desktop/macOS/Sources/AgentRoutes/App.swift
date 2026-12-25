@@ -20,18 +20,27 @@ import RyokuDesign
     @Published var theme = UserDefaults.standard.string(forKey: "theme") ?? "system" {
         didSet { UserDefaults.standard.set(theme, forKey: "theme") }
     }
-    let engine = PanelPipe()
+    let engine: PanelPipe
+    private var reloadPending = false
+    init(engine: PanelPipe = PanelPipe()) { self.engine = engine }
     var active: Int {
         rows.flatMap { $0["workers"].list }.filter { ["running","queued","cancelling"].contains($0["state"].str) }.count
+    }
+    var tabCounts: [Int] {
+        [Set(rows.map(\.invocationID)).count, catalog["routes"].fields.count,
+         catalog["workflows"].fields.count, catalog["targets"].fields.count, hosts.count]
     }
     func t(_ en: String, _ ru: String) -> String {
         (language == "ru" || language == "system" && Locale.current.language.languageCode?.identifier == "ru") ? ru : en
     }
+    var locale: Locale { language == "system" ? .current : Locale(identifier: language) }
     func call(_ action: String, _ args: [String: Doc] = [:], onSuccess: ((Doc) -> Void)? = nil) async {
+        if action == "activity" && reloadPending { await call("load") }
         do {
             let result = try await engine.send(action == "journal" ? "events" : action, args)
             switch action {
             case "load", "save", "preferences", "sync":
+                reloadPending = false
                 revision = result["revision"]
                 catalog = result["catalog"]
                 let notices = catalog["notices"].list.map(\.str).joined(separator:"\n")
@@ -47,11 +56,22 @@ import RyokuDesign
             default: break
             }
             onSuccess?(result)
-        } catch let failure as EngineDisconnected {
-            // Refresh the persisted revision without replaying a possibly completed save.
-            if action != "load" { await call("load") }
-            self.error = failure.localizedDescription
-        } catch { self.error = error.localizedDescription }
+        } catch is CancellationError {
+            // A window or selection disappeared during a read.
+        } catch {
+            // Refresh the persisted baseline after a conflict or lost reply.
+            // The editor retains its draft and original revision until reset.
+            if action == "load" {
+                reloadPending = error is EngineDisconnected
+            } else if error is EngineDisconnected || action == "save" || action == "preferences" {
+                await call("load")
+            }
+            let message = error.localizedDescription
+            self.error = message == "catalog changed, reload before saving"
+                ? t("The catalog changed. Copy your edits, then reset to load the latest version.",
+                    "Каталог изменился. Скопируйте свои правки и нажмите «Сброс», чтобы загрузить новую версию.")
+                : message
+        }
     }
     func send(_ action: String, _ args: [String: Doc] = [:]) { Task { await call(action, args) } }
     func poll() async {
@@ -62,7 +82,22 @@ import RyokuDesign
     }
 }
 
+@MainActor final class PanelLifecycle: NSObject, NSApplicationDelegate {
+    weak var panel: Panel?
+    private var initialLaunch = true
+
+    func shouldHideOnLaunch(requested: Bool) -> Bool {
+        defer { initialLaunch = false }
+        return initialLaunch && requested && panel?.catalog["tray"].yes == true
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        panel?.catalog["tray"].yes != true
+    }
+}
+
 @main struct AgentRoutesApp: App {
+    @NSApplicationDelegateAdaptor(PanelLifecycle.self) private var lifecycle
     @StateObject private var panel = Panel()
     @StateObject private var updates = Updates()
 
@@ -73,17 +108,18 @@ import RyokuDesign
                 .preferredColorScheme(panel.theme == "dark" ? .dark : panel.theme == "light" ? .light : nil)
                 .frame(minWidth: 800, minHeight: 540)
                 .task {
+                    lifecycle.panel = panel
                     await panel.call("load")
                     await panel.call("hosts")
                     await panel.call("activity")
-                    updates.canRestart = { [weak panel] in panel?.active == 0 }
+                    updates.canRestart = { [weak panel = panel] in panel?.active == 0 }
                     if updates.automatic && !CommandLine.arguments.contains("--smoke") { updates.check() }
                     if CommandLine.arguments.contains("--smoke") {
                         guard panel.catalog["version"].int == 2 && panel.error.isEmpty else { exit(2) }
                         for page in 0...4 { panel.tab = page; try? await Task.sleep(for: .milliseconds(150)) }
                         NSApp.terminate(nil)
                     }
-                    if CommandLine.arguments.contains("--tray") && panel.catalog["tray"].yes {
+                    if lifecycle.shouldHideOnLaunch(requested: CommandLine.arguments.contains("--tray")) {
                         NSApp.windows.first { $0.title == "Agent Routes" }?.orderOut(nil)
                     }
                     while !Task.isCancelled {
@@ -106,7 +142,11 @@ struct Tray: View {
     @ObservedObject var panel: Panel
     @Environment(\.openWindow) var openWindow
     var body: some View {
-        Button("Agent Routes") { openWindow(id: "panel"); NSApp.activate(ignoringOtherApps: true) }
+        Button("Agent Routes") {
+            openWindow(id: "panel")
+            NSApp.windows.first { $0.title == "Agent Routes" }?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         Text(panel.t("Active","Активны") + " · \(panel.active)")
         Divider()
         Button(panel.t("Quit","Выйти")) { NSApp.terminate(nil) }
@@ -119,20 +159,22 @@ struct Dashboard: View {
         let names = [p.t("Activity","Активность"),p.t("Routes","Маршруты"),p.t("Workflows","Сценарии"),
                      p.t("Integrations","Интеграции"),p.t("Settings","Настройки")]
         let symbols = ["waveform","point.3.connected.trianglepath.dotted","square.3.layers.3d","puzzlepiece.extension","gearshape"]
-        return names.indices.map { RyokuTab(id: $0, title: names[$0], symbol: symbols[$0], count: 0) }
+        let counts = p.tabCounts
+        return names.indices.map { RyokuTab(id: $0, title: names[$0], symbol: symbols[$0], count: counts[$0]) }
     }
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 12) {
                 HStack {
-                    Label("Agent Routes", systemImage: "point.3.connected.trianglepath.dotted").font(.title2.bold())
+                    Label("Agent Routes", systemImage: "point.3.connected.trianglepath.dotted").font(RyokuType.title)
                     Spacer()
                     if p.tab != 4 {
                         TextField(p.t("Search","Поиск"), text: $p.query).textFieldStyle(.roundedBorder).frame(width: 220)
                     }
-                }
+                }.frame(height: 42)
                 GlassTabs(tabs, selection: $p.tab)
-            }.padding()
+                    .accessibilityLabel(p.t("Section", "Раздел"))
+            }.padding(.horizontal, RyokuMetrics.inset).padding(.top, 14).padding(.bottom, 12)
             Divider()
             ZStack {
                 Activity().ryokuTabPage(active: p.tab == 0)
@@ -142,6 +184,7 @@ struct Dashboard: View {
                 Preferences().ryokuTabPage(active: p.tab == 4)
             }
         }
+        .environment(\.locale, p.locale)
         .onChange(of: p.tab) { p.query = "" }
         .alert(p.error, isPresented: Binding(get: { !p.error.isEmpty }, set: { if !$0 { p.error = "" } })) { Button("OK") {} }
         .sheet(isPresented: Binding(get: { !p.report.isEmpty }, set: { if !$0 { p.report = "" } })) {

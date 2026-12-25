@@ -363,28 +363,38 @@ pub async fn execute(
         let _ = child.kill().await;
         return Ok(json!({"report":report}));
     }
-    stdin.write_all(prompt.as_bytes()).await?;
-    drop(stdin);
-    let mut report = String::new();
-    let mut usage = Value::Null;
-    while let Some(line) = lines.next_line().await? {
-        ensure!(line.len() < 32 * 1024 * 1024, "oversized frame");
-        let frame: Value = serde_json::from_str(&line)?;
-        match frame["type"].as_str().unwrap_or_default() {
-            "item.completed" if frame["item"]["type"] == "agent_message" => {
-                report = text(&frame["item"]["text"])?.to_string()
+    // A background descendant may keep stdout open after the CLI has exited.
+    // Reap the group on guard exit while still draining buffered result frames.
+    let exit = async {
+        let status = child.wait().await?;
+        #[cfg(target_os = "macos")]
+        drop(_group);
+        ensure!(status.success(), "worker failed");
+        Ok(())
+    };
+    let output = async {
+        stdin.write_all(prompt.as_bytes()).await?;
+        drop(stdin);
+        let mut report = String::new();
+        let mut usage = Value::Null;
+        while let Some(line) = lines.next_line().await? {
+            ensure!(line.len() < 32 * 1024 * 1024, "oversized frame");
+            let frame: Value = serde_json::from_str(&line)?;
+            match frame["type"].as_str().unwrap_or_default() {
+                "item.completed" if frame["item"]["type"] == "agent_message" => {
+                    report = text(&frame["item"]["text"])?.to_string()
+                }
+                "turn.completed" => usage = frame["usage"].clone(),
+                "text" => report.push_str(text(&frame["part"]["text"])?),
+                "step_finish" => usage = frame["part"]["tokens"].clone(),
+                "error" | "turn.failed" => bail!("provider error"),
+                _ => {}
             }
-            "turn.completed" => usage = frame["usage"].clone(),
-            "text" => report.push_str(text(&frame["part"]["text"])?),
-            "step_finish" => usage = frame["part"]["tokens"].clone(),
-            "error" | "turn.failed" => bail!("provider error"),
-            _ => {}
+            ensure!(report.len() < 2 * 1024 * 1024, "oversize report");
         }
-        ensure!(report.len() < 2 * 1024 * 1024, "oversize report");
-    }
-    ensure!(
-        child.wait().await?.success() && !report.is_empty(),
-        "worker failed or empty result"
-    );
-    Ok(json!({"report":report,"usage":usage}))
+        ensure!(!report.is_empty(), "empty result");
+        Ok(json!({"report":report,"usage":usage}))
+    };
+    let ((), result) = tokio::try_join!(exit, output)?;
+    Ok(result)
 }

@@ -5,9 +5,14 @@ struct Workflow: View {
     @EnvironmentObject var p: Panel
     @Binding var entry: Doc
     let key: String
-    @State private var current = 0
+    @State private var selection = 0
     var graph: Binding<Doc> { $entry["graph"] }
     var nodes: [Doc] { entry["graph"]["nodes"].list }
+    // Undo, redo and variant selection can replace the graph under the inspector.
+    static func selectedStep(_ selection: Int, in nodes: [Doc]) -> Int {
+        nodes.indices.contains(selection) ? selection : 0
+    }
+    var current: Int { Self.selectedStep(selection, in: nodes) }
     var node: Binding<Doc> {
         let index = current
         return Binding(get: { entry["graph"]["nodes"][index] },
@@ -51,14 +56,20 @@ struct Workflow: View {
                         var n = nodes.count+1
                         while nodes.contains(where:{ $0["id"].str == "step-\(n)" }) { n += 1 }
                         entry["graph"]["nodes"].list.append(.object(["id":.string("step-\(n)"),"phase":.string("investigate"),"independent":.bool(true)]))
-                        current = nodes.count - 1
+                        selection = nodes.count - 1
                     }
                     Button(p.t("Remove step","Удалить шаг")) {
                         entry.updateStep(at: current, with: nil)
-                        current = 0
+                        selection = 0
                     }.disabled(!nodes.indices.contains(current))
                 }
-                GraphCanvas(nodes:nodes,layout:$entry["layout"],current:$current)
+                let selected = Binding(get: { current }, set: { selection = $0 })
+                if !nodes.isEmpty {
+                    Picker(p.t("Step", "Шаг"), selection: selected) {
+                        ForEach(nodes.indices, id: \.self) { i in Text(nodes[i]["id"].str).tag(i) }
+                    }
+                }
+                GraphCanvas(nodes:nodes,layout:$entry["layout"],current:selected)
             }
             if nodes.indices.contains(current) {
                 NodeFields(node:node, others:nodes.map { $0["id"].str }.filter { $0 != nodes[current]["id"].str })
@@ -88,6 +99,12 @@ struct NodeFields: View {
                 Toggle(p.t("Independent review","Независимая проверка"),isOn:$node["independent"].toggle)
             }
             ForEach(others,id:\.self) { id in Toggle(p.t("After ","После ")+id,isOn:$node["requires"].includes(id)) }
+            if node["phase"].str == "review" && !node["requires"].list.isEmpty {
+                Picker(p.t("Review input", "Шаг для проверки"), selection: $node["reviews"].optional) {
+                    Text(p.t("None", "Нет")).tag("")
+                    ForEach(node["requires"].list.map(\.str), id: \.self) { Text($0).tag($0) }
+                }
+            }
             ForEach(p.catalog["routes"].fields.keys.sorted(),id:\.self) { id in Toggle("$"+id,isOn:$node["routes"].includes(id)) }
             Paths(label:p.t("Read paths","Чтение"),values:$node["reads"])
             if node["phase"].str == "implement" {
@@ -112,6 +129,7 @@ struct Paths: View {
 }
 
 struct GraphCanvas: View {
+    @EnvironmentObject var p: Panel
     let nodes: [Doc]
     @Binding var layout: Doc
     @Binding var current: Int
@@ -134,9 +152,10 @@ struct GraphCanvas: View {
                     }
                 }
                 ForEach(nodes.indices,id:\.self) { i in
-                    VStack { Text(nodes[i]["id"].str).bold(); Text(nodes[i]["phase"].str).font(.caption) }
+                    VStack { Text(nodes[i]["id"].str).bold().lineLimit(1); Text(p.label(nodes[i]["phase"].str)).font(.caption) }
                         .frame(width:136,height:56)
                         .background(current == i ? RyokuInk.accent.opacity(0.18) : Color.gray.opacity(0.12),in:RoundedRectangle(cornerRadius:12))
+                        .background(.background, in: RoundedRectangle(cornerRadius: 12))
                         .onTapGesture { current = i }
                         .gesture(DragGesture(coordinateSpace:.named("canvas")).onEnded { v in
                             let x = max(0,Int(v.location.x)-68), y = max(0,Int(v.location.y)-28)

@@ -136,7 +136,7 @@ async fn main() -> Result<()> {
                 catalog::restore()?;
                 json!({"restored":true})
             } else if preview {
-                json!(catalog::load()?)
+                json!(catalog::preview()?)
             } else {
                 json!(catalog::upgrade()?)
             }

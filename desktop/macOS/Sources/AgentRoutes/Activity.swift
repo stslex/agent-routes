@@ -2,6 +2,19 @@ import SwiftUI
 import RyokuDesign
 
 extension Panel {
+    func eventMessage(_ message: String) -> String {
+        switch message {
+        case "result ready": t(message, "Результат готов")
+        case "stopped": t(message, "Исполнитель остановлен")
+        case "timeout, check provider before retry": t(message, "Время истекло. Проверьте провайдера перед повтором.")
+        case "lead in current session": t(message, "Ведущий в текущем чате")
+        case "supervisor unavailable": t(message, "Процесс управления недоступен")
+        case "Verify provider, assignment and input scope before retrying.":
+            t(message, "Проверьте провайдера, назначение и область чтения перед повтором.")
+        default: message
+        }
+    }
+
     func label(_ state:String)->String {
         let translations = ["running":"В работе","queued":"В очереди","completed":"Готово","accepted":"Принято","failed":"Ошибка","cancelled":"Отменено","interrupted":"Прервано","cancelling":"Отмена","rejected":"Отклонено","implement":"Реализация","investigate":"Исследование","review":"Проверка"]
         return t(state,translations[state] ?? state)
@@ -14,71 +27,93 @@ struct Activity: View {
     @State private var status = ""
     @State private var events: [Doc] = []
 
-    var groups: [[Doc]] {
+    static func groups(_ runs: [Doc], lead: String, status: String, query: String) -> [[Doc]] {
         var seen = Set<String>()
-        let rows = Dictionary(grouping: p.rows) { $0["invocation_id"].str }
-        return p.rows.compactMap { row -> [Doc]? in
-            let id = row["invocation_id"].str
+        let rows = Dictionary(grouping: runs, by: \.invocationID)
+        return runs.compactMap { row -> [Doc]? in
+            let id = row.invocationID
             guard seen.insert(id).inserted, let group = rows[id],
-                  lead.isEmpty || row["host"].str == lead,
+                  lead.isEmpty || row.activityLead == lead,
                   status.isEmpty || group.contains(where: { $0["state"].str == status }),
-                  p.query.isEmpty || group.contains(where: { $0.formatted.localizedCaseInsensitiveContains(p.query) })
+                  query.isEmpty || group.contains(where: { $0.formatted.localizedCaseInsensitiveContains(query) })
             else { return nil }
             return group
         }
     }
-    func filter(_ field: String, _ title: String, _ value: Binding<String>) -> some View {
+    func filter(_ options: [String], _ title: String, _ value: Binding<String>, translate: Bool = false) -> some View {
         Picker(title, selection: value) {
             Text(title).tag("")
-            ForEach(Set(p.rows.map { $0[field].str }).sorted().filter { !$0.isEmpty }, id: \.self) { Text(field=="state" ? p.label($0) : $0).tag($0) }
+            ForEach(Set(options).sorted().filter { !$0.isEmpty }, id: \.self) { Text(translate ? p.label($0) : $0).tag($0) }
         }.labelsHidden()
+            .onChange(of: options) {
+                if !options.contains(value.wrappedValue) { value.wrappedValue = "" }
+            }
     }
     func title(_ r: Doc) -> String { "$" + r["command_id"].str + "   " + r["title"].str }
     var body: some View {
-        let data = groups
+        let data = Self.groups(p.rows, lead: lead, status: status, query: p.query)
+        let current = data.first(where: { $0.firstID == selected }) ?? data.first
         HSplitView {
             VStack {
                 HStack {
-                    filter("host", p.t("All leads","Ведущий"), $lead)
-                    filter("state", p.t("All states","Статус"), $status)
+                    filter(p.rows.map(\.activityLead), p.t("All leads","Ведущий"), $lead)
+                    filter(p.rows.map { $0["state"].str }, p.t("All states","Статус"), $status, translate: true)
                 }.padding(.horizontal)
-                List(selection: $selected) {
+                List {
                     ForEach(data, id: \.firstID) { group in
-                        let r = group[0]
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(title(r)).bold().lineLimit(1)
-                            Text(r["workspace"].str).lineLimit(1).truncationMode(.middle).foregroundStyle(RyokuInk.secondary)
-                            HStack {
-                                Text(r["host"].str).foregroundStyle(RyokuInk.accent)
-                                Spacer()
-                                Text(p.label(r["state"].str))
-                            }
-                        }.padding(.vertical, 6).tag(group.firstID)
+                        let active = group.firstID == current?.firstID
+                        Button { selected = group.firstID } label: {
+                            summary(group[0], active: active)
+                        }.buttonStyle(.plain)
+                            .accessibilityAddTraits(active ? .isSelected : [])
                     }
+                }.onMoveCommand { direction in
+                    guard let i = data.firstIndex(where: { $0.firstID == current?.firstID }) else { return }
+                    let next = i + (direction == .down ? 1 : direction == .up ? -1 : 0)
+                    if data.indices.contains(next) { selected = data[next].firstID }
                 }
                 Button(p.t("Usage","Расходы")) { p.send("analytics") }
-            }.padding(.vertical).frame(minWidth: 250, idealWidth: 340)
-            if let group = data.first(where: { $0.firstID == selected }) ?? data.first {
+            }.padding(.vertical).frame(minWidth: 250, idealWidth: 340, maxWidth: 370)
+            if let group = current {
                 details(group)
             } else {
-                ContentUnavailableView(p.t("Start a command in chat","Запустите команду в чате"), systemImage: "waveform")
+                ContentUnavailableView(p.rows.isEmpty ? p.t("Start a command in chat","Запустите команду в чате") :
+                    p.t("No matching runs","Нет подходящих запусков"), systemImage: "waveform")
             }
         }
+    }
+    func summary(_ row: Doc, active: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title(row)).font(RyokuType.rowTitle).lineLimit(1)
+            Text(row["workspace"].str).lineLimit(1).truncationMode(.middle).foregroundStyle(RyokuInk.secondary)
+            HStack {
+                Text(row.activityLead).foregroundStyle(RyokuInk.accent)
+                Spacer()
+                Text(p.label(row["state"].str))
+            }
+        }.font(RyokuType.detail).padding(10).contentShape(Rectangle())
+            .background(RyokuInk.accent.opacity(active ? 0.13 : 0), in: RyokuMetrics.rowShape)
     }
     func details(_ group: [Doc]) -> some View {
         let row = group[0]
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text(title(row)).font(.title2.bold())
+                Text(title(row)).font(RyokuType.title)
                 Text(row["workspace"].str).foregroundStyle(RyokuInk.secondary)
-                Label([p.t("Lead","Ведущий"),row["host"].str,row["lead_model"].str].joined(separator: "   ·   "), systemImage: "person.crop.circle")
+                Label([p.t("Lead","Ведущий"),row.activityLead,row["lead_model"].str].filter { !$0.isEmpty }.joined(separator: "   ·   "), systemImage: "person.crop.circle")
                     .foregroundStyle(RyokuInk.accent).bold().padding().frame(maxWidth: .infinity, alignment: .leading)
                     .background(RyokuInk.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
                 ForEach(group, id: \.runID) { run in
                     HStack {
-                        Text([run["workflow"].str,run["step"].str,p.label(run["phase"].str),"#\(run["attempt"].int)"].filter { !$0.isEmpty }.joined(separator:"   ·   ")).bold()
+                        Text(run.activityHeading(phase: p.label(run["phase"].str))).font(RyokuType.section)
                         Spacer()
-                        Button(p.t("Log","Журнал")) { p.send("events", ["run_id": run["run_id"]]) }
+                        if let created = run.createdAt {
+                            Text(created, format: .dateTime.day().month().year().hour().minute().second())
+                                .font(RyokuType.detail).foregroundStyle(RyokuInk.secondary)
+                        }
+                        if !run["legacy"].yes {
+                            Button(p.t("Log","Журнал")) { p.send("events", ["run_id": run["run_id"]]) }
+                        }
                     }
                     let jobs = run["workers"].list
                     ProgressView(value:Double(jobs.filter { $0["state"].str == "completed" }.count), total:Double(max(1,jobs.count)))
@@ -86,12 +121,16 @@ struct Activity: View {
                 }
                 if !events.isEmpty { Text(p.t("Latest events","Последние события")).bold() }
                 ForEach(events.indices, id: \.self) { i in
-                    Text(events[i]["data"]["message"].str + "  " + events[i]["data"]["state"].str).foregroundStyle(RyokuInk.secondary)
+                    let event = events[i]
+                    let message = event["data"]["message"].str
+                    Text(["#\(event["worker"].int)", p.label(event["data"]["state"].str), p.eventMessage(message)]
+                        .filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(RyokuInk.secondary)
                 }
             }.padding(22)
-        }.frame(minWidth: 380, maxWidth: .infinity)
+        }.frame(minWidth: 380, maxWidth: .infinity).id(row.runID)
         .task(id: row) {
-            guard !row["legacy"].yes else { events = []; return }
+            events = []
+            guard !row["legacy"].yes else { return }
             await p.call("journal", ["run_id":row["run_id"]]) { reply in
                 if !Task.isCancelled { events = Array(reply["events"].list.suffix(6).reversed()) }
             }
@@ -99,10 +138,13 @@ struct Activity: View {
     }
     func worker(_ run: Doc, _ i: Int) -> some View {
         let w = run["workers"][i], dest = w["recipient"]
-        let args: [String: Doc] = ["run_id":run["run_id"], "worker":.number(i+1)]
+        let number = w["worker"].int > 0 ? w["worker"].int : i+1
+        let args: [String: Doc] = ["run_id":run["run_id"], "worker":.number(number)]
+        let name = w["name"].str.isEmpty ? w["integration"].str : w["name"].str
         return HStack {
             VStack(alignment: .leading) {
-                Text([w["name"].str,dest["model"].str,dest["effort"].str].joined(separator:" · ")).bold()
+                Text([name.isEmpty ? p.t("Worker","Исполнитель") + " \(number)" : name,
+                      dest["model"].str, dest["effort"].str].filter { !$0.isEmpty }.joined(separator:" · ")).bold()
                 Text([dest["provider"].str,dest["profile"].str,dest["funding"].str,String(w["participant_id"].str.prefix(8))]
                     .filter { !$0.isEmpty }.joined(separator:" · ")).foregroundStyle(RyokuInk.secondary)
             }
@@ -113,12 +155,34 @@ struct Activity: View {
         }.padding().background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
     }
 }
-extension Array where Element == Doc { var firstID: String { first?["invocation_id"].str ?? "" } }
-extension Doc { var runID: String { self["run_id"].str } }
+extension Array where Element == Doc { var firstID: String { first?.invocationID ?? "" } }
+extension Doc {
+    var runID: String { self["run_id"].str }
+    var invocationID: String { self["invocation_id"].str }
+    var activityLead: String { self["host"].str.isEmpty && self["legacy"].yes ? "0.x" : self["host"].str }
+    var createdAt: Date? {
+        guard case let .number(ms) = self["created"], ms > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(ms) / 1000)
+    }
+    func activityHeading(phase: String) -> String {
+        let attempt = self["attempt"].int
+        return [self["legacy"].yes ? "0.x" : "", self["workflow"].str, self["step"].str, phase,
+                attempt > 0 ? "#\(attempt)" : ""].filter { !$0.isEmpty }.joined(separator: "   ·   ")
+    }
+}
 
 struct Preferences: View {
     @EnvironmentObject var p: Panel
     @EnvironmentObject var updates: Updates
+    func connectionLabel(_ state: String) -> String {
+        switch state {
+        case "available": p.t("Connect", "Подключить")
+        case "outdated": p.t("Update", "Обновить")
+        case "existing": p.t("Connected", "Подключён")
+        case "conflict": p.t("Conflict", "Конфликт")
+        default: state
+        }
+    }
     var body: some View {
         Form {
             Section(p.t("Appearance","Оформление")) {
@@ -147,7 +211,7 @@ struct Preferences: View {
                         } else {
                             Text(row["path"].str).lineLimit(1).truncationMode(.middle)
                         }
-                        Button(row["state"].str == "available" ? p.t("Connect","Подключить") : row["state"].str == "outdated" ? p.t("Update","Обновить") : row["state"].str) {
+                        Button(connectionLabel(row["state"].str)) {
                             p.send("install",["host":row["host"]])
                         }.disabled(!["available","outdated"].contains(row["state"].str))
                     }
@@ -160,7 +224,7 @@ struct Preferences: View {
                 Toggle(p.t("Check automatically","Проверять автоматически"),isOn:$updates.automatic)
                 HStack {
                     Button(p.t("Check now","Проверить")) { updates.check() }.disabled(updates.busy)
-                    Text(updates.status)
+                    Text(updates.status == "No check yet" ? p.t("No check yet", "Проверки ещё не было") : updates.status)
                     if let release = updates.available {
                         Button(p.t("Install","Установить")) { updates.install(release) }.disabled(updates.busy || p.active > 0)
                     }

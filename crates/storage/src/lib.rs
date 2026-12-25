@@ -285,6 +285,9 @@ pub fn legacy_status(run: &str) -> Result<Value> {
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
         w["worker"] = json!(i);
+        if let Some(updated) = w["updated"].as_f64() {
+            w["updated"] = json!((updated * 1000.) as i64);
+        }
         w["state"] = match w["state"].as_str() {
             Some("done" | "completed") => json!("completed"),
             Some("failed" | "cancelled") => w["state"].clone(),

@@ -8,7 +8,7 @@ use std::{
 };
 mod commands;
 pub mod hosts;
-pub use commands::{restore, sync};
+pub use commands::{preview, restore, sync};
 fn cfg() -> PathBuf {
     config().join("config.json")
 }
@@ -239,7 +239,12 @@ pub fn convert(v: &Value, fresh: bool) -> Result<Catalog> {
         for f in entries(&base.join(d))? {
             if f.extension().is_some_and(|x| x == "json") {
                 match read(&f) {
-                    Ok(x) => policies.push(x["policy"].clone()),
+                    Ok(x) => {
+                        // Single-command policies are scoped by filename in 0.x.
+                        // Their saved policy need not contain a graph or library ID.
+                        let command = (d == "command-access-v1").then_some(f);
+                        policies.push((command, x["policy"].clone()));
+                    }
                     Err(_) => c
                         .notices
                         .push(format!("Unreadable legacy policy {}", f.display())),
@@ -254,7 +259,13 @@ pub fn convert(v: &Value, fresh: bool) -> Result<Catalog> {
             .map(String::from)
             .unwrap_or_else(|| stable(&k));
         let mut variants = vec![];
-        for p in &policies {
+        for (command, p) in &policies {
+            if command
+                .as_ref()
+                .is_some_and(|path| path.file_stem() != Some(k.as_ref()))
+            {
+                continue;
+            }
             if p["library"] == key
                 || p["library"].is_null()
                     && (p["graph"] == k
@@ -288,10 +299,7 @@ pub fn convert(v: &Value, fresh: bool) -> Result<Catalog> {
                 .push(format!("{k} · choose an executor for legacy native steps"))
         }
         let prefix = format!("workflow-{k}");
-        let folder = commands::folder(&k);
-        let conflict = used.contains(&k)
-            || (folder.exists()
-                && (folder.is_symlink() || !entries(&folder).is_ok_and(|items| items.is_empty())));
+        let conflict = used.contains(&k) || !commands::available(&k);
         let mut name = if conflict { prefix.clone() } else { k.clone() };
         if used.contains(&name) {
             name = format!(

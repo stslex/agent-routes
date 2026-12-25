@@ -92,16 +92,31 @@ pub fn root(dir: &Path) -> Result<Value> {
     );
     let path = dir.canonicalize()?;
     let meta = path.metadata()?;
+    // HOME and XDG paths may use symlinks, case aliases or Darwin's data volume.
+    // Compare directory identities as well as the spelling of protected paths.
+    let identity = |m: &fs::Metadata| (m.dev(), m.ino());
+    let is_home = home()
+        .metadata()
+        .is_ok_and(|m| identity(&m) == identity(&meta));
+    let private = [config(), state()];
     ensure!(
         meta.is_dir()
             && path.parent().is_some()
             && path != home()
-            && !path.starts_with(config())
-            && !path.starts_with(state()),
+            && !is_home
+            && !private.iter().any(|d| path.starts_with(d)),
         "choose a code folder"
     );
+    let excluded: Vec<_> = private
+        .iter()
+        .filter_map(|d| d.metadata().ok().map(|m| identity(&m)))
+        .collect();
     for p in path.ancestors() {
         if let Some(part) = p.file_name() {
+            ensure!(
+                !excluded.contains(&identity(&p.metadata()?)),
+                "choose a code folder"
+            );
             ensure!(
                 (p == Path::new("/build") && p != path
                     || safe(part.to_str().context("invalid folder")?))
@@ -340,7 +355,7 @@ pub fn snapshot(
 ) -> Result<Value> {
     let p = physical(r)?;
     ensure!(
-        files.iter().all(|f| safe(f)) && !(full && !files.is_empty()),
+        (!full || files.is_empty()) && files.iter().all(|f| safe(f)),
         "invalid selection"
     );
     let mut t = if full || diff || !files.is_empty() {

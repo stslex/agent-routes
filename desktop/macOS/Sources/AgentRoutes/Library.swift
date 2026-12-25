@@ -53,7 +53,9 @@ struct Library: View {
     func select(_ id: String) {
         if dirty { next = id; discard = true } else { load(id) }
     }
-    func load(_ id: String) {
+    func load(_ requested: String) {
+        // Reset may follow a conflict in which another editor deleted this entry.
+        let id = entries[requested] == .null ? "" : requested
         key = id; original = id; revision = p.revision; undo = []; redo = []
         if !id.isEmpty { draft = entries[id] }
         else if group == "routes" { draft = .object(["enabled":.bool(true),"participants":.array([])]) }
@@ -88,10 +90,10 @@ struct Library: View {
                         }.buttonStyle(.plain)
                     }
                 }
-            }.padding(.vertical).frame(minWidth: 210, idealWidth: 270)
+            }.padding(.vertical).frame(minWidth: 210, idealWidth: 270, maxWidth: 320)
             VStack {
                 HStack {
-                    Text(draft["name"].str).font(.title2.bold())
+                    Text(draft["name"].str).font(RyokuType.title).lineLimit(1)
                     Spacer()
                     Button { if let last = undo.popLast() { redo.append(draft); draft = last } } label: { Image(systemName: "arrow.uturn.backward") }.disabled(undo.isEmpty)
                     Button { if let last = redo.popLast() { undo.append(draft); draft = last } } label: { Image(systemName: "arrow.uturn.forward") }.disabled(redo.isEmpty)
@@ -182,7 +184,7 @@ struct Participants: View {
                         Text("\(i+1)   \(r["name"].str)   \(r["integration"].str)   \(r["id"].str.prefix(8))").tag(r["id"].str)
                     }
                 }
-                ParticipantFields(person:$rows[index], keys:keys)
+                ParticipantFields(person:$rows[index], keys:keys).id(rows[index]["id"].str)
             }
         }
     }

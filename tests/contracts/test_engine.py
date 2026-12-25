@@ -23,6 +23,7 @@ class Peer:
             text=True,
         )
         self.allow = allow
+        self.prompts = []
         self.seq = 0
         case.addCleanup(self.close)
         self.request(
@@ -52,6 +53,7 @@ class Peer:
         while True:
             msg = json.loads(self.p.stdout.readline())
             if msg.get("method") == "elicitation/create":
+                self.prompts.append(msg["params"]["message"])
                 self.send(
                     {
                         "id": msg["id"],
@@ -216,7 +218,31 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
                 "patch": True,
             }
             a.call("authorize", **req, confirmed=True, error=True)
+            self.assertEqual(a.prompts, [])
             a.call("authorize", **req, error=not allow)
+            self.assertEqual(len(a.prompts), int(allow is not None))
+
+    def test_private_roots_with_aliased_home(self):
+        self.cli("init")
+        home = Path(self.env["HOME"])
+        alias = home / "alias"
+        alias.symlink_to(home, target_is_directory=True)
+        for key in ["HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"]:
+            self.env[key] = str(alias / Path(self.env[key]).relative_to(home))
+        peer = Peer(self, True)
+        inv = peer.call("open", command_id="team", goal="test")["invocation_id"]
+        history = home / ".state/agent-routes/v2"
+        history.mkdir(parents=True, exist_ok=True)
+        for folder in [home, self.file.parent, history]:
+            with self.subTest(folder=folder):
+                self.assertTrue(folder.is_dir())
+                peer.call(
+                    "authorize",
+                    invocation_id=inv,
+                    folder=str(folder),
+                    purpose="private folder must stay excluded",
+                    error=True,
+                )
 
     def test_lead_excluded(self):
         self.cli("init")
@@ -384,6 +410,116 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.assertEqual(host.read_bytes(), before)
         self.assertIn("error", self.panel("start"))
 
+    def legacy_commands(self, *names):
+        import hashlib
+
+        skills = Path(self.env["HOME"]) / ".agents/skills"
+        items = {}
+        for i, name in enumerate(names):
+            node = {
+                "id": "inspect",
+                "phase": "investigate",
+                "outcome": "Inspect",
+                "acceptance": "Report",
+                "owners": ["route"],
+                "alternatives": ["test"],
+            }
+            text = f"old {name}".encode()
+            items[name] = {
+                "name": name,
+                "key": str(i) * 32,
+                "graph": {"id": name, "nodes": [node]},
+                "skill": hashlib.sha256(text).hexdigest(),
+            }
+            file = skills / ("workflow-" + name) / "SKILL.md"
+            file.parent.mkdir(parents=True)
+            file.write_bytes(text)
+        (self.file.parent / "workflows-v1.json").write_text(
+            json.dumps({"items": items})
+        )
+        return skills
+
+    def assert_restore_refused(self, message):
+        refused = subprocess.run(
+            [BIN, "migrate", "--restore"],
+            cwd=self.root,
+            env=self.env,
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(message, refused.stderr)
+
+    def test_rollback_preserves_recreated_command(self):
+        skills = self.legacy_commands("lint")
+        self.cli("migrate")
+        migrated = self.file.read_bytes()
+        old = skills / "workflow-lint/SKILL.md"
+        self.assertFalse(old.exists())
+        old.write_bytes(b"\xffmanual")
+        self.assert_restore_refused(b"edited file")
+        self.assertEqual(old.read_bytes(), b"\xffmanual")
+        self.assertEqual(self.file.read_bytes(), migrated)
+
+    def test_rollback_refuses_fifo(self):
+        skills = self.legacy_commands("lint")
+        self.cli("migrate")
+        command = skills / "lint/SKILL.md"
+        command.unlink()
+        os.mkfifo(command)
+        self.assert_restore_refused(b"edited file")
+        self.assertTrue(command.is_fifo())
+
+    def test_rollback_reimport(self):
+        skills = self.legacy_commands("lint", "personal")
+        edited = skills / "workflow-personal/SKILL.md"
+        edited.write_text("custom")
+        initial = self.file.read_bytes()
+        preview = self.cli("migrate", "--preview")
+        self.assertEqual(self.file.read_bytes(), initial)
+        self.assertFalse((skills / "lint").exists())
+        first = self.cli("migrate")
+        with self.subTest("preview includes edited commands"):
+            self.assertEqual(preview["notices"], first["notices"])
+        self.assertEqual(first, self.cli("migrate"))
+        self.cli("migrate", "--restore")
+        self.assertEqual(self.file.read_bytes(), initial)
+        self.assertEqual(edited.read_text(), "custom")
+        self.assertEqual(self.cli("migrate", "--preview"), preview)
+        self.assertEqual(self.cli("migrate"), first)
+        command = skills / "lint/SKILL.md"
+        self.assertTrue(command.is_file())
+        command.write_text("manual edit")
+        self.assert_restore_refused(b"edited file")
+        self.assertEqual(command.read_text(), "manual edit")
+        self.assertEqual(self.cli("migrate"), first)
+
+    def test_rollback_keeps_latest_v1_edits(self):
+        self.file.write_text('{"targets":{},"routes":{}}')
+        catalog = self.cli("migrate")
+        self.cli("migrate", "--restore")
+        modified = dict(json.loads(self.file.read_text()), name="Edited in v1")
+        self.file.write_text(json.dumps(modified))
+        self.assert_restore_refused(b"expected a v2 catalog")
+        self.assertEqual(json.loads(self.file.read_text()), modified)
+        backup = self.file.parent / "backup-v2.json"
+        self.assertEqual(json.loads(backup.read_text()), catalog)
+        self.cli("migrate")
+        self.cli("migrate", "--restore")
+        self.assertEqual(json.loads(self.file.read_text()), modified)
+
+    def test_per_command_policy_migration(self):
+        self.legacy_commands("lint", "audit")
+        policies = self.file.parent / "command-access-v1"
+        policies.mkdir()
+        policy = {"mode": "commands", "targets": {"test": {"model": "only-lint"}}}
+        (policies / "lint.json").write_text(json.dumps({"policy": policy}))
+        entries = self.cli("migrate", "--preview")["workflows"]
+        for key, model in [("lint", "only-lint"), ("audit", "offline-test")]:
+            node = entries[key]["graph"]["nodes"][0]
+            self.assertEqual(node["participants"][0]["model"], model)
+
     def test_commands_and_history(self):
         import hashlib
 
@@ -419,9 +555,12 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         # A missing earlier status must not shift the remaining worker numbers.
         (history / "2").mkdir()
         (history / "2/status.json").write_text(
-            '{"state":"done","model":"offline-test","kind":"codex","effort":"high"}'
+            '{"state":"done","model":"offline-test","kind":"codex","effort":"high",'
+            '"updated":126.75}'
         )
-        (history / "2/result.json").write_text('{"text":"old result"}')
+        (history / "2/result.json").write_text(
+            '{"text":"old result","report":"legacy report"}'
+        )
         migrated = self.cli("migrate")
         self.assertEqual(migrated, self.cli("migrate"))
         skills = home / ".agents/skills"
@@ -440,12 +579,12 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.assertEqual(row["created"], 125500)
         self.assertEqual(row["workers"][0]["state"], "interrupted")
         self.assertEqual(row["workers"][1]["state"], "completed")
+        self.assertEqual(row["workers"][1]["updated"], 126750)
         self.assertEqual(row["workers"][1]["recipient"]["model"], "offline-test")
         self.assertEqual(self.cli("status", history.name)["workers"], row["workers"])
-        self.assertEqual(
-            self.panel("inspect", run_id=history.name, worker=2)["value"]["text"],
-            "old result",
-        )
+        result = self.panel("inspect", run_id=history.name, worker=2)["value"]
+        self.assertEqual(result["text"], "old result")
+        self.assertEqual(result["report"], "legacy report")
         peer = Peer(self)
         peer.call("open", command_id="workflow-team", goal="Inspect", error=True)
         self.cli("migrate", "--restore")
@@ -485,6 +624,48 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         members[3]["id"] = members[2]["id"]
         req["revision"] = result["revision"]
         self.assertIn("error", self.panel("save", **req))
+
+    def test_many_workflow_participants_and_review(self):
+        state = self.panel("load")["value"]
+        template = state["catalog"]["routes"]["team"]["participants"][0]
+        members = [
+            dict(
+                template,
+                id=f"{i:032x}",
+                model=None if i % 2 else "offline-test",
+                effort="high" if i % 3 else None,
+                specialization=["Review", "Research", ""][i % 3],
+            )
+            for i in reversed(range(100))
+        ]
+        step = dict(id="scan", phase="investigate", outcome="Scan", acceptance="Report")
+        review = dict(
+            step,
+            id="review",
+            phase="review",
+            lead=True,
+            requires=["scan"],
+            reviews="scan",
+        )
+        graph = dict(kind="workflow", nodes=[dict(step, participants=members), review])
+        entry = dict(
+            name="Audit", graph=graph, layout={"scan": [10, 30]}, installed=True
+        )
+        req = dict(
+            group="workflows", key="audit", value=entry, revision=state["revision"]
+        )
+        self.assertTrue(self.panel("check", graph=graph)["value"]["valid"])
+        self.assertIn("value", self.panel("save", **req))
+        current = self.panel("load")["value"]
+        saved = current["catalog"]["workflows"]["audit"]
+        self.assertEqual(saved["graph"]["nodes"][0]["participants"], members)
+        self.assertEqual(saved["graph"]["nodes"][1]["reviews"], "scan")
+        self.assertEqual(saved["layout"], entry["layout"])
+        review["requires"] = []
+        self.assertIn("error", self.panel("check", graph=graph))
+        req["revision"] = current["revision"]
+        self.assertIn("error", self.panel("save", **req))
+        self.assertEqual(self.panel("load")["value"], current)
 
     def replica(self, limit=1):
         self.cli("init")
@@ -536,11 +717,33 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
             "folder": str(self.root.parent),
             "purpose": "additional folder",
         }
-        req.update(invocation_id=inv, phase="implement", files=["private"])
-        req["assignments"] = [dict(req["assignments"][0], paths=["private"])]
+        external = self.root.parent / "file"
+        external.write_text("external\n")
+        req.update(invocation_id=inv, phase="implement", files=["file"])
+        req["assignments"] = [dict(req["assignments"][0], paths=["file"])]
         for patch in (False, True):
             scope = client.call("authorize", **args, patch=patch)["scope_id"]
-            client.call("preview", scope_id=scope, **req, error=not patch)
+            prompt = client.prompts[-1]
+            for label in [
+                args["folder"],
+                args["purpose"],
+                "separate patch" if patch else "read only",
+            ]:
+                self.assertIn(label, prompt)
+            plan = client.call("preview", scope_id=scope, **req, error=not patch)
+            if patch:
+                run = client.call(
+                    "start",
+                    invocation_id=inv,
+                    preview_id=plan["preview_id"],
+                    request_id="external",
+                )["run_id"]
+                self.wait_done(client, run)
+                result = client.call("result", run_id=run, worker=1)
+                self.assertIn("-external", result["patch"])
+                self.assertIn("+after", result["patch"])
+                self.assertEqual(external.read_text(), "external\n")
+                self.assertEqual((self.root / "file").read_text(), "before\n")
             a.call(
                 "preview",
                 **dict(
@@ -552,6 +755,174 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
                 scope_id=scope,
                 error=True,
             )
+
+    @unittest.skipUnless(
+        os.uname().sysname == "Darwin" and os.getenv("AR_ISOLATION_TEST"),
+        "requires Darwin sandbox-exec",
+    )
+    def test_darwin_worker_boundary_and_descendants(self):
+        home = Path(self.env["HOME"])
+        binaries = home / "test clients"
+        binaries.mkdir()
+        self.env["PATH"] = str(binaries) + ":" + self.env["PATH"]
+        state = home / "test state"
+        self.env["XDG_STATE_HOME"] = str(state)
+        fake = binaries / "codex"
+        fake.write_text(
+            r"""#!/bin/bash
+set -eu
+read -r -d '' task || true
+outside="${0%/*}/../code/private"
+for file in "$outside" "/System/Volumes/Data$outside"; do
+    [[ ! -e "$file" ]]
+    if /bin/cat "$file" >/dev/null; then exit 41; fi
+    if echo unexpected >>"$file"; then exit 42; fi
+done
+[[ "$(<file)" == "before" ]]
+/bin/sleep 20 &
+printf '%s %s\n' "$PPID" "$!" > ready
+while [[ -f ready ]]; do /bin/sleep 0.05; done
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
+"""
+        )
+        fake.chmod(0o700)
+        for cancel in (True, False):
+            a, req = self.replica()
+            req.update(
+                phase="implement",
+                assignments=[dict(req["assignments"][0], paths=["file"])],
+            )
+            plan = a.call("preview", **req)
+            run = a.call(
+                "start",
+                invocation_id=req["invocation_id"],
+                preview_id=plan["preview_id"],
+                request_id="darwin",
+            )["run_id"]
+            job = state / "agent-routes/v2" / run / "1"
+            try:
+                for _ in range(100):
+                    ready = next(job.glob("stage-*/workspace/ready"), None)
+                    if ready and ready.stat().st_size:
+                        break
+                    time.sleep(0.05)
+                else:
+                    self.fail(a.call("events", run_id=run))
+                guard, child = map(int, ready.read_text().split())
+                self.assertEqual(os.getpgid(child), guard)
+                if cancel:
+                    a.call("cancel", run_id=run, worker=1)
+                else:
+                    # The background child still owns a copy of the output pipe.
+                    ready.unlink()
+                doc = self.wait_done(a, run)
+            finally:
+                if not a.call("status", run_id=run)["finished"]:
+                    a.call("cancel", run_id=run)
+                    self.wait_done(a, run)
+            self.assertEqual(
+                doc["workers"][0]["state"], "cancelled" if cancel else "completed"
+            )
+            for _ in range(60):
+                try:
+                    os.killpg(guard, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("worker process group still alive")
+            self.assertEqual((self.root.parent / "private").read_text(), "PRIVATE")
+
+    @unittest.skipUnless(
+        os.uname().sysname == "Darwin" and os.getenv("AR_ISOLATION_TEST"),
+        "requires Darwin sandbox-exec",
+    )
+    def test_darwin_relay_model_ids(self):
+        import socket
+
+        self.cli("init")
+        home = Path(self.env["HOME"])
+        fake = home / "opencode"
+        fake.write_text(
+            r"""#!/bin/bash
+set -eu
+read -r -d '' task || true
+config="$HOME/.config/opencode/opencode.json"
+get() { /usr/bin/plutil -extract "$1" raw -o - "$config"; }
+[[ "$3" == "-m" && "$4" == "$(get model)" && "$4" == route/* ]]
+base=$(get providers.route.settings.baseURL)
+key=$(get providers.route.settings.apiKey)
+[[ "$base" == http://127.0.0.1:*/v1 && "$key" != synthetic ]]
+for model in "wrong" "${4#route/}"; do
+    /usr/bin/curl -qs --max-time 3 --noproxy '*' -H "Authorization: Bearer $key" \
+        -d "{\"model\":\"$model\"}" "$base/chat/completions" || [[ $? == 52 ]]
+done
+printf '{"type":"text","part":{"text":"%s"}}\n' "$model"
+"""
+        )
+        fake.chmod(0o700)
+        self.env["ZAI_API_KEY"] = "synthetic"
+        config = home / "opencode.json"
+        office = {
+            "package": "@opencode/ai/providers/openai-compatible",
+            "models": {"vendor/model": {}},
+            "settings": {"baseURL": "https://office.invalid/v1", "apiKey": "synthetic"},
+        }
+        config.write_text(json.dumps({"providers": {"office": office}}))
+        self.env["OPENCODE_CONFIG"] = str(config)
+        peer = Peer(self)
+        for kind, model, host in [
+            ("opencode", "office/vendor/model", "office.invalid"),
+            ("zai", "zai-coding-plan/glm-test", "api.z.ai"),
+        ]:
+            # Stop at the HTTPS CONNECT handshake. No connection leaves loopback.
+            with self.subTest(kind=kind), socket.socket() as proxy:
+                proxy.bind(("127.0.0.1", 0))
+                proxy.listen()
+                proxy.settimeout(5)
+                doc = json.loads(self.file.read_text())
+                doc["targets"]["test"].update(
+                    kind=kind, proxy=f"http://127.0.0.1:{proxy.getsockname()[1]}"
+                )
+                doc["routes"]["team"]["participants"][0].update(
+                    model=model, effort="default", phase_effort={}
+                )
+                self.file.write_text(json.dumps(doc))
+                inv = peer.call(
+                    "open", command_id="team", lead_model="other", goal="test"
+                )
+                plan = peer.call(
+                    "preview",
+                    invocation_id=inv["invocation_id"],
+                    phase="investigate",
+                    assignments=[
+                        {"participant_id": inv["participants"][0]["id"], "goal": "test"}
+                    ],
+                )
+                self.assertEqual(plan["workers"][0]["recipient"]["model"], model)
+                run = peer.call(
+                    "start",
+                    invocation_id=inv["invocation_id"],
+                    preview_id=plan["preview_id"],
+                    request_id=kind,
+                )["run_id"]
+                conn, _ = proxy.accept()
+                with conn:
+                    conn.settimeout(2)
+                    with conn.makefile("rb") as stream:
+                        self.assertEqual(
+                            stream.readline(),
+                            f"CONNECT {host}:443 HTTP/1.1\r\n".encode(),
+                        )
+                    conn.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                self.assertEqual(
+                    self.wait_done(peer, run)["workers"][0]["state"], "completed"
+                )
+                report = peer.call("result", run_id=run, worker=1)["report"]
+                self.assertEqual(report, model.split("/", 1)[1])
+                proxy.setblocking(False)
+                with self.assertRaises(BlockingIOError):
+                    proxy.accept()
 
     @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
     def test_retry_slots(self):
@@ -690,8 +1061,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
             request_id="left",
             error=True,
         )
-        l = a.call("preview", **left)
-        self.assertEqual(l["workers"][0]["recipient"]["model"], "new-worker")
+        left_plan = a.call("preview", **left)
+        self.assertEqual(left_plan["workers"][0]["recipient"]["model"], "new-worker")
         right = dict(
             args,
             step="right",
@@ -706,8 +1077,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
                 }
             ],
         )
-        r = a.call("preview", **right)
-        jobs = [start(l, "left"), start(r, "right")]
+        right_plan = a.call("preview", **right)
+        jobs = [start(left_plan, "left"), start(right_plan, "right")]
         for _ in range(60):
             states = [a.call("status", run_id=k)["workers"][0]["state"] for k in jobs]
             if states == ["running", "running"]:

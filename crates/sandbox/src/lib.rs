@@ -163,15 +163,20 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
  (allow process-fork sysctl-read)
  (allow mach-lookup (global-name "com.apple.system.logger"))
  (allow process-exec (literal (param "EXE")) (subpath "/usr/bin") (subpath "/bin"))
- (allow file-read-metadata)
- (allow file-read* (literal "/") (literal (param "EXE")) (subpath (param "WORK")) (subpath (param "PRIVATE"))
+ ; dyld opens the mount point itself during startup. This is not a subpath.
+ (allow file-read-metadata file-read-data (literal "/"))
+ (allow file-read-metadata (literal "/var") (literal "/etc") (literal "/tmp"))
+ (allow file-read* (literal (param "EXE")) (subpath (param "WORK")) (subpath (param "PRIVATE"))
  (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/usr/bin") (subpath "/bin") (subpath "/dev") (subpath "/private/etc/ssl") (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/etc/localtime") (subpath "/private/var/db/timezone"))
  (allow file-write* (subpath (param "PRIVATE")) (literal "/dev/null"))
  (allow file-ioctl (literal "/dev/null"))
  "#,
     );
+    let mut parents = std::collections::BTreeSet::new();
     for (k, v) in [("PRIVATE", l.home), ("WORK", l.work), ("EXE", l.exe)] {
-        c.arg(format!("-D{k}={}", v.canonicalize()?.display()));
+        let path = v.canonicalize()?;
+        parents.extend(path.ancestors().skip(1).map(Path::to_owned));
+        c.arg(format!("-D{k}={}", path.display()));
     }
     if l.google_login {
         let status=Command::new("/usr/bin/codesign").args(["--verify","--strict",r#"-R=anchor apple generic and certificate leaf[subject.OU] = EQHXZ8M8AV and identifier "cli""#])
@@ -195,6 +200,7 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
                 "verify Antigravity login"
             );
             c.arg(format!("-D{k}={}", p.display()));
+            parents.extend(p.ancestors().skip(1).map(Path::to_owned));
         }
         profile.push_str(
             r#"
@@ -221,6 +227,14 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
     if let Some(p) = l.skills {
         profile.push_str("(allow file-read* (subpath (param \"SKILLS\")))\n");
         c.arg(format!("-DSKILLS={}", p.display()));
+        parents.extend(p.ancestors().skip(1).map(Path::to_owned));
+    }
+    // Let clients traverse the staging paths without exposing unrelated metadata.
+    for (i, parent) in parents.iter().enumerate() {
+        c.arg(format!("-DPARENT{i}={}", parent.display()));
+        profile.push_str(&format!(
+            "(allow file-read-metadata (literal (param \"PARENT{i}\")))\n"
+        ));
     }
     if let Some(p) = l.port {
         profile.push_str(&format!(

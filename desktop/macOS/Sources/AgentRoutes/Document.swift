@@ -115,16 +115,18 @@ actor PanelPipe {
         self.timeout = timeout
     }
 
-    private func start() throws {
-        // Do not establish a new write baseline while the old child may still
-        // be finishing a request. If it will not exit, let the next poll try again.
+    private func waitForExit() -> Bool {
         let deadline = DispatchTime.now().uptimeNanoseconds + 250_000_000
         while process?.isRunning == true {
-            guard DispatchTime.now().uptimeNanoseconds < deadline else {
-                throw Problem("The previous local engine is still stopping.")
-            }
+            guard DispatchTime.now().uptimeNanoseconds < deadline else { return false }
             Thread.sleep(forTimeInterval: 0.01)
         }
+        return true
+    }
+
+    private func start() throws {
+        // Never start a new writer until the previous child has exited.
+        guard waitForExit() else { throw Problem("The previous local engine is still stopping.") }
         let child = Process(), requests = Pipe(), replies = Pipe()
         child.executableURL = executable
         var env = ProcessInfo.processInfo.environment
@@ -158,10 +160,14 @@ actor PanelPipe {
         try? output?.close()
         input = nil
         output = nil
+        // A stopped process or one ignoring SIGTERM can otherwise wedge all future polls.
+        if let process, !waitForExit(), process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
+        }
     }
 
-
     func send(_ action: String, _ args: [String: Doc]) throws -> Doc {
+        try Task.checkCancellation()
         serial += 1
         var doc = Doc.object(args)
         doc["action"] = .string(action)
@@ -171,27 +177,28 @@ actor PanelPipe {
         let reply: Doc
         do {
             if process?.isRunning != true || input == nil { try start() }
-            reply = try exchange(request)
+            reply = try exchange(request, polling: action == "activity")
             guard reply["id"].int == serial, reply["version"].int == 2,
                   reply.fields["value"] != nil || reply["error"] != .null else {
                 throw Problem("Protocol mismatch")
             }
         } catch {
             disconnect()
+            if error is CancellationError { throw error }
             throw EngineDisconnected(error.localizedDescription)
         }
         if reply["error"] != .null { throw Problem(reply["error"].str) }
         return reply["value"]
     }
 
-    private func exchange(_ request: Data) throws -> Doc {
+    private func exchange(_ request: Data, polling: Bool) throws -> Doc {
         guard let input, let output else { throw Problem("Missing engine connection.") }
         let deadline = DispatchTime.now().uptimeNanoseconds + timeout
         let line = request + Data([10])
         try line.withUnsafeBytes { bytes in
             var sent = 0
             while sent < bytes.count {
-                try waitForPipe(input, events: Int16(POLLOUT), deadline: deadline)
+                try waitForPipe(input, events: Int16(POLLOUT), deadline: deadline, polling: polling)
                 let count = write(input.fileDescriptor, bytes.baseAddress!.advanced(by: sent), bytes.count - sent)
                 if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
                 guard count > 0 else { throw Problem("Could not send a request to the local engine.") }
@@ -201,7 +208,7 @@ actor PanelPipe {
         var response = Data()
         var part = [UInt8](repeating: 0, count: 8192)
         while true {
-            try waitForPipe(output, events: Int16(POLLIN), deadline: deadline)
+            try waitForPipe(output, events: Int16(POLLIN), deadline: deadline, polling: polling)
             let count = part.withUnsafeMutableBytes { read(output.fileDescriptor, $0.baseAddress, $0.count) }
             if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
             guard count >= 0 else { throw Problem("Could not read the local engine reply.") }
@@ -218,15 +225,17 @@ actor PanelPipe {
         return try JSONDecoder().decode(Doc.self, from: response)
     }
 
-    private func waitForPipe(_ pipe: FileHandle, events: Int16, deadline: UInt64) throws {
+    private func waitForPipe(_ pipe: FileHandle, events: Int16, deadline: UInt64, polling: Bool) throws {
         var descriptor = pollfd(fd: pipe.fileDescriptor, events: events, revents: 0)
         while true {
+            if polling { try Task.checkCancellation() }
             let now = DispatchTime.now().uptimeNanoseconds
             guard now < deadline else { throw Problem("The local engine stopped responding.") }
-            let ready = poll(&descriptor, 1, Int32((deadline - now + 999_999) / 1_000_000))
+            let remaining = Int32((deadline - now + 999_999) / 1_000_000)
+            let ready = poll(&descriptor, 1, polling ? min(remaining, 100) : remaining)
             if ready < 0 && errno == EINTR { continue }
             if ready < 0 { throw Problem("Could not poll the local engine connection.") }
-            if ready == 0 { throw Problem("The local engine stopped responding.") }
+            if ready == 0 { continue }
             return
         }
     }

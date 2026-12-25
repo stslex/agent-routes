@@ -1,7 +1,20 @@
 use super::*;
+use std::{io::Read, os::unix::fs::OpenOptionsExt};
 const POLICY: &str = "policy:\n  allow_implicit_invocation: false\n";
-pub(super) fn folder(k: &str) -> PathBuf {
+fn folder(k: &str) -> PathBuf {
     home().join(".agents/skills").join(k)
+}
+pub(super) fn available(k: &str) -> bool {
+    // Rollback removes managed files, leaving their empty directories in place.
+    let dir = folder(k);
+    !dir.is_symlink()
+        && entries(&dir).is_ok_and(|items| match items.as_slice() {
+            [] => true,
+            [agents] if *agents == dir.join("agents") && !agents.is_symlink() => {
+                entries(agents).is_ok_and(|files| files.is_empty())
+            }
+            _ => false,
+        })
 }
 fn command(name: &str) -> String {
     let label = String::from("$") + name;
@@ -89,6 +102,17 @@ fn destination(key: &str) -> Result<PathBuf> {
     );
     Ok(p)
 }
+fn managed_text(path: &Path) -> Result<String> {
+    // An edited command may now be a FIFO. Check the opened file before reading.
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    ensure!(file.metadata()?.is_file(), "expected a regular file");
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
+}
 fn apply(changes: &Backup) -> Result<()> {
     for (k, value) in changes {
         let p = destination(k)?;
@@ -117,16 +141,20 @@ fn backup() -> PathBuf {
 pub fn restore() -> Result<()> {
     let _g = lock(&config().join(".catalog.lock"))?;
     recover()?;
+    let current = read(&cfg())?;
+    ensure!(current["version"] == 2, "expected a v2 catalog");
     let (before, after): (Backup, Backup) = serde_json::from_value(read(&backup())?)?;
     for (k, v) in &after {
         if k != "config.json" {
-            ensure!(
-                fs::read_to_string(destination(k)?).ok() == *v,
-                "edited file {k}, restore cancelled"
-            )
+            let path = destination(k)?;
+            let unchanged = match v {
+                Some(expected) => managed_text(&path).is_ok_and(|text| text == *expected),
+                None => !path.try_exists()?,
+            };
+            ensure!(unchanged, "edited file {k}, restore cancelled")
         }
     }
-    save(&config().join("backup-v2.json"), read(&cfg())?)?;
+    save(&config().join("backup-v2.json"), current)?;
     save(&journal(), &before)?;
     recover()
 }
@@ -134,11 +162,10 @@ pub fn sync() -> Result<Catalog> {
     let c = load()?;
     commit(&c, &digest(&c))
 }
-pub(super) fn write(c: &Catalog, previous: &Catalog) -> Result<Catalog> {
+fn plan(c: &Catalog, previous: &Catalog, first: bool) -> Result<(Catalog, Backup)> {
     let mut c = c.clone();
     let active = desired(&c);
     let mut names = desired(previous);
-    let first = !cfg().exists() || read(&cfg())?["version"] != 2;
     let mut old = json!({});
     if first && config().join("workflows-v1.json").exists() {
         old = read(&config().join("workflows-v1.json"))?;
@@ -154,12 +181,10 @@ pub(super) fn write(c: &Catalog, previous: &Catalog) -> Result<Catalog> {
         let policy = format!("{k}/agents/openai.yaml");
         let file = destination(&key)?;
         let agent = destination(&policy)?;
-        if file.exists() && !fs::read_to_string(&file).is_ok_and(|t| owned(&t, k, &old))
-            || agent.exists() && fs::read_to_string(&agent).ok().as_deref() != Some(POLICY)
-            || folder(k).exists()
-                && !file.exists()
-                && active.contains(k)
-                && !entries(&folder(k))?.is_empty()
+        let exists = file.try_exists()?;
+        if exists && !managed_text(&file).is_ok_and(|t| owned(&t, k, &old))
+            || agent.try_exists()? && !managed_text(&agent).is_ok_and(|t| t == POLICY)
+            || !exists && active.contains(k) && !available(k)
         {
             let notice = format!("Edited command preserved: {key}");
             if !c.notices.contains(&notice) {
@@ -174,19 +199,32 @@ pub(super) fn write(c: &Catalog, previous: &Catalog) -> Result<Catalog> {
         "config.json".into(),
         Some(serde_json::to_string_pretty(&c)?),
     );
+    Ok((c, changes))
+}
+pub fn preview() -> Result<Catalog> {
+    let c = load()?;
+    if cfg().exists() && read(&cfg())?["version"] == 2 {
+        return Ok(c);
+    }
+    Ok(plan(&c, &c, true)?.0)
+}
+pub(super) fn write(c: &Catalog, previous: &Catalog) -> Result<Catalog> {
+    let first = !cfg().exists() || read(&cfg())?["version"] != 2;
+    let (c, changes) = plan(c, previous, first)?;
     let mut undo = Backup::new();
     for k in changes.keys() {
         let p = destination(k)?;
         undo.insert(
             k.clone(),
-            if p.exists() {
-                Some(fs::read_to_string(p)?)
+            if p.try_exists()? {
+                Some(managed_text(&p)?)
             } else {
                 None
             },
         );
     }
-    if first && !backup().exists() {
+    // A user may return to 0.x, edit the catalog and then upgrade again.
+    if first {
         save(&backup(), (&undo, &changes))?
     }
     save(&journal(), &undo)?;

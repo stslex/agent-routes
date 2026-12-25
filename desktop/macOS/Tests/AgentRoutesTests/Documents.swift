@@ -40,6 +40,16 @@ import Testing
     #expect(entry["graph"]["nodes"][1]["requires"] == .array([.string("updated")]))
     #expect(entry["graph"]["nodes"][1]["reviews"] == .string("updated"))
     #expect(entry["layout"] == .object(["updated":point]))
+    var unlink = entry
+    var changed = entry["graph"]["nodes"][1]
+    changed["requires"] = .array([])
+    unlink.updateStep(at: 1, with: changed)
+    #expect(unlink["graph"]["nodes"][1]["reviews"] == .null)
+    var collision = renamed
+    collision["id"] = review["id"]
+    let before = entry
+    entry.updateStep(at: 0, with: collision)
+    #expect(entry == before)
     entry.updateStep(at: 0, with: nil)
     #expect(entry["graph"]["nodes"][0]["requires"] == .array([]))
     #expect(entry["graph"]["nodes"][0]["reviews"] == .null)
