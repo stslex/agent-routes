@@ -16,6 +16,7 @@ with tempfile.TemporaryDirectory() as home:
         HOME=home,
         XDG_CONFIG_HOME=str(conf),
         XDG_STATE_HOME=home + "/.state",
+        XDG_CACHE_HOME=home + "/.cache",
         QT_QPA_PLATFORM="offscreen",
         QT_QUICK_BACKEND="software",
         LANG="C",

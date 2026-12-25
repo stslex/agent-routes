@@ -11,6 +11,7 @@
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlError>
 #include <QQuickWindow>
 #include <QSettings>
 #include <QStandardPaths>
@@ -166,6 +167,14 @@ int main(int argc, char **argv) {
     }
     Bridge bridge(&app);
     QQmlApplicationEngine qml;
+#ifdef AR_PANEL_TEST
+    // Nix builds can disable the Qt warning categories. Always include QML
+    // locations in test diagnostics, even if the top-level component fails.
+    QObject::connect(&qml, &QQmlEngine::warnings, [](const QList<QQmlError> &warnings) {
+        for (const auto &warning : warnings)
+            fprintf(stderr, "%s\n", qPrintable(warning.toString()));
+    });
+#endif
     qml.rootContext()->setContextProperty("native", &bridge);
     qml.load(QUrl("qrc:/Main.qml"));
     if (qml.rootObjects().isEmpty())

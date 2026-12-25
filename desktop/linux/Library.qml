@@ -14,7 +14,7 @@ RowLayout {
     property string key: ""
     property var draft: null
     property string revision
-    property string baseline
+    property string savedEntryJSON
     property bool migrationPending
     property bool saving: false
     enabled: !saving
@@ -35,7 +35,7 @@ RowLayout {
         key = k;
         revision = app.revision;
         migrationPending = app.migrationPending;
-        baseline = k ? JSON.stringify(entries[k]) : "";
+        savedEntryJSON = k ? JSON.stringify(entries[k]) : "";
         undo = [];
         redo = [];
         draft = k ? JSON.parse(JSON.stringify(entries[k])) : routes ? {
@@ -87,7 +87,7 @@ RowLayout {
     }
     onEntriesChanged: if (entries && !saving && app.loaded) {
         if (dirty) {
-            if (migrationPending === app.migrationPending && (original ? JSON.stringify(entries[original]) === baseline : !entries[key]))
+            if (migrationPending === app.migrationPending && (original ? JSON.stringify(entries[original]) === savedEntryJSON : !entries[key]))
                 revision = app.revision;
         } else if (original && entries[original])
             edit(original);

@@ -7,6 +7,12 @@ let
 in {
   panel = pkgs.runCommand "agent-routes-qt-contract" {
     AR_PANEL = "${panel}/bin/agent-routes-panel";
+    FONTCONFIG_FILE = pkgs.writeText "agent-routes-fonts.conf" ''
+      <fontconfig>
+        <dir>${pkgs.dejavu_fonts}/share/fonts</dir>
+        <cachedir prefix="xdg">fontconfig</cachedir>
+      </fontconfig>
+    '';
     AR_BIN = pkgs.lib.getExe package;
     nativeBuildInputs = [pkgs.python3];
   } ''

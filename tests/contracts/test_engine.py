@@ -14,7 +14,7 @@ BIN = Path(os.environ.get("AR_BIN", "target/debug/agent-routes")).resolve()
 
 
 class Peer:
-    def __init__(self, case, allow=None):
+    def __init__(self, case, allow=None, roots=None, folder=None):
         self.p = subprocess.Popen(
             [BIN, "mcp"],
             env=case.env,
@@ -24,16 +24,19 @@ class Peer:
             text=True,
         )
         self.allow = allow
+        self.roots = roots
+        self.folder = folder
         self.prompts = []
         self.seq = 0
         case.addCleanup(self.close)
+        capabilities = {"elicitation": {"form": {}}} if allow is not None else {}
+        if roots is not None:
+            capabilities["roots"] = {}
         self.request(
             "initialize",
             {
                 "protocolVersion": "2025-11-25",
-                "capabilities": {"elicitation": {"form": {}}}
-                if allow is not None
-                else {},
+                "capabilities": capabilities,
                 "clientInfo": {"name": "Lab", "version": "1"},
             },
         )
@@ -53,6 +56,14 @@ class Peer:
         self.send({"method": method, "params": params, "id": self.seq})
         while True:
             msg = json.loads(self.p.stdout.readline())
+            if msg.get("method") == "roots/list":
+                self.send(
+                    {
+                        "id": msg["id"],
+                        "result": {"roots": [{"uri": p.as_uri()} for p in self.roots]},
+                    }
+                )
+                continue
             if msg.get("method") == "elicitation/create":
                 self.prompts.append(msg["params"]["message"])
                 self.send(
@@ -60,7 +71,9 @@ class Peer:
                         "id": msg["id"],
                         "result": {
                             "action": "accept",
-                            "content": {"allow": self.allow},
+                            "content": {"folder": str(self.folder)}
+                            if self.folder
+                            else {"allow": self.allow},
                         },
                     }
                 )
@@ -262,6 +275,33 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.assertEqual(b.call("status")["runs"], [])
         a.call("decide", run_id=run, action="accepted")
         a.call("preview", **req, workflow="review")
+
+    def test_client_roots_and_ambiguous_folder(self):
+        self.cli("init")
+        child = self.root / "sub folder"
+        child.mkdir()
+        outer = self.root.parent
+        sibling = outer / "sibling"
+        sibling.mkdir()
+        for root, expected in [(outer, self.root), (child, child)]:
+            peer = Peer(self, roots=[root])
+            self.assertEqual(
+                peer.call("open", command_id="team", goal="test")["workspace"],
+                str(expected),
+            )
+        for roots in [[sibling], [self.root, sibling]]:
+            peer = Peer(self, roots=roots)
+            peer.call("open", command_id="team", goal="test", error=True)
+            trusted = Peer(self, True, roots=roots, folder=child)
+            trusted.call(
+                "open", command_id="team", goal="test", folder=str(outer), error=True
+            )
+            self.assertEqual(trusted.prompts, [])
+            self.assertEqual(
+                trusted.call("open", command_id="team", goal="test")["workspace"],
+                str(child),
+            )
+            self.assertEqual(len(trusted.prompts), 1)
 
     def test_confirmation_does_not_block_status(self):
         self.cli("init")
@@ -1389,6 +1429,93 @@ printf '{"type":"text","part":{"text":"%s"}}\n' "$model"
                 proxy.setblocking(False)
                 with self.assertRaises(BlockingIOError):
                     proxy.accept()
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_review_inputs_and_delegated_fix(self):
+        peer, req = self.replica(None)
+        req.update(phase="review", assignments=req["assignments"][:2])
+        run = self.dispatch(peer, req, "inspect")
+        self.wait_done(peer, run)
+        self.assertEqual(peer.call("result", run_id=run, worker=1)["report"], "okay")
+        material = [{"run_id": run, "worker": 1, "source": "report"}]
+        peer.call("preview", **req, inputs=material, error=True)
+        fake = Path(self.env["HOME"]) / "codex"
+        fake.write_text(
+            fake.read_text().replace(
+                'if [[ "$task" == *implement*',
+                '[[ "$task" == *\'"content":"okay"\'* ]] || exit 3\nif [[ "$task" == *implement*',
+            )
+        )
+        req.update(
+            phase="implement",
+            inputs=material,
+            assignments=[dict(req["assignments"][0], paths=["file"])],
+        )
+        fix = self.dispatch(peer, req, "fix")
+        self.assertEqual(self.wait_done(peer, fix)["workers"][0]["state"], "completed")
+        self.assertIn("+after", peer.call("result", run_id=fix, worker=1)["patch"])
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_disjoint_edits_and_changing_limit(self):
+        peer, req = self.replica(None)
+        (self.root / "second").write_text("before\n")
+        fake = Path(self.env["HOME"]) / "codex"
+        fake.write_text(
+            fake.read_text()
+            .replace(">file;", '>"$destination";')
+            .replace(
+                'if [[ "$task" == *"local test wait"* ]]; then',
+                'destination=file\nif [[ "$task" == *second* ]]; then destination=second; fi\n'
+                'if [[ "$task" == *"local test wait"* ]]; then echo started >"$destination";',
+            )
+        )
+        req.update(
+            phase="implement",
+            files=["file", "second"],
+            assignments=[
+                dict(a, goal="local test wait", paths=[path])
+                for a, path in zip(req["assignments"][:2], ["file", "second"])
+            ],
+        )
+        plan = peer.call("preview", **req)
+        self.assertEqual(plan["workers"][0]["limits"], {})
+        run = self.dispatch(peer, req, "both")
+        # A claimed slot may still be revalidating its recipient. Wait until both
+        # isolated clients have actually started before changing the catalog.
+        storage = Path(self.env["XDG_STATE_HOME"]) / "agent-routes/v2" / run
+        for _ in range(200):
+            started = [
+                p
+                for p in storage.glob("*/stage-*/workspace/*")
+                if p.read_bytes() == b"started\n"
+            ]
+            if len(started) == 2:
+                break
+            time.sleep(0.02)
+        self.assertEqual(sorted(p.name for p in started), ["file", "second"])
+        doc = json.loads(self.file.read_text())
+        doc["routes"]["team"]["limit"] = 1
+        self.file.write_text(json.dumps(doc))
+        req.update(
+            phase="investigate",
+            assignments=[
+                {
+                    "participant_id": req["assignments"][0]["participant_id"],
+                    "goal": "local test",
+                }
+            ],
+        )
+        later = self.dispatch(peer, req, "later")
+        self.assertEqual(
+            peer.call("status", run_id=later)["workers"][0]["state"], "queued"
+        )
+        self.assertEqual(
+            [w["state"] for w in self.wait_done(peer, run)["workers"]],
+            ["completed", "completed"],
+        )
+        self.assertEqual(
+            self.wait_done(peer, later)["workers"][0]["state"], "completed"
+        )
 
     @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
     def test_retry_slots(self):
