@@ -15,8 +15,10 @@ pub fn bus(socket: &Path) -> Result<Option<Bus>> {
     if !cfg!(target_os = "linux") {
         return Ok(None);
     }
-    use std::os::unix::fs::MetadataExt;
-    let addr = format!("unix:path=/run/user/{}/bus", home().metadata()?.uid());
+    // SAFETY: geteuid has no preconditions and returns the process identity,
+    // independent of the owner of the configured home directory.
+    let uid = unsafe { libc::geteuid() };
+    let addr = format!("unix:path=/run/user/{uid}/bus");
     let proxy = Bus(Command::new(which("xdg-dbus-proxy")?)
         .arg(addr)
         .arg(socket)
@@ -68,7 +70,7 @@ pub fn account(exe: &Path, t: &Integration) -> Result<String> {
         work: &empty,
         exe,
         args: vec!["login".into(), "--status".into()],
-        env: Map::new(),
+        env: Map::from([("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into())]),
         relay: None,
         port: None,
         skills: None,

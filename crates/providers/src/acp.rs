@@ -7,7 +7,7 @@ struct Client<'a> {
     input: &'a mut ChildStdin,
     lines: &'a mut Lines<BufReader<ChildStdout>>,
     id: usize,
-    report: String,
+    output: Output,
     selected: Map<String>,
 }
 impl Client<'_> {
@@ -43,8 +43,21 @@ impl Client<'_> {
                 if u["sessionUpdate"] == "agent_message_chunk"
                     && let Some(s) = u["content"]["text"].as_str()
                 {
-                    self.report.push_str(s);
-                    ensure!(self.report.len() < 2 * 1024 * 1024, "report too large")
+                    self.output.report.push_str(s);
+                    ensure!(
+                        self.output.report.len() < 2 * 1024 * 1024,
+                        "report too large"
+                    )
+                }
+                if u["sessionUpdate"] == "tool_call" {
+                    self.output.after_tool = self.output.report.len();
+                }
+                if u["sessionUpdate"] == "usage_update" {
+                    for key in ["used", "size"] {
+                        if let Some(n) = u[key].as_u64() {
+                            self.output.usage[key] = json!(n);
+                        }
+                    }
                 }
                 if u["sessionUpdate"] == "config_option_update" {
                     self.verify(&u["configOptions"])?
@@ -72,18 +85,26 @@ pub async fn run(
     level: &str,
     edit: bool,
     (cwd, prompt): (&str, &str),
-) -> Result<String> {
+) -> Result<Output> {
     let mut client = Client {
         input,
         lines,
         id: 0,
-        report: String::new(),
+        output: Output::default(),
         selected: Map::new(),
     };
     client.call("initialize",json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"agent-routes","version":"1.0.0"}})).await?;
-    let session = client
-        .call("session/new", json!({"cwd":cwd,"mcpServers":[]}))
-        .await?;
+    let params = json!({"cwd":cwd,"mcpServers":[]});
+    let mut session = client.call("session/new", params.clone()).await?;
+    // A cold Antigravity catalog may arrive after the initial session.
+    // Retry session creation once, never a prompt or a failed selection.
+    if t.kind == "agy"
+        && !session["configOptions"]
+            .as_array()
+            .is_some_and(|options| options.iter().any(|o| o["category"] == "model"))
+    {
+        session = client.call("session/new", params).await?;
+    }
     let sid = text(&session["sessionId"])?;
     let mut options = session["configOptions"].clone();
     let wire = if t.kind == "agy" {
@@ -95,7 +116,7 @@ pub async fn run(
     };
     if t.kind == "hermes" && options.as_array().is_none_or(|a| a.is_empty()) {
         ensure!(
-            session["models"]["currentModelId"] == format!("custom:{model}")
+            (!t.codex_login && session["models"]["currentModelId"] == format!("custom:{model}"))
                 || session["models"]["currentModelId"] == wire,
             "unconfirmed model"
         );
@@ -143,6 +164,7 @@ pub async fn run(
             client.verify(&options)?;
         }
     }
+    client.output = Output::default();
     let response = client
         .call(
             "session/prompt",
@@ -150,8 +172,8 @@ pub async fn run(
         )
         .await?;
     ensure!(
-        response["stopReason"] == "end_turn" && !client.report.is_empty(),
+        response["stopReason"] == "end_turn" && !client.output.report.is_empty(),
         "incomplete ACP result"
     );
-    Ok(client.report)
+    Ok(client.output)
 }

@@ -220,6 +220,13 @@ fn skills(t: &Integration) -> Result<Option<PathBuf>> {
     );
     Ok(Some(dir))
 }
+#[derive(Default)]
+pub struct Output {
+    pub report: String,
+    pub after_tool: usize,
+    pub usage: Value,
+}
+
 pub async fn execute(
     t: &Integration,
     expected: &Value,
@@ -227,7 +234,7 @@ pub async fn execute(
     paths: &[String],
     prompt: &str,
     before_launch: impl FnOnce() -> Result<()>,
-) -> Result<Value> {
+) -> Result<Output> {
     let edit = !paths.is_empty();
     let helper = (cfg!(target_os = "macos") && t.kind == "codex")
         .then(env::current_exe)
@@ -383,7 +390,6 @@ pub async fn execute(
             let base = format!("http://127.0.0.1:{p}/v1");
             if t.kind == "hermes" {
                 let prof = private_home.join(".hermes/profiles/work");
-                vars.insert("ROUTE_KEY".into(), token);
                 let tools = if skills.is_some() {
                     vec!["file", "skills", "no_mcp"]
                 } else {
@@ -392,7 +398,17 @@ pub async fn execute(
                 let mut settings = json!({"model":{"provider":"route","default":model,"base_url":base},"providers":{"route":{"name":"route","model":model,"base_url":base,"key_env":"ROUTE_KEY","api_mode":if responses{"codex_responses"}else{"chat_completions"},"discover_models":false}},"agent":{"reasoning_effort":level},"auxiliary":{"title_generation":{"enabled":false}},"platform_toolsets":{"acp":tools},"memory":{"memory_enabled":false,"user_profile_enabled":false}});
                 if t.codex_login {
                     settings["model"]["provider"] = json!("openai-codex");
+                    settings.as_object_mut().unwrap().remove("providers");
+                    // This is the disposable local bearer, never the upstream login.
+                    save(
+                        &prof.join("auth.json"),
+                        json!({"providers":{"openai-codex":{"tokens":{
+                            "access_token":token, "refresh_token":"local-only"
+                        }}}}),
+                    )?;
                     vars.insert("HERMES_CODEX_BASE_URL".into(), base.clone());
+                } else {
+                    vars.insert("ROUTE_KEY".into(), token);
                 }
                 save(&prof.join("config.yaml"), settings)?;
                 if cfg!(target_os = "macos")
@@ -450,7 +466,7 @@ pub async fn execute(
     let mut stdin = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     if matches!(t.kind.as_str(), "hermes" | "agy") {
-        let report = acp::run(
+        let output = acp::run(
             &mut stdin,
             &mut lines,
             t,
@@ -461,7 +477,7 @@ pub async fn execute(
         )
         .await?;
         let _ = child.kill().await;
-        return Ok(json!({"report":report}));
+        return Ok(output);
     }
     // A background descendant may keep stdout open after the CLI has exited.
     // Reap the group on guard exit while still draining buffered result frames.
@@ -475,25 +491,26 @@ pub async fn execute(
     let output = async {
         stdin.write_all(prompt.as_bytes()).await?;
         drop(stdin);
-        let mut report = String::new();
-        let mut usage = Value::Null;
+        let mut output = Output::default();
         while let Some(line) = lines.next_line().await? {
             ensure!(line.len() < 32 * 1024 * 1024, "oversized frame");
             let frame: Value = serde_json::from_str(&line)?;
             match frame["type"].as_str().unwrap_or_default() {
                 "item.completed" if frame["item"]["type"] == "agent_message" => {
-                    report = text(&frame["item"]["text"])?.to_string()
+                    output.report = text(&frame["item"]["text"])?.to_string();
+                    output.after_tool = 0;
                 }
-                "turn.completed" => usage = frame["usage"].clone(),
-                "text" => report.push_str(text(&frame["part"]["text"])?),
-                "step_finish" => usage = frame["part"]["tokens"].clone(),
+                "turn.completed" => output.usage = frame["usage"].clone(),
+                "text" => output.report.push_str(text(&frame["part"]["text"])?),
+                "tool_use" | "tool_call" => output.after_tool = output.report.len(),
+                "step_finish" => output.usage = frame["part"]["tokens"].clone(),
                 "error" | "turn.failed" => bail!("provider error"),
                 _ => {}
             }
-            ensure!(report.len() < 2 * 1024 * 1024, "oversize report");
+            ensure!(output.report.len() < 2 * 1024 * 1024, "oversize report");
         }
-        ensure!(!report.is_empty(), "empty result");
-        Ok(json!({"report":report,"usage":usage}))
+        ensure!(!output.report.is_empty(), "empty result");
+        Ok(output)
     };
     let ((), result) = tokio::try_join!(exit, output)?;
     Ok(result)

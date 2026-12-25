@@ -1563,6 +1563,9 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"snapshot c
             r"""#!/bin/bash
 set -eu
 read -r -d '' task || true
+if (: > "$HOME/.codex/auth.json") 2>/dev/null; then exit 43; fi
+if (exec 3</dev/zero) 2>/dev/null; then exit 44; fi
+if [[ -f /private/var/run/resolv.conf ]]; then /bin/cat /etc/resolv.conf >/dev/null; fi
 outside="${0%/*}/../code/private"
 for file in "$outside" "/System/Volumes/Data$outside"; do
     [[ ! -e "$file" ]]
@@ -1642,6 +1645,7 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
 set -eu
 read -r -d '' task || true
 config="$HOME/.config/opencode/opencode.json"
+if (: > "$config") 2>/dev/null; then exit 42; fi
 if [[ "$OSTYPE" == linux* ]]; then
     [[ -S /model.sock && ! -e "$HOME/.codex/auth.json" ]]
     # Only read the three unescaped string fields from the controlled fixture.
@@ -1657,14 +1661,21 @@ for model in "wrong" "${4#route/}"; do
     body="{\"model\":\"$model\"}"
     if [[ "$OSTYPE" == linux* ]]; then
         [[ "$base" == http://127.0.0.1:5147/v1 ]]
-        printf 'POST /v1/chat/completions HTTP/1.1\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n%s' \
-            "$key" "${#body}" "$body" | socat -t 3 -T 3 - TCP4:127.0.0.1:5147,retry=10,interval=0.05
+        reply=$(printf 'POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n%s' \
+            "$key" "${#body}" "$body" | socat -t 3 -T 3 - TCP4:127.0.0.1:5147)
     else
-        /usr/bin/curl -qs --max-time 3 --noproxy '*' -H "Authorization: Bearer $key" \
-            -d "$body" "$base/chat/completions" || [[ $? == 52 ]]
+        reply=$(/usr/bin/curl -qs --max-time 3 --noproxy '*' -H "Authorization: Bearer $key" \
+            -d "$body" "$base/chat/completions")
+    fi
+    if [[ "$model" == wrong ]]; then
+        [[ "$reply" == *'"code":400'* ]]
+    else
+        [[ "$reply" == *'"code":502'* ]]
     fi
 done
-printf '{"type":"text","part":{"text":"%s"}}\n' "$model"
+echo '{"type":"text","part":{"text":"Reading"}}'
+echo '{"type":"tool_use","part":{"tool":"read"}}'
+printf '%s\n' '{"type":"text","part":{"text":"[{\"severity\":\"low\",\"path\":\"file\",\"line\":1,\"risk\":\"'"$model"'\",\"evidence\":\"test\",\"reproduction\":\"test\"}]"}}'
 """
         )
         fake.chmod(0o700)
@@ -1701,7 +1712,7 @@ printf '{"type":"text","part":{"text":"%s"}}\n' "$model"
                 plan = peer.call(
                     "preview",
                     invocation_id=inv["invocation_id"],
-                    phase="investigate",
+                    phase="review",
                     assignments=[
                         {"participant_id": inv["participants"][0]["id"], "goal": "test"}
                     ],
@@ -1725,8 +1736,9 @@ printf '{"type":"text","part":{"text":"%s"}}\n' "$model"
                 self.assertEqual(
                     self.wait_done(peer, run)["workers"][0]["state"], "completed"
                 )
-                report = peer.call("result", run_id=run, worker=1)["report"]
-                self.assertEqual(report, model.split("/", 1)[1])
+                result = peer.call("result", run_id=run, worker=1)
+                self.assertTrue(result["structured"])
+                self.assertEqual(result["findings"][0]["risk"], model.split("/", 1)[1])
                 proxy.setblocking(False)
                 with self.assertRaises(BlockingIOError):
                     proxy.accept()
@@ -2195,6 +2207,7 @@ echo '{"id":2,"result":{"accountId":"synthetic","rateLimits":{"primary":{"usedPe
 dir="$HOME/.hermes/profiles/work"
 [[ -f "$dir/skills/local.md" && ! -f "$dir/.env" && ! -f "$HOME/.codex/auth.json" ]]
 [[ "$ROUTE_KEY" != "SYNTHETIC_SECRET" ]]
+if (: > "$dir/config.yaml") 2>/dev/null; then exit 42; fi
 read -r request
 echo '{"id":1,"result":{"protocolVersion":1}}'
 read -r request
@@ -2202,6 +2215,7 @@ echo '{"id":2,"result":{"sessionId":"demo","models":{"currentModelId":"custom:of
 read -r request
 [[ "$request" == *"session/prompt"* ]]
 echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"local profile"}}}}'
+echo '{"method":"session/update","params":{"update":{"sessionUpdate":"usage_update","used":7,"size":128}}}'
 echo '{"id":3,"result":{"stopReason":"end_turn"}}'
 """
         )
@@ -2254,6 +2268,87 @@ echo '{"id":3,"result":{"stopReason":"end_turn"}}'
         self.assertEqual(
             a.call("result", run_id=run, worker=1)["report"], "local profile"
         )
+        self.assertEqual(self.cli("analytics")["usage"], {"used": 7, "size": 128})
+
+    @unittest.skipUnless(
+        os.uname().sysname == "Darwin" and os.getenv("AR_ISOLATION_TEST"),
+        "requires Darwin sandbox-exec",
+    )
+    def test_darwin_codex_relay_and_cold_acp_catalog(self):
+        self.cli("init")
+        for kind in ["hermes", "agy"]:
+            self.env["GEMINI_API_KEY"] = "dummy"
+            doc = json.loads(self.file.read_bytes())
+            doc["targets"]["test"].update(
+                kind=kind, codex_login=kind == "hermes", proxy="http://127.0.0.1:1"
+            )
+            self.file.write_text(json.dumps(doc))
+            fake = Path(self.env["HOME"]) / kind
+            setup = (
+                r"""
+dir="$HOME/.hermes/profiles/work"
+[[ ! -e "$HOME/.codex/auth.json" && -z "${ROUTE_KEY-}" ]]
+key=$(/usr/bin/plutil -extract providers.openai-codex.tokens.access_token raw -o - "$dir/auth.json")
+[[ "$key" != synthetic && -n "$key" ]]
+[[ "$(<"$dir/auth.json")" == *local-only* ]]
+[[ "$(<"$dir/config.yaml")" != *'"providers"'* ]]
+for path in "$dir/config.yaml" "$dir/auth.json"; do
+    if (: > "$path") 2>/dev/null; then exit 1; fi
+done
+[[ "$HERMES_CODEX_BASE_URL" == http://127.0.0.1:*/v1 ]]
+reply=$(/usr/bin/curl -qs --max-time 3 --noproxy '*' -H "Authorization: Bearer $key" \
+    -d '{"model":"wrong"}' "$HERMES_CODEX_BASE_URL/responses")
+[[ "$reply" == *'"code":400'* ]]
+echo '{"id":2,"result":{"sessionId":"demo","models":{"currentModelId":"openai-codex:offline-test"}}}'
+id=3
+"""
+                if kind == "hermes"
+                else r"""
+[[ "$AGY_CLI_DISABLE_AUTO_UPDATE" == true ]]
+if (: > "$HOME/.gemini/antigravity-cli/settings.json") 2>/dev/null; then exit 1; fi
+echo '{"id":2,"result":{"sessionId":"cold","configOptions":[]}}'
+read -r request
+[[ "$request" == *session/new* ]]
+echo '{"id":3,"result":{"sessionId":"demo","configOptions":[{"id":"model","category":"model","currentValue":"offline-test"},{"id":"effort","category":"thought_level","currentValue":"high"}]}}'
+id=4
+"""
+            )
+            fake.write_text(
+                r"""#!/bin/bash
+set -eu
+read -r request
+echo '{"id":1,"result":{"protocolVersion":1}}'
+read -r request
+[[ "$request" == *session/new* ]]
+"""
+                + setup
+                + r"""
+read -r request
+[[ "$request" == *session/prompt* && "$request" == *demo* ]]
+echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"Inspecting"}}}}'
+echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call"}}}'
+echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"["}}}}'
+echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"]"}}}}'
+printf '{"id":%d,"result":{"stopReason":"end_turn"}}\n' "$id"
+"""
+            )
+            fake.chmod(0o700)
+            peer = Peer(self)
+            inv = peer.call("open", command_id="team", lead_model="other", goal="test")
+            req = {
+                "invocation_id": inv["invocation_id"],
+                "phase": "review",
+                "assignments": [
+                    {"participant_id": inv["participants"][0]["id"], "goal": "test"}
+                ],
+            }
+            run = self.dispatch(peer, req, kind)
+            self.assertEqual(
+                self.wait_done(peer, run)["workers"][0]["state"], "completed", kind
+            )
+            result = peer.call("result", run_id=run, worker=1)
+            self.assertTrue(result["structured"])
+            self.assertEqual(result["report"], "[]")
 
 
 if __name__ == "__main__":

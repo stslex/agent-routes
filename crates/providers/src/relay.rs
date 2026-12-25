@@ -1,7 +1,21 @@
 //! Single destination relay. The sandbox only receives a disposable local token.
 use super::*;
-use std::sync::Arc;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use http_body_util::{BodyExt, Limited};
+use hyper::{Response, StatusCode};
+use std::{sync::Arc, time::Duration};
+use tokio::io::{AsyncRead, AsyncWrite};
+
+type Reply = Response<reqwest::Body>;
+
+// Never forward raw upstream errors, profile data or credentials to a worker.
+fn failure(status: StatusCode) -> Reply {
+    let json = json!({"error":{"message":status.canonical_reason().unwrap_or("Relay error"),"code":status.as_u16()}});
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(json.to_string().into())
+        .expect("static response headers")
+}
 pub struct Relay {
     pub url: String,
     pub token: String,
@@ -301,55 +315,110 @@ impl Relay {
             token: uid(),
         })
     }
-    async fn serve(self: Arc<Self>, mut io: impl AsyncRead + AsyncWrite + Unpin) -> Result<()> {
-        let mut header = Vec::new();
-        while !header.ends_with(b"\r\n\r\n") {
-            ensure!(header.len() < 16384, "headers");
-            header.push(io.read_u8().await?)
+    fn prepare_body(&self, bytes: &[u8]) -> Result<Value> {
+        let mut data: Value = serde_json::from_slice(bytes)?;
+        ensure!(data["model"] == self.model, "model mismatch");
+        if self.responses {
+            ensure!(
+                (data["tools"].is_null()
+                    || data["tools"]
+                        .as_array()
+                        .is_some_and(|tools| tools.iter().all(|t| t["type"] == "function")))
+                    && (data["reasoning"].is_null() || data["reasoning"].is_object()),
+                "invalid tools"
+            );
+            data["store"] = json!(false);
+            if self.effort == "default" {
+                if let Some(reasoning) = data.get_mut("reasoning").and_then(Value::as_object_mut) {
+                    reasoning.remove("effort");
+                }
+            } else {
+                data["reasoning"]["effort"] = json!(self.effort);
+            }
+        } else if self.effort != "default" {
+            data["reasoning_effort"] = json!(self.effort)
         }
-        let h = std::str::from_utf8(&header)?;
+        Ok(data)
+    }
+
+    async fn serve(
+        self: Arc<Self>,
+        io: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    ) -> Result<()> {
+        // Hyper handles framing, including chunked uploads and 100-continue.
+        // Only poll the request body after validating the path and local token.
+        hyper::server::conn::http1::Builder::new()
+            .keep_alive(false)
+            .half_close(true) // socat can signal the end of the upload before reading the reply.
+            .max_buf_size(16 * 1024)
+            .timer(hyper_util::rt::TokioTimer::new())
+            .header_read_timeout(Duration::from_secs(15))
+            .serve_connection(
+                hyper_util::rt::TokioIo::new(io),
+                hyper::service::service_fn(move |request| {
+                    let relay = self.clone();
+                    async move {
+                        let reply = relay.handle(request).await.unwrap_or_else(failure);
+                        Ok::<_, std::convert::Infallible>(reply)
+                    }
+                }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn handle(
+        &self,
+        request: hyper::Request<hyper::body::Incoming>,
+    ) -> std::result::Result<Reply, StatusCode> {
+        const LIMIT: usize = 32 * 1024 * 1024;
         let suffix = if self.responses {
             "/responses"
         } else {
             "/chat/completions"
         };
-        ensure!(
-            h.starts_with(&format!("POST /v1{suffix} HTTP/1.")),
-            "path refused"
-        );
-        let field = |key: &str| {
-            h.lines()
-                .filter_map(|s| s.split_once(':'))
-                .find(|(name, _)| name.eq_ignore_ascii_case(key))
-                .map(|(_, v)| v.trim())
-        };
-        ensure!(
-            field("Authorization") == Some(format!("Bearer {}", self.token).as_str()),
-            "unauthorized"
-        );
-        let len = field("Content-Length")
-            .context("length")?
-            .parse::<usize>()?;
-        ensure!(len <= 32 * 1024 * 1024, "oversize");
-        let mut buf = vec![0; len];
-        io.read_exact(&mut buf).await?;
-        let mut data: Value = serde_json::from_slice(&buf)?;
-        ensure!(data["model"] == self.model, "model mismatch");
-        if self.responses {
-            ensure!(
-                data["tools"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .all(|t| t["type"] == "function")
-                    && (data["reasoning"].is_null() || data["reasoning"].is_object()),
-                "invalid tools"
-            );
-            data["store"] = json!(false);
-            data["reasoning"]["effort"] = json!(self.effort);
-        } else if self.effort != "default" {
-            data["reasoning_effort"] = json!(self.effort)
+        if request.method() != hyper::Method::POST
+            || request.uri() != format!("/v1{suffix}").as_str()
+        {
+            return Err(StatusCode::NOT_FOUND);
         }
+        let mut auth = request.headers().get_all("authorization").iter();
+        if auth.next().and_then(|v| v.to_str().ok()) != Some(&format!("Bearer {}", self.token))
+            || auth.next().is_some()
+        {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        if request
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|n| n.parse::<u64>().ok())
+            .is_some_and(|n| n > LIMIT as u64)
+        {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        let body = tokio::time::timeout(
+            Duration::from_secs(30),
+            Limited::new(request.into_body(), LIMIT).collect(),
+        )
+        .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+        .map_err(|e| {
+            if e.is::<http_body_util::LengthLimitError>() {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            }
+        })?;
+        let data = self
+            .prepare_body(&body.to_bytes())
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        self.forward(suffix, data)
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)
+    }
+
+    async fn forward(&self, suffix: &str, data: Value) -> Result<Reply> {
         let mut builder = reqwest::Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
@@ -373,7 +442,10 @@ impl Relay {
                 .header("ChatGPT-Account-ID", a)
                 .header("originator", "hermes-agent");
         }
-        let mut resp = req.send().await?;
+        let resp = req.send().await?;
+        if !resp.status().is_success() {
+            return Ok(failure(resp.status()));
+        }
         let kind = if resp
             .headers()
             .get("content-type")
@@ -384,21 +456,12 @@ impl Relay {
         } else {
             "application/json"
         };
-        io.write_all(
-            format!(
-                "HTTP/1.1 {}\r\nContent-Type: {kind}\r\nConnection: close\r\n\r\n",
-                resp.status()
-            )
-            .as_bytes(),
-        )
-        .await?;
-        if resp.status().is_success() {
-            while let Some(chunk) = resp.chunk().await? {
-                io.write_all(&chunk).await?
-            }
-        }
-        Ok(())
+        Ok(Response::builder()
+            .status(resp.status())
+            .header("content-type", kind)
+            .body(resp.into())?)
     }
+
     pub async fn start(self, path: &Path) -> Result<(u16, Stop)> {
         let r = Arc::new(self);
         #[cfg(target_os = "linux")]
@@ -432,6 +495,79 @@ impl Drop for Stop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
+
+    fn fixture() -> Relay {
+        Relay {
+            url: "https://example.invalid".into(),
+            token: "local".into(),
+            secret: "private".into(),
+            account: None,
+            ca: None,
+            proxy: None,
+            responses: true,
+            model: "expected".into(),
+            effort: "default".into(),
+        }
+    }
+
+    #[test]
+    fn responses_keep_server_defaults_and_validate_tools() {
+        let mut r = fixture();
+        let raw = br#"{"model":"expected","reasoning":{"effort":"default","summary":"auto"}}"#;
+        let out = r.prepare_body(raw).unwrap();
+        assert_eq!(out["reasoning"], json!({"summary":"auto"}));
+        assert_eq!(out["store"], false);
+        assert!(
+            r.prepare_body(br#"{"model":"expected","tools":[{"type":"web_search"}]}"#)
+                .is_err()
+        );
+        r.effort = "high".into();
+        assert_eq!(r.prepare_body(raw).unwrap()["reasoning"]["effort"], "high");
+    }
+
+    #[tokio::test]
+    async fn relay_validates_before_continue_and_rejects_bad_chunked_models() {
+        for (auth, transfer, status) in [
+            ("incorrect", "Transfer-Encoding: chunked", 401),
+            ("local", "Content-Length: 33554433", 413),
+            ("local", "Transfer-Encoding: chunked", 400),
+        ] {
+            let (mut client, server) = tokio::io::duplex(8192);
+            let task = tokio::spawn(Arc::new(fixture()).serve(server));
+            let request = format!(
+                "POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {auth}\r\n{transfer}\r\nExpect: 100-continue\r\n\r\n"
+            );
+            client.write_all(request.as_bytes()).await.unwrap();
+            if status == 400 {
+                let mut interim = [0; 25];
+                tokio::time::timeout(Duration::from_secs(2), client.read_exact(&mut interim))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+                client
+                    .write_all(b"9\r\n{\"model\":\r\n8\r\n\"other\"}\r\n0\r\n\r\n")
+                    .await
+                    .unwrap();
+                client.shutdown().await.unwrap();
+            }
+            let mut response = String::new();
+            tokio::time::timeout(Duration::from_secs(2), client.read_to_string(&mut response))
+                .await
+                .unwrap()
+                .unwrap();
+            task.await.unwrap().unwrap();
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{response}"
+            );
+            let body: Value =
+                serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body["error"]["code"], status);
+            assert!(!response.contains("private"));
+        }
+    }
     #[test]
     fn commented_provider_settings_preserve_urls() {
         let v = jsonc(

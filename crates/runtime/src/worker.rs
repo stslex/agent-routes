@@ -66,7 +66,7 @@ async fn perform(p: &Plan, n: usize, deadline: tokio::time::Instant) -> Result<V
         prompt.push('\n');
         prompt.push_str(ar_insights::REVIEW_FORMAT);
     }
-    let mut result = providers::execute(t, dest, &work, &a.paths, &prompt, || {
+    let output = providers::execute(t, dest, &work, &a.paths, &prompt, || {
         ensure!(
             Db::open()?.state(run, n)? == "running" && tokio::time::Instant::now() < deadline,
             "assignment expired"
@@ -74,8 +74,19 @@ async fn perform(p: &Plan, n: usize, deadline: tokio::time::Instant) -> Result<V
         Ok(())
     })
     .await?;
+    let mut result = json!({"report":output.report,"usage":output.usage});
     if req.phase == "review" {
-        let findings = ar_insights::findings(result["report"].as_str().unwrap_or_default());
+        // Progress before a tool call is separate from the final structured
+        // review. Preserve all text if the suffix is not itself a valid review.
+        let findings = if output.after_tool > 0
+            && let Some(tail) = output.report.get(output.after_tool..)
+            && let Ok(parsed) = ar_insights::findings(tail)
+        {
+            result["report"] = json!(tail);
+            Ok(parsed)
+        } else {
+            ar_insights::findings(&output.report)
+        };
         result["structured"] = json!(findings.is_ok());
         result["findings"] = findings.unwrap_or(Value::Null);
     }

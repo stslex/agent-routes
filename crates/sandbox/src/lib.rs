@@ -192,6 +192,14 @@ fn check_launch(memory_home: bool, stderr: std::process::Stdio) -> Result<()> {
     );
     Ok(())
 }
+const IMMUTABLE: &[&str] = &[
+    ".codex/auth.json",
+    ".gemini/antigravity-cli/settings.json",
+    ".config/opencode/opencode.json",
+    ".hermes/profiles/work/auth.json",
+    ".hermes/profiles/work/config.yaml",
+];
+
 #[cfg(target_os = "linux")]
 pub fn command(l: Launch<'_>) -> Result<Command> {
     let mut c = Command::new(which("bwrap")?);
@@ -265,11 +273,13 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
             "unix:path=/keyring",
         ]);
     }
-    let auth = l.home.join(".codex/auth.json");
-    if auth.exists() {
-        c.arg("--ro-bind")
-            .arg(auth)
-            .arg("/home/worker/.codex/auth.json");
+    for name in IMMUTABLE {
+        let file = l.home.join(name);
+        if file.try_exists()? {
+            c.arg("--ro-bind")
+                .arg(file)
+                .arg(Path::new("/home/worker").join(name));
+        }
     }
     let exe = l.exe.canonicalize()?;
     // Single-file clients outside system paths get just their executable, never its parent.
@@ -284,7 +294,25 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
     };
     if let Some(sock) = l.relay {
         which("socat")?;
-        c.arg("--ro-bind").arg(sock).args(["/model.sock","--","bash","-c","socat TCP-LISTEN:5147,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/model.sock & exec \"$@\"","worker"]);
+        // The network namespace is private. Observe LISTEN without sending
+        // an empty connection to the HTTP server. 0x141B is port 5147.
+        let start = r#"
+            socat TCP4-LISTEN:5147,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/model.sock &
+            relay=$!
+            for ((i=0; i<100; i++)); do
+                kill -0 "$relay" 2>/dev/null || exit 1
+                while read -r slot addr remote state rest; do
+                    if [[ "$addr" == 0100007F:141B && "$state" == 0A ]]; then
+                        exec "$@"
+                    fi
+                done < /proc/net/tcp
+                sleep 0.02 || exit 1
+            done
+            exit 1
+        "#;
+        c.arg("--ro-bind")
+            .arg(sock)
+            .args(["/model.sock", "--", "bash", "-c", start, "worker"]);
     } else {
         c.arg("--share-net");
         for file in [
@@ -324,7 +352,10 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
  (allow file-read-metadata file-read-data (literal "/"))
  (allow file-read-metadata (literal "/var") (literal "/etc") (literal "/tmp"))
  (allow file-read* (literal (param "EXE")) (subpath (param "WORK")) (subpath (param "PRIVATE"))
- (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/usr/bin") (subpath "/bin") (subpath "/dev") (subpath "/private/etc/ssl") (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/etc/localtime") (subpath "/private/var/db/timezone"))
+ (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/usr/bin") (subpath "/bin")
+ (subpath "/dev/fd") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random")
+ (literal "/private/etc/ssl/openssl.cnf")
+ (literal "/private/etc/localtime") (subpath "/private/var/db/timezone"))
  (allow file-write* (subpath (param "PRIVATE")) (literal "/dev/null"))
  (allow file-ioctl (literal "/dev/null"))
  "#,
@@ -373,6 +404,8 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
     }
     if l.port.is_none() {
         profile.push_str(r#"
+        (allow file-read* (subpath "/private/etc/ssl") (literal "/private/etc/hosts")
+          (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf"))
         (allow file-read* (subpath "/Library/Keychains/System.keychain") (subpath "/Library/Security"))
         (allow mach-lookup (global-name "com.apple.trustd.agent") (global-name "com.apple.trustd")
           (global-name "com.apple.dnssd.service") (global-name "com.apple.SystemConfiguration.configd"))
@@ -380,6 +413,29 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
     }
     if l.edit {
         profile.push_str("(allow file-write* (subpath (param \"WORK\")))\n")
+    }
+    // Protect both the file and its directory chain against replacement.
+    let mut locked_dirs = std::collections::BTreeSet::new();
+    for (i, name) in IMMUTABLE.iter().enumerate() {
+        let file = l.home.join(name);
+        if file.try_exists()? {
+            c.arg(format!("-DLOCK{i}={}", file.canonicalize()?.display()));
+            profile.push_str(&format!(
+                "(deny file-write* (literal (param \"LOCK{i}\")))\n"
+            ));
+            locked_dirs.extend(
+                file.ancestors()
+                    .skip(1)
+                    .take_while(|p| p.starts_with(l.home))
+                    .map(Path::to_owned),
+            );
+        }
+    }
+    for (i, dir) in locked_dirs.iter().enumerate() {
+        c.arg(format!("-DLOCKDIR{i}={}", dir.canonicalize()?.display()));
+        profile.push_str(&format!(
+            "(deny file-write-unlink (literal (param \"LOCKDIR{i}\")))\n"
+        ));
     }
     if let Some(helper) = l.snapshot_helper {
         let helper = helper.canonicalize()?;
