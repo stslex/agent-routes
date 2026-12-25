@@ -101,8 +101,8 @@ def _auth(add, target, platform):
             add("auth", "ok", "GEMINI_API_KEY is set in this environment.")
         else:
             add("auth", "missing", "Gemini API mode requires GEMINI_API_KEY in this environment.",
-                "Set GEMINI_API_KEY in the MCP host environment. Only unrestricted projects "
-                "can use Google login in Integrations instead.")
+                "Set GEMINI_API_KEY in the MCP host environment. Google login in restricted "
+                "projects requires a verified workflow.")
     elif platform == "linux":
         if target.google_login:
             add("auth", "failed", "This Google login option requires macOS.",
@@ -170,23 +170,24 @@ def _grants(add, settings, integration, project, host, *, source):
                     f"Coordination v1 approves {coord_name} for this project (checked MCP host: {hosts.BY_ID[host].name}).",
                 )
 
-    if project in settings.policies and settings.targets[integration].google_login:
-        add("recipient_grant", "failed", "The active Google account cannot be pinned for restricted access.",
-            "Choose a recipient with a verifiable identity and review the project grant.")
-        return
     if permissions.denial(settings, project, integration):
         add("recipient_grant", "missing", "The project has no grant for this worker recipient.",
             "Review worker recipients in Projects.")
         return
     policy = settings.policies.get(project)
+    detail = "The project grants access to the selected worker recipient."
     if policy:
-        # Antigravity resolution is local and supplies the same pin as the editor.
-        recipient = permissions.resolve(integration, settings.targets[integration])
-        if policy.workers[integration] != recipient.fingerprint:
+        target = settings.targets[integration]
+        if target.google_login and permissions.system_login(target):
+            expected = permissions.google_workflow_pin(integration, target)
+            detail = "Verified workflows only. Sign-in is checked before each launch."
+        else:
+            expected = permissions.resolve(integration, target).fingerprint
+        if not expected or policy.workers[integration] != expected:
             add("recipient_grant", "failed", "The saved worker recipient pin has changed.",
                 "Review the selected worker recipient in Projects.")
             return
-    add("recipient_grant", "ok", "The project grants access to the selected worker recipient.")
+    add("recipient_grant", "ok", detail)
 
 
 def _mac_prefix(add, executable):

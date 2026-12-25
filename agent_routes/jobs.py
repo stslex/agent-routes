@@ -794,10 +794,11 @@ async def execute(job, info):
     if "managed" in info:
         from . import coordination
 
-        coordination.verify(job.parent, info, tree=tree.resolve())
+        _, approved, _ = coordination.verify(job.parent, info, tree=tree.resolve())
         if _cancelled(job):
             raise asyncio.CancelledError
         emit.managed = True
+        emit.profile_skills = approved[int(job.name) - 1]["decision"].get("profile_skills", False)
     async with sandbox.launch(
         job, target, spec["level"], editable, emit, credentials=info["credentials"]
     ) as p:

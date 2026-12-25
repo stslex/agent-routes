@@ -151,6 +151,8 @@ struct WorkflowHistory {
 struct WorkflowRecipient: Codable, Equatable {
     var group = "shared"
     var model: String?
+    var profile_skills: Bool?
+    var keyring_account: String?
     var phases = ["investigate"]
     var preference = 0
     var mode = "inherit"

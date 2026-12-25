@@ -9,8 +9,11 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
+
+import yaml
 
 from agent_routes import (
     clients,
@@ -19,12 +22,55 @@ from agent_routes import (
     jobs,
     jsonc,
     linux_sandbox,
+    permissions,
+    sandbox,
     server,
     workspace,
 )
 
 
 class StreamTest(unittest.IsolatedAsyncioTestCase):
+    async def test_status_accepts_one_identity_and_never_echoes_the_response(self):
+        def process(output, status=0):
+            proc = Mock(wait=AsyncMock(return_value=status), communicate=AsyncMock(), returncode=status)
+            proc.stdout = asyncio.StreamReader(limit=2048)
+            proc.stdout.feed_data(output)
+            proc.stdout.feed_eof()
+            return proc
+
+        line = b"Signed in as Example+worker@example.invalid (Google AI Pro).\n"
+        expected = permissions.digest(["agy-login-v1", "example+worker@example.invalid"])
+        self.assertEqual(await sandbox.login_fingerprint(process(line)), expected)
+        for output, status in ((line, 1), (line * 2, 0), (b"unknown", 0), (b"x" * 2049, 0), (b"", 0)):
+            with self.assertRaises(permissions.PlanError) as caught:
+                await sandbox.login_fingerprint(process(output, status))
+            self.assertNotIn("example.invalid", str(caught.exception))
+        with (
+            patch.object(linux_sandbox, "binary", return_value="/tools/bwrap"),
+            patch.object(asyncio, "create_subprocess_exec", return_value=process(line)) as start,
+        ):
+            pin = await linux_sandbox._signed_in_account(["--share-net"], "/tools/agy")
+            self.assertEqual(pin, expected)
+            args = start.call_args.args
+            self.assertEqual(args[-3:], ("/tools/agy", "login", "--status"))
+            self.assertIn("--clearenv", args)
+            self.assertNotIn(workspace.PROJECT_ROOT, args)
+            self.assertNotIn("acp", args)
+
+    async def test_changed_linux_account_blocks_before_client_start(self):
+        target = config.Target(kind="agy", name="Example", model="model-a")
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(linux_sandbox, "binary", return_value="/tools/mock"),
+            patch.object(linux_sandbox, "antigravity", return_value=([], ["/tools/agy", "acp"])),
+            patch.object(linux_sandbox, "_signed_in_account", return_value="b" * 64),
+            patch.object(asyncio, "create_subprocess_exec") as start,
+            self.assertRaisesRegex(permissions.PlanError, "account changed"),
+        ):
+            async with linux_sandbox.launch(Path(tmp), target, "high", False, Mock(managed=True), credentials="a" * 64):
+                self.fail("unexpected launch")
+        start.assert_not_called()
+
     async def test_invalid_streams_are_sanitized(self):
         for early_exit in (True, False):
             proc = Mock()
@@ -216,6 +262,27 @@ class ClientTest(unittest.TestCase):
                     "demo", "high", "http://127.0.0.1:31789/v1", responses=responses
                 )
                 self.assertIs(profile["auxiliary"]["title_generation"]["enabled"], False)
+
+    def test_managed_hermes_mounts_only_approved_profile_skills_read_only(self):
+        target = config.Target(kind="hermes", name="Example", model="model-a", profile="example")
+        folder = self.home / ".hermes/profiles/example/skills"
+        folder.mkdir(parents=True)
+        for enabled in (False, True):
+            with (
+                self.subTest(enabled=enabled), ExitStack() as stack,
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(linux_sandbox, "binary", return_value="/tools/mock"),
+                patch.object(linux_sandbox.relay, "serve", return_value=nullcontext()),
+            ):
+                emit = Mock(managed=True, profile_skills=enabled)
+                mounts, _ = linux_sandbox.hermes(Path(tmp), stack, target, "high", None, emit)
+                settings = yaml.safe_load((Path(tmp) / "profile/config.yaml").read_text())
+                self.assertEqual("skills" in settings["platform_toolsets"]["acp"], enabled)
+                self.assertFalse(any(settings["memory"].values()))
+                self.assertNotIn(str(folder.parent), mounts)
+                self.assertEqual(str(folder) in mounts, enabled)
+                if enabled:
+                    self.assertEqual(mounts[mounts.index(str(folder)) - 1], "--ro-bind")
 
     def test_worker_settings_follow_backend_paths_and_endpoint(self):
         base = "http://127.0.0.1:31789/v1"

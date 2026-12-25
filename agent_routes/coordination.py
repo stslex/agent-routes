@@ -10,6 +10,7 @@ from pydantic import ConfigDict, Field, model_serializer, model_validator
 
 from . import (
     advice,
+    clients,
     config,
     delegation,
     discovery,
@@ -101,12 +102,19 @@ class Binding(config.Schema):
     preference: int = Field(default=0, ge=0, le=100)
     mode: Literal["inherit", "fixed", "choose"] = "inherit"
     levels: list[config.Level] = Field(default_factory=list)
+    profile_skills: bool = Field(default=False, strict=True)
+    keyring_account: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     @model_serializer(mode="wrap")
     def serialize(self, handler):
         row = handler(self)
         if self.model is None:
             row.pop("model", None)
+        # Preserve the consent digest of policies without either opt-in.
+        if not self.profile_skills:
+            row.pop("profile_skills", None)
+        if not self.keyring_account:
+            row.pop("keyring_account", None)
         return row
 
     @model_validator(mode="after")
@@ -215,7 +223,7 @@ def _bind_models(settings, project, policy, name, step, keys, chosen):
     dynamic = [k for k in keys if _delegated(settings, policy, route, step, k)]
     if set(dynamic) != chosen.keys():
         raise Error(f"Choose models only for delegated members {dynamic} from routes_capabilities.")
-    available = delegation.options(settings, project, dynamic)
+    available = delegation.options(settings, project, dynamic, workflow=True)
     efforts = {}
     for key in dynamic:
         if chosen[key] not in available[key]:
@@ -232,6 +240,8 @@ def destinations(settings, policy, graph, project, phase=None):
         for step in graph.nodes if graph else [None]:
             if step and (phase and step.phase != phase or not step.alternatives):
                 continue
+            if step and step.phase == "review" and not step.reviewers(route):
+                continue
             scoped = effective(settings, policy, name, step)
             for key in route.members:
                 binding = policy.targets.get(key)
@@ -243,7 +253,7 @@ def destinations(settings, policy, graph, project, phase=None):
                     yield name, key, scoped, step, None
                     continue
                 if key not in eligible:
-                    eligible.update(delegation.options(settings, project, [key]))
+                    eligible.update(delegation.options(settings, project, [key], workflow=True))
                 if not eligible[key]:
                     raise Error(f"{key} · Refresh the model list and check access in Projects.")
                 for model, levels in eligible[key].items():
@@ -291,9 +301,18 @@ def seal(settings, project, policy, *, resolved=None, labels=None, graph=None, a
             raise Error(f"{key} · {permissions.UNBOUND}")
         if pin in pins:
             continue
-        item = permissions.resolve(key, target)
-        if item.auth == "Antigravity sign-in (system keyring)":
-            raise Error(f"{pin} · Antigravity system sign-in cannot verify the account for workflows. Choose a verifiable integration.")
+        item = permissions.workflow_recipient(key, target)
+        binding = policy.targets[key]
+        if binding.profile_skills:
+            try:
+                clients.workflow_skills(target)
+            except ValueError as exc:
+                raise Error(f"{pin} · {exc}") from exc
+        if permissions.system_login(target):
+            if not binding.keyring_account:
+                raise Error(f"{pin} · Verify the Antigravity account in workflow policy before approval.")
+        elif binding.keyring_account:
+            raise Error(f"{pin} · Account verification requires Antigravity system sign-in.")
         reason = item.issue or permissions.denial(scoped, project, key, item)
         if not item.fingerprint or reason:
             reason = reason or "Unverified account. Coordination requires a verifiable recipient."
@@ -306,6 +325,10 @@ def seal(settings, project, policy, *, resolved=None, labels=None, graph=None, a
             resolved[pin] = item.fingerprint
         if labels is not None:
             labels[pin] = permissions.label(target, item)
+            if binding.profile_skills:
+                labels[pin] += " · Read-only profile skills"
+            if binding.keyring_account:
+                labels[pin] += " · Account checked before launch · " + binding.keyring_account[:12]
         pins[pin] = [item.fingerprint, target.model_dump()]
     for pin, levels in choices.items():
         pins[pin].append(levels)
@@ -411,6 +434,7 @@ def options(key, target, binding, default, host_levels=None):
         else:
             allowed = [v for v in allowed if v in host_levels]
     return {
+        **_access_flags(binding),
         **({"host_choice": True} if host_levels is not None else {}),
         "integration": key,
         "client": target.kind,
@@ -487,6 +511,15 @@ def capabilities(project, host, phase):
     }
 
 
+def _access_flags(binding):
+    flags = {}
+    if binding.profile_skills:
+        flags["profile_skills"] = True
+    if binding.keyring_account:
+        flags["account_check"] = "before_launch"
+    return flags
+
+
 def assignment(settings, policy, route, key, phase, requested, host_levels=None):
     binding = policy.targets.get(key)
     if not binding or phase not in binding.phases:
@@ -512,6 +545,7 @@ def assignment(settings, policy, route, key, phase, requested, host_levels=None)
         raise Error(f"{key} supports {row['supported']}.")
     target.check_effort({phase: level})
     return {
+        **_access_flags(binding),
         "integration": key,
         "group": binding.group,
         "requested": requested or binding.mode,
@@ -553,8 +587,10 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
         step = next((s for s in graph.nodes if s.id == node.task_id), None) if graph else None
         if phase == "review":
             if members is not None:
-                raise Error("Managed reviews require the full team. Omit members.")
-            keys = selected.members
+                raise Error("Managed reviews require the full approved team. Omit members.")
+            keys = step.reviewers(selected) if step else selected.members
+            if not keys:
+                raise Error("Choose a route matching the approved review team.")
         else:
             if not members or len(members) != 1:
                 raise Error("Choose exactly one allowed integration per result.")
@@ -568,11 +604,11 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
             phase == "investigate"
             or phase == "implement"
             and selected.review_policy != "always"
-            or not set(node.review_efforts) <= set(selected.members)
+            or not set(node.review_efforts) <= set(keys if phase == "review" else selected.members)
             or phase == "review"
             and node.effort
         ):
-            raise Error("Specify review efforts only for the full team and only once.")
+            raise Error("Specify review efforts only for the approved team and only once.")
         workers = [
             assignment(
                 settings,
@@ -600,6 +636,7 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
                 review_settings,
                 project,
                 [{"integration": w["integration"], "level": w["computed"]} for w in follow],
+                workflow=True,
             )
             verify_pins(review_settings, follow_recipients)
             selected_quota.update(follow_recipients)
@@ -614,7 +651,7 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
                 if levels:
                     choices[key] = levels
         specs, _ = jobs._assign(
-            settings, project, route, phase, tasks, False, members=members, prepare=False
+            settings, project, route, phase, tasks, False, members=keys, prepare=False
         )
         for spec, worker in zip(specs, workers, strict=True):
             if node.recipe:
@@ -626,8 +663,12 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
                 decision=worker,
                 brief={"outcome": node.outcome, "acceptance": node.acceptance, "reads": node.reads},
             )
-        recipients = permissions.assess(settings, project, specs, prepare=prepare)
+        recipients = permissions.assess(settings, project, specs, prepare=prepare, workflow=True)
         verify_pins(settings, recipients)
+        if prepare:
+            for key, recipient in recipients.items():
+                if account := policy.targets[key].keyring_account:
+                    recipient.credentials = account
         selected_quota.update(recipients)
         backend = sandbox.backend()
         if prepare and hasattr(backend, "preflight"):
@@ -1236,12 +1277,12 @@ def dry_run(project, host, graph, choices, accepted):
         for name in routes:
             route = settings.routes[name]
             scoped = effective(settings, policy, name, step)
-            if step.phase == "review" and not set(route.members) <= set(step.alternatives):
+            members = step.reviewers(route) if step.phase == "review" else [key]
+            if not members:
                 continue
-            members = route.members if step.phase == "review" else [key]
             try:
                 dynamic = [m for m in members if _delegated(settings, policy, route, step, m)]
-                available = delegation.options(settings, project, dynamic)
+                available = delegation.options(settings, project, dynamic, workflow=True)
                 for member in members:
                     binding = policy.targets[member]
                     if member in available:

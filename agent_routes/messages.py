@@ -13,6 +13,12 @@ _WORKER_ERRORS = (
         "integrations",
     ),
     (
+        ["antigravity account changed", "cannot verify the antigravity account"],
+        "Could not verify the Antigravity account",
+        "Check sign-in and verify the account again in workflow policy before approval.",
+        "integrations",
+    ),
+    (
         [
             "http 401",
             "invalid_api_key",
@@ -158,6 +164,7 @@ _ACTIONS = {
     "structure": "Could not check the workflow",
     "check": "Could not check the project plan",
     "review-policy": "Could not review project access",
+    "verify-account": "Could not verify the Antigravity account",
     "confirm-policy": "Could not approve project access",
     "library-install": "Could not install the command",
     "library-load": "Could not open the workflow",

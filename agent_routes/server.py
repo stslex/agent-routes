@@ -126,8 +126,9 @@ def routes_preview(
     For review omit base outside a Git root. Use base=":snapshot" with allow_all to
     review all filtered files in a Git root, including unchanged code.
     For locally authorized v1 pass one node and one task. Choose one member, or omit members
-    for full review. Use route coordinator for self/native reservations. For ordinary routes
-    choose one or more distinct integration IDs from routes_list in assignment order via members.
+    for the approved review team. Manual review nodes may specify a smaller team.
+    Mandatory review always uses the entire route. Use route coordinator for self/native reservations.
+    For ordinary routes choose one or more distinct integration IDs from routes_list in assignment order via members.
     Omit members for the full route. For a second opinion select one reviewer. For independent
     reads select several members and send one review or investigation goal. For alternative
     implementations use competing=true and one task with paths.
@@ -201,8 +202,9 @@ def routes_start(
     With allow_all, use an absolute code folder or project="" for task text only.
     For v1 supply node and stable request_id. Self/native register only. No automatic retries.
     Repeat members, choices, review_choices and all other routes_preview arguments plus its preview_id.
-    The ID is required for Allow all, explicit member selection and restricted projects. Omit members for
-    the full route. A focused check cannot replace a required full review. With explicit members
+    The ID is required for Allow all, explicit member selection and restricted projects. Omit members
+    for v1 review to keep its approved team, or for the full ordinary route. A focused check cannot
+    replace a required full review. With explicit members
     one investigation goal goes to each selected member. Otherwise assign tasks in the selected
     order (default route order), repeating round-robin. Give each task a short
     English title for the local monitor. Omit private details, paths and secrets. Implementation requires

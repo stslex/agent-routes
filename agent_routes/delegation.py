@@ -24,7 +24,7 @@ def levels(target, row):
     return values
 
 
-def options(settings, project, keys):
+def options(settings, project, keys, *, workflow=False):
     """Local only. Never accept arbitrary model IDs (which can select a provider)."""
     if not keys:
         return {}
@@ -43,7 +43,8 @@ def options(settings, project, keys):
             if permissions.denial(settings, project, key, target=target):
                 continue
             if settings.policy_for(project):
-                recipient = permissions.resolve(key, target)
+                resolver = permissions.workflow_recipient if workflow else permissions.resolve
+                recipient = resolver(key, target)
                 if permissions.denial(settings, project, key, recipient, target=target):
                     continue
             if allowed := levels(target, row):

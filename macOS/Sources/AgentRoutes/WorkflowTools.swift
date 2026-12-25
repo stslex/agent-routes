@@ -73,6 +73,35 @@ extension WorkflowView {
             }))
         }
         if let member = policy.targets[recipient] {
+            if member.profile_skills == true ||
+                (catalog.targets[recipient]?.kind == "hermes" && catalog.targets[recipient]?.usesCodex == false) {
+                Toggle(ui("Read-only profile skills"), isOn: Binding(get: {
+                    member.profile_skills == true
+                }, set: { enabled in
+                    var edited = member
+                    edited.profile_skills = enabled ? true : nil
+                    policy.set(recipient, recipient: edited)
+                }))
+                if member.profile_skills == true {
+                    Text(ui("Only this Hermes worker can read its profile skills. Skill contents may reach its model."))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if catalog.targets[recipient]?.google_login == true {
+                Button(ui("Verify Antigravity account")) {
+                    request("verify-account", ["integration": recipient])
+                }.disabled(busy)
+                Text(ui("Checks sign-in with Google without project files. Each launch checks the same account again."))
+                    .foregroundStyle(.secondary)
+            }
+            if let pin = member.keyring_account {
+                Text(ui("Account checked before launch") + " · " + String(pin.prefix(12)))
+                Button(ui("Clear account verification")) {
+                    var edited = member
+                    edited.keyring_account = nil
+                    policy.set(recipient, recipient: edited)
+                }
+            }
             checks(phases, binding(\.phases, []), label: uiLabel)
             TextField(ui("Budget group"), text: binding(\.group, "shared"))
                 .disabled(info?.budget == "ChatGPT account")
@@ -109,6 +138,10 @@ extension WorkflowView {
             let group = entry.group + " × \(value.groups[entry.group] ?? 0)"
             rows.append([key, entry.model ?? ui("route default"), phases, effort, group,
                          ui("Preference") + " \(entry.preference)"].joined(separator: " · "))
+            if entry.profile_skills == true { rows.append(ui("Read-only profile skills")) }
+            if let pin = entry.keyring_account {
+                rows.append(ui("Account checked before launch") + " · " + String(pin.prefix(12)))
+            }
         }
         return rows.joined(separator: "\n")
     }

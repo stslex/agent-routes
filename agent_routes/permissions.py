@@ -142,8 +142,8 @@ def resolve(key, target, *, prepare=False):
         elif kind == "agy":
             identity = recipient.destination = "Google"
             if target.google_login:
-                # The login marker and Keychain file cannot identify the
-                # active account. Never issue or accept a restricted pin for it.
+                # The login files alone never identify the active account.
+                # Ordinary restricted routes cannot rely on a workflow grant.
                 identity = None
                 recipient.auth = "Antigravity Google login"
                 recipient.budget = "Google account"
@@ -162,7 +162,7 @@ def resolve(key, target, *, prepare=False):
                 if not os.getenv("GEMINI_API_KEY"):
                     recipient.issue = (
                         "Gemini API mode needs GEMINI_API_KEY in the MCP host. "
-                        "Only unrestricted projects can use Google login in Integrations for agy acp."
+                        "Google login in restricted projects requires a verified workflow."
                     )
             else:
                 recipient.auth = "Antigravity sign-in (system keyring)"
@@ -219,6 +219,26 @@ def resolve(key, target, *, prepare=False):
     return recipient
 
 
+def system_login(target):
+    return target.kind == "agy" and (
+        sys.platform == "linux" and not target.google_login
+        or sys.platform == "darwin" and target.google_login
+    )
+
+
+def google_workflow_pin(key, target):
+    """Pin only the destination and auth mode. The workflow separately binds the account."""
+    return digest(["google-workflow-v1", key, target.kind, target.model, sys.platform])
+
+
+def workflow_recipient(key, target, **kwargs):
+    """Only policy checks and grant editors may use this workflow-only destination."""
+    item = resolve(key, target, **kwargs)
+    if target.google_login and system_login(target) and target.model:
+        item.fingerprint = google_workflow_pin(key, target)
+    return item
+
+
 def label(target, dest):
     parts = [target.name, target.model, dest.auth]
     if target.kind == "hermes" and not target.codex_login:
@@ -271,14 +291,11 @@ def recipients(settings, project=None):
                         continue
     result = {}
     for pin, (key, target) in choices.items():
-        dest = resolve(key, target)
+        dest = workflow_recipient(key, target)
         result[pin] = {
-            "label": label(target, dest),
+            "label": label(target, dest) + (" · Verified workflows only" if target.google_login else ""),
             "fingerprint": dest.fingerprint,
-            "issue": dest.issue or (
-                "Google login has no verifiable account ID for restricted access."
-                if target.google_login else ""
-            ),
+            "issue": dest.issue,
         }
     if policy:
         for key in policy.workers.keys() - result.keys():
@@ -360,7 +377,7 @@ def _variant_issue(key, target, level):
     return ""
 
 
-def assess(settings, project, specs, *, prepare=False):
+def assess(settings, project, specs, *, prepare=False, workflow=False):
     """Resolve each integration once per batch, using the same grants for preview and launch."""
     result = {}
     for spec in specs:
@@ -371,7 +388,8 @@ def assess(settings, project, specs, *, prepare=False):
         if blocked := denial(settings, project, key):
             result[key] = Recipient("Unknown", "Unknown", issue=blocked, denied=True)
             continue
-        item = resolve(key, target, prepare=prepare)
+        resolver = workflow_recipient if workflow else resolve
+        item = resolver(key, target, prepare=prepare)
         if blocked := denial(settings, project, key, item):
             item.issue = blocked
             item.denied = True

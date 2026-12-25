@@ -35,6 +35,10 @@ def _describe(policy):
             f"{key} · {b.model or 'route default'} · {', '.join(b.phases)} · {b.mode} {' / '.join(b.levels)} · "
             f"{b.group} × {policy.groups[b.group]} · preference {b.preference}"
         )
+        if b.profile_skills:
+            lines.append("Read-only profile skills")
+        if b.keyring_account:
+            lines.append(f"Account checked before launch · {b.keyring_account[:12]}")
     return "\n".join(lines)
 
 

@@ -1,5 +1,6 @@
 """Local management only. Never expose this dispatcher as an MCP tool."""
 
+import asyncio
 import json
 import re
 import shlex
@@ -22,6 +23,7 @@ from . import (
     quota,
     recipes,
     replacement,
+    sandbox,
 )
 
 NAME = "route-coordinator-v1"
@@ -377,6 +379,12 @@ def local(project, action, data, *, expected_host=None):
     settings = config.load().saved_grants()
     if project not in settings.projects:
         raise ValueError("Register the exact Git root under Projects first.")
+    if action == "verify-account":
+        key = data["integration"]
+        target = settings.targets.get(key)
+        if not target or not permissions.system_login(target):
+            raise ValueError("Account verification requires Antigravity system sign-in.")
+        return {"integration": key, "keyring_account": asyncio.run(sandbox.backend().verify_account())}
     if action == "import":
         return {"graph": process.Rebind.model_validate(data).graph(settings).model_dump(), "layout": {}}
     if action == "compare":
@@ -403,7 +411,7 @@ def local(project, action, data, *, expected_host=None):
             if (
                 not target
                 or target.model != worker["model"]
-                or permissions.denial(scoped, project, key, permissions.resolve(key, target))
+                or permissions.denial(scoped, project, key, permissions.workflow_recipient(key, target))
                 or models.evidence(key, target)[2] != "listed"
                 or worker["decision"]["sent"] != left["computed"]
             ):
@@ -431,9 +439,9 @@ def local(project, action, data, *, expected_host=None):
         rows = []
         listings = models.catalog(settings)
         for key, target in settings.targets.items():
-            dest = permissions.resolve(key, target)
+            dest = permissions.workflow_recipient(key, target)
             issue = permissions.denial(settings, project, key, dest) or dest.issue
-            if not issue and (not dest.fingerprint or dest.auth == "Antigravity sign-in (system keyring)"):
+            if not issue and not dest.fingerprint:
                 issue = "Unverified account. Coordination requires a verifiable recipient."
             if not target.model and key in approved:
                 dest = approved[key]
@@ -516,6 +524,7 @@ def cli(parser):
             "export",
             "catalog",
             "quota-refresh",
+            "verify-account",
             "refresh",
             "recipes",
             "recipe",

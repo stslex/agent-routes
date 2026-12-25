@@ -9,10 +9,94 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
-from agent_routes import acp, config, jobs, mac_sandbox, relay
+import yaml
+
+from agent_routes import acp, config, jobs, mac_sandbox, permissions, relay
+
+
+class WorkflowSandbox(unittest.IsolatedAsyncioTestCase):
+    """Inspect macOS sandbox arguments on either CI platform. No real CLI or Keychain."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory
+        self.home = Path(self.enterContext(temp())).resolve()
+        self.job = self.home / "job"
+        (self.job / "workspace").mkdir(parents=True)
+        self.enterContext(patch.object(config, "HOME", self.home))
+        self.enterContext(patch.object(sys, "platform", "darwin"))
+        self.enterContext(patch.object(tempfile, "TemporaryDirectory", side_effect=lambda **kw: temp(dir=self.home)))
+
+    async def test_status_uses_signed_binary_in_an_empty_directory_and_rechecks_at_launch(self):
+        @asynccontextmanager
+        async def capture(args, env, cwd, **kwargs):
+            self.assertTrue(kwargs["login_status"])
+            self.assertEqual(args[-3:], ["/example/agy", "login", "--status"])
+            policy = args[args.index("-p") + 1]
+            self.assertIn("com.apple.SecurityServer", policy)
+            self.assertNotIn("network-inbound", policy)
+            self.assertEqual(list(cwd.iterdir()), [])
+            self.assertNotIn(str(self.job), str(args))
+            self.assertNotIn("GEMINI_API_KEY", env)
+            self.assertNotIn("acp", args)
+            proc = Mock(wait=AsyncMock(return_value=0))
+            proc.stdout = asyncio.StreamReader()
+            proc.stdout.feed_data(b"Signed in as user@example.invalid.\n")
+            proc.stdout.feed_eof()
+            yield proc
+
+        target = config.Target(name="Worker", kind="agy", model="model-a", google_login=True)
+        with (
+            patch.dict(os.environ, GEMINI_API_KEY="fixture"),
+            patch.object(mac_sandbox.discovery, "binary", return_value="/example/agy"),
+            patch.object(mac_sandbox, "google_paths", return_value=(self.home / "scope", self.home / "login")),
+            patch.object(mac_sandbox, "guarded", capture),
+            patch.object(mac_sandbox, "verify_antigravity") as signed,
+        ):
+            pin = await mac_sandbox.verify_account()
+            self.assertEqual(pin, permissions.digest(["agy-login-v1", "user@example.invalid"]))
+            signed.assert_called_once_with("/example/agy")
+            with self.assertRaisesRegex(permissions.PlanError, "account changed"):
+                async with mac_sandbox.launch(
+                    self.job, target, "high", False, Mock(managed=True), credentials="a" * 64
+                ):
+                    self.fail("unexpected launch")
+            self.assertEqual(signed.call_count, 2)
+            signed.side_effect = ValueError("signature rejected")
+            with self.assertRaisesRegex(ValueError, "signature rejected"):
+                await mac_sandbox.verify_account()
+
+    async def test_only_the_selected_hermes_profile_skills_are_readable(self):
+        skills = self.home / ".hermes/profiles/example/skills"
+        skills.mkdir(parents=True)
+        target = config.Target(kind="hermes", name="Example", profile="example", model="model-a")
+
+        @asynccontextmanager
+        async def capture(args, env, cwd):
+            profile = Path(env["HOME"]) / ".hermes/profiles/work"
+            settings = yaml.safe_load((profile / "config.yaml").read_text())
+            self.assertFalse(any(settings["memory"].values()))
+            policy = args[args.index("-p") + 1]
+            for arg in args[:args.index("-p")]:
+                name, value = arg.removeprefix("-D").split("=", 1)
+                if value == str(skills.parent):
+                    self.assertNotIn(f'(subpath (param "{name}"))', policy)
+            yield ("skills" in settings["platform_toolsets"]["acp"], (profile / "skills").is_symlink(),
+                   any(str(skills) in a for a in args))
+
+        with (
+            patch.object(mac_sandbox.discovery, "binary", return_value="/example/hermes"),
+            patch.object(mac_sandbox, "guarded", capture),
+            patch.object(relay, "local", return_value=nullcontext(1234)),
+            patch.dict(os.environ, {}, clear=True),
+        ):
+            for enabled in (True, False):
+                emit = Mock(managed=True, profile_skills=enabled)
+                async with mac_sandbox.launch(self.job, target, "high", False, emit) as flags:
+                    self.assertEqual(flags, (enabled, enabled, enabled))
 
 
 class MacWorkers(unittest.TestCase):

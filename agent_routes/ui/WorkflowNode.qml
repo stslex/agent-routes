@@ -179,7 +179,7 @@ ColumnLayout {
                 Rectangle { height: 1; Layout.fillWidth: true; color: Skin.hair }
                 Heading { text: Skin.t("Route candidates") + "   " + (panel.node?.alternatives.length ?? 0) }
                 WorkNote {
-                    text: panel.node?.phase === "review" ? Skin.t("Review uses the full route team.") :
+                    text: panel.node?.phase === "review" ? Skin.t("Choose reviewers for manual review. Mandatory review requires the full route.") :
                           Skin.t("Choose a model to add an alternative. One agent runs this step.")
                 }
                 WorkNote {

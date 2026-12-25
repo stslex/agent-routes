@@ -163,7 +163,7 @@ def _plan(settings, pick):
                     targets[pin] = settings.targets[key].with_model(model)
                 except ValueError:
                     continue
-    items = {k: permissions.resolve(k.partition("@")[0], t) for k, t in targets.items()}
+    items = {k: permissions.workflow_recipient(k.partition("@")[0], t) for k, t in targets.items()}
     problems = {k: _problem(targets[k], item) for k, item in items.items()}
     if pick.group:
         saved = settings.grant_groups.get(pick.group)
@@ -219,6 +219,8 @@ def _plan(settings, pick):
             label,
             f"budget {item.budget}",
         ]
+        if target.google_login:
+            detail.append("Verified workflows only")
         if item.network:
             detail.append(item.local_network)
         if target.kind == "hermes":

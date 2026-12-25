@@ -72,7 +72,7 @@ C.ScrollView {
                             const choices=options ? Object.keys(options).map(m=>m+" ("+options[m].map(v=>Skin.label(v)).join(", ")+")") : []
                             return k+" · "+(options ? Skin.t("Host choice")+" · "+choices.join(", ") : step.result.models?.[k] || Skin.t("Unknown"))
                         }).join("\n") :
-                            Skin.t("Review candidates select a route with its full team.")
+                            Skin.t("Choose reviewers for manual review. Mandatory review requires the full route.")
                     }
                     WorkNote {visible:!!step.result?.quota; text:Skin.t(step.result?.quota?.label || "")}
                     WorkChecks {

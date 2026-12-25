@@ -1161,6 +1161,58 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(graph()["nodes"][-1]["owners"], ["self", "route"])
         editor.close()
 
+    def test_workflow_worker_access_stays_in_draft(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+
+        from agent_routes import coordination, linux_sandbox
+
+        root = str(self.home)
+        self.panel.settings.projects[root] = True
+        self.panel.settings.targets = {
+            "writer": config.Target(kind="hermes", name="Writer", model="model-a", profile="example"),
+            "reader": config.Target(kind="agy", name="Reader", model="model-b"),
+        }
+        self.panel.settings.routes = {"pair": config.Route(name="Example", members=["writer", "reader"])}
+        config.save(self.panel.settings)
+        self.panel.catalogChanged.emit()
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        content = editor.property("contentItem")
+
+        def press(name):
+            QTest.qWait(40)
+            item = self.find_item("workflow-" + name, content)
+            self.assertTrue(item and item.isVisible(), name)
+            item.clicked.emit()
+            QTest.qWait(40)
+
+        def targets():
+            return self.qml_value(editor, "policy")["targets"]
+
+        press("new")
+        press("tab-2")
+        self.find_item("workflow-access-project", content).activated.emit(1)
+        press("target-writer")
+        press("include")
+        press("profile-skills")
+        self.assertTrue(targets()["writer"]["profile_skills"])
+        press("target-reader")
+        press("include")
+        self.assertFalse(self.find_item("workflow-profile-skills", content).isVisible())
+        with patch.object(linux_sandbox, "verify_account", return_value="a" * 64) as status:
+            press("verify-account")
+            for _ in range(100):
+                if not editor.property("working"):
+                    break
+                QTest.qWait(15)
+            status.assert_awaited_once()
+        self.assertEqual(targets()["reader"]["keyring_account"], "a" * 64)
+        self.assertNotIn("keyring_account", targets()["writer"])
+        self.assertNotIn("profile_skills", targets()["reader"])
+        self.assertFalse(coordination.path(root).exists())
+        editor.close()
+
     def test_workflow_host_selection_preview_reopen_and_instructions(self):
         from PySide6.QtCore import QObject
         from PySide6.QtTest import QTest

@@ -168,7 +168,7 @@ extension WorkflowView {
             Spacer()
             Text(node.alternatives.count.formatted()).monospacedDigit()
         }
-        hint(node.phase == "review" ? "Review uses the full route team." :
+        hint(node.phase == "review" ? "Choose reviewers for manual review. Mandatory review requires the full route." :
             "Choose a model to add an alternative. One agent runs this step.")
         if node.owners.contains("route") && node.alternatives.isEmpty { hint("Select at least one integration.") }
         ForEach(Array(Set(targets + node.alternatives)).sorted(), id: \.self) { key in integration(key, node) }

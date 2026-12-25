@@ -26,6 +26,14 @@ class Step(config.Schema):
     reviews: config.Slug | None = None
     optional: bool = False
 
+    def reviewers(self, route):
+        """Only an approved manual review node can narrow the team. Keep route order."""
+        if set(route.members) <= set(self.alternatives):
+            return route.members
+        if route.review_policy == "manual" and set(self.alternatives) <= set(route.members):
+            return [key for key in route.members if key in self.alternatives]
+        return []
+
     @model_serializer(mode="wrap")
     def serialize(self, handler):
         row = handler(self)
@@ -150,9 +158,9 @@ class Graph(config.Schema):
                 if (
                     not routes
                     or n.phase == "review"
-                    and not any(set(route.members) <= set(n.alternatives) for route in routes)
+                    and not any(n.reviewers(route) for route in routes)
                 ):
-                    raise permissions.PlanError(f"Node · {n.id} · {key} · Choose an approved route and include the full team for review.")
+                    raise permissions.PlanError(f"Node · {n.id} · {key} · Choose an approved route. Mandatory review requires the full team.")
                 for route in routes:
                     if (
                         n.phase != "implement"

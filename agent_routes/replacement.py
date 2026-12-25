@@ -104,15 +104,16 @@ def _reviews(graph, view, row, policy, settings, db):
             costs[key] = 0
             continue
         # A required review without an attempt must still fit. Use the
-        # pinned route or cover the largest eligible full team.
+        # pinned route or cover the largest eligible review team.
         routes = [row["route"]] if row["follow_up"] else policy.routes
-        counts = [
-            len(settings.routes[r].members)
-            for r in routes
-            if not step or set(settings.routes[r].members) <= set(step.alternatives)
-        ]
+        counts = []
+        for name in routes:
+            route = settings.routes[name]
+            team = step.reviewers(route) if step else route.members
+            if team:
+                counts.append(len(team))
         if not counts:
-            raise PlanError("No approved full team for required review " + key)
+            raise PlanError("No approved team for required review " + key)
         costs[key] = max(counts)
     return related, costs
 

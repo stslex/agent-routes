@@ -233,7 +233,7 @@ class Panel(QMainWindow):
 
     @Slot(str, str, str)
     def coordinateAsync(self, project, operation, payload):
-        if operation not in ("delivery-panel", "quota-refresh"):
+        if operation not in ("delivery-panel", "quota-refresh", "verify-account"):
             return
 
         def run():

@@ -168,7 +168,27 @@ def hermes_profile_skills():
     return sys.platform != "darwin" or os.getenv("AGENT_ROUTES_NO_PROFILE_SKILLS") != "1"
 
 
-def hermes_settings(model_id, level, base, *, responses=False):
+def workflow_skills(target):
+    """Resolve only a named profile's skills directory, never the surrounding profile."""
+    if target.kind != "hermes" or target.codex_login or not hermes_profile_skills():
+        raise ValueError("Profile skills require a Hermes profile with skills enabled.")
+    folder = discovery.hermes_profile(config.HOME, target.profile) / "skills"
+    try:
+        if folder.is_dir() and folder.resolve(strict=True) == folder:
+            return folder
+    except (OSError, RuntimeError):
+        pass
+    raise ValueError("Check the Hermes profile skills folder. It must exist and cannot be a symlink.")
+
+
+def worker_skills(target, emit):
+    """Managed access comes only from the supervisor's revalidated decision."""
+    if getattr(emit, "managed", False) is True:
+        return workflow_skills(target) if getattr(emit, "profile_skills", False) is True else None
+    return discovery.hermes_profile(config.HOME, target.profile) / "skills"
+
+
+def hermes_settings(model_id, level, base, *, responses=False, skills=True):
     model = {"provider": "route", "default": model_id, "base_url": base}
     source = {
         "name": "route",
@@ -185,7 +205,7 @@ def hermes_settings(model_id, level, base, *, responses=False):
         # A disposable ACP session needs no paid title request after its final answer.
         "auxiliary": {"title_generation": {"enabled": False}},
         "platform_toolsets": {
-            "acp": ["file", "skills", "no_mcp"] if hermes_profile_skills() else ["file", "no_mcp"]
+            "acp": ["file", "skills", "no_mcp"] if skills and hermes_profile_skills() else ["file", "no_mcp"]
         },
         "memory": {"memory_enabled": False, "user_profile_enabled": False},
     }

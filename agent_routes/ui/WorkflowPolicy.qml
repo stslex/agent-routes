@@ -30,7 +30,7 @@ RowLayout {
             else delete d.targets[target]
         } else if(key==="limit") d.groups[b.group]=value
         else {
-            if(key==="model" && !value) delete b.model
+            if(["model","profile_skills","keyring_account"].includes(key) && !value) delete b[key]
             else b[key]=value
             if(key==="mode") b.levels=[]
         }
@@ -57,6 +57,8 @@ RowLayout {
             rows.push([key, entry.model || Skin.t("route default"), entry.phases.map(k => Skin.label(k)).join(", "),
                 [entry.mode, ...entry.levels].map(k => Skin.label(k)).join(" / "),
                 entry.group + " × " + value.groups[entry.group], Skin.t("Preference") + " " + entry.preference].join(" · "))
+            if(entry.profile_skills) rows.push(Skin.t("Read-only profile skills"))
+            if(entry.keyring_account) rows.push(Skin.t("Account checked before launch")+" · "+entry.keyring_account.slice(0,12))
         }
         return rows.join("\n")
     }
@@ -224,6 +226,35 @@ RowLayout {
                     }
                     ColumnLayout {
                         visible:!!page.binding; Layout.fillWidth:true; spacing:8
+                        WorkChecks {
+                            objectName:"workflow-profile"
+                            visible:!!page.binding?.profile_skills ||
+                                    (page.info?.client==="hermes" && !page.view.app.cfg.targets[page.target]?.codex_login)
+                            options:["skills"]; label:k=>Skin.t("Read-only profile skills")
+                            values:page.binding?.profile_skills ? ["skills"] : []
+                            onPicked:k=>page.bind("profile_skills",!page.binding.profile_skills)
+                        }
+                        WorkNote {
+                            visible:!!page.binding?.profile_skills
+                            text:Skin.t("Only this Hermes worker can read its profile skills. Skill contents may reach its model.")
+                        }
+                        Button {
+                            objectName:"workflow-verify-account"
+                            visible:page.info?.client==="agy"
+                            enabled:!page.view.working
+                            text:Skin.t("Verify Antigravity account")
+                            onClicked:page.view.startOperation("verify-account",{integration:page.target})
+                        }
+                        WorkNote {
+                            visible:page.info?.client==="agy"
+                            text:Skin.t("Checks sign-in with Google without project files. Each launch checks the same account again.")+
+                                (page.binding?.keyring_account ? "\n"+page.binding.keyring_account.slice(0,12) : "")
+                        }
+                        Button {
+                            visible:!!page.binding?.keyring_account
+                            text:Skin.t("Clear account verification")
+                            onClicked:page.bind("keyring_account",null)
+                        }
                         WorkNote {text:Skin.t("Phases")}
                         WorkChecks {
                             label:k=>Skin.label(k); options:page.view.phases; values:page.binding?.phases || []

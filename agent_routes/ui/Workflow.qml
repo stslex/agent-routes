@@ -188,11 +188,14 @@ C.Popup {
         edit(d)
     }
     property bool working:false
+    property var verifyingPolicy: null
     signal deliveryReady(var value)
     function startOperation(op, body) {
         if(working) return
         working=true
-        report(Skin.t(op==="quota-refresh" ? "Reading Codex quota…" : "Checking current inputs…"))
+        verifyingPolicy = op==="verify-account" ? policy : null
+        report(Skin.t(op==="verify-account" ? "Checking Antigravity sign-in…" :
+                      op==="quota-refresh" ? "Reading Codex quota…" : "Checking current inputs…"))
         app.bridge.coordinateAsync(root,op,JSON.stringify(body))
     }
     Connections {
@@ -206,7 +209,17 @@ C.Popup {
                 return
             }
             const result=JSON.parse(response.value)
-            if(operation==="delivery-panel") {
+            if(operation==="verify-account") {
+                if(view.policy!==view.verifyingPolicy || !view.policy?.targets[result.integration]) {
+                    view.report(Skin.t("Policy changed. Verify the account again."), true)
+                    return
+                }
+                const next=view.clone(view.policy)
+                next.targets[result.integration].keyring_account=result.keyring_account
+                view.inspection=null
+                view.policy=next
+                view.report(Skin.t("Account verified. Review changes before approval."))
+            } else if(operation==="delivery-panel") {
                 view.deliveryReady(result)
                 view.report(Skin.t("Checked locally"))
             } else {

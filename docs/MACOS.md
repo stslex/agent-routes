@@ -73,7 +73,7 @@ Install the [standalone CLI](https://formulae.brew.sh/cask/antigravity-cli) with
 
 Google login is opt-in. The app verifies the Google signature of the native CLI before launching it. The CLI can run Apple's `/usr/bin/security` to use the login keychain. Inside the worker sandbox only this tool can read the entire encrypted `login.keychain-db` file. macOS controls access to individual items. The sandbox cannot restrict the tool to a single Google entry. Only use this mode with a trusted CLI. Agent Routes passes no API key in this mode and does not copy the keychain. If login fails, check `agy login --status` and unlock the login keychain.
 
-The CLI login marker and keychain file cannot establish which Google account is active. Agent Routes therefore refuses to pin that login for restricted projects or reuse it for a worker retry. Keep existing project restrictions in place. A fresh request requires a new review of the account and its quota.
+The CLI login marker and Keychain file cannot establish which Google account is active. In a restricted project, grant the exact destination in **Projects** and use [Verify Antigravity account](COORDINATION.md#worker-access-in-workflow-policy) in **Workflows → Policy**. The signed CLI checks Google sign-in in an empty sandbox and repeats the check before each managed launch. The project grant alone cannot authorize ordinary Google login in a restricted project. Ordinary retries with Google login remain unavailable.
 
 Existing integrations without Google login retain **Gemini API key** mode. Provide `GEMINI_API_KEY` to the MCP server through the host environment. API charges may apply. This mode does not enable the Keychain helper. The worker never switches authentication modes automatically.
 

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import yaml
 
-from . import clients, config, discovery, relay, workspace
+from . import clients, config, discovery, relay, sandbox, workspace
 
 REQUIRED_TOOLS = ("sandbox-exec",)
 SANDBOX = "/usr/bin/sandbox-exec"
@@ -99,6 +99,7 @@ def profile(
     codex_preferences=False,
     antigravity=False,
     google_login=False,
+    login_status=False,
 ):
     # Parameters are data, never interpolated Scheme. Do not mount the job store or user home.
     params = []
@@ -138,7 +139,7 @@ def profile(
 (allow file-write* {private} {source if editable else ""} (literal "/dev/null"))
 (allow file-ioctl (literal "/dev/null"))
 """
-    if antigravity:
+    if antigravity and not login_status:
         # ACP starts an embedded language server on an ephemeral loopback port.
         policy += '(allow network-bind network-inbound (local tcp "localhost:*"))\n'
     if google_login:
@@ -307,7 +308,7 @@ def file_tools(project, editable):
 
 
 @asynccontextmanager
-async def guarded(arguments, env, cwd):
+async def guarded(arguments, env, cwd, *, login_status=False):
     entry = (
         ["_guard"]
         if getattr(sys, "frozen", False)
@@ -321,17 +322,50 @@ async def guarded(arguments, env, cwd):
         env=env,
         cwd=cwd,
         start_new_session=True,
-        stdin=asyncio.subprocess.PIPE,
+        stdin=asyncio.subprocess.DEVNULL if login_status else asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
-        limit=32 * 1024**2,
+        limit=sandbox.LOGIN_STATUS_LIMIT if login_status else 32 * 1024**2,
     )
     try:
         yield proc
     finally:
         with suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
-        await proc.wait()
+        if login_status:
+            # Drain a rejected oversized response so a paused pipe cannot block wait().
+            await proc.communicate()
+        else:
+            await proc.wait()
+
+
+async def _signed_in_account(exe):
+    """Use the verified CLI and login Keychain helper without access to the project."""
+    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix=workspace.MAC_WORKER_PREFIX) as temp:
+        root = Path(temp)
+        home, cwd = root / "home", root / "empty"
+        home.mkdir(mode=0o700)
+        cwd.mkdir(mode=0o700)
+        env = {
+            "HOME": str(config.HOME),  # security locates the login keychain relative to HOME
+            "TMPDIR": str(home),
+            "LANG": "en_US.UTF-8",
+            "USER": "worker",
+            "PATH": "/usr/bin:/bin",
+            "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+        }
+        policy = profile(home, cwd, exe, False, antigravity=True, google_login=True, login_status=True)
+        async with guarded([*policy, exe, "login", "--status"], env, cwd, login_status=True) as proc:
+            return await sandbox.login_fingerprint(proc)
+
+
+async def verify_account():
+    exe = antigravity_binary(discovery.binary("agy"))
+    try:
+        await asyncio.to_thread(verify_antigravity, exe)
+    except subprocess.TimeoutExpired:
+        raise ValueError("Antigravity signature verification timed out.") from None
+    return await _signed_in_account(exe)
 
 
 @asynccontextmanager
@@ -398,6 +432,8 @@ async def launch(job, target, level, editable, emit, *, credentials=None):
             args = clients.ANTIGRAVITY_ARGS
             if target.google_login:
                 await asyncio.to_thread(verify_antigravity, exe)
+                if getattr(emit, "managed", False) is True:
+                    sandbox.require_account(await _signed_in_account(exe), credentials)
                 # security locates the login keychain relative to HOME.
                 # Keep agy state and history inside the disposable job.
                 env["HOME"] = str(config.HOME)
@@ -428,8 +464,10 @@ async def launch(job, target, level, editable, emit, *, credentials=None):
             if kind == "hermes":
                 env["ROUTE_KEY"] = key
                 settings = home / ".hermes/profiles/work/config.yaml"
+                skills = clients.worker_skills(target, emit)
                 generated = clients.hermes_settings(
-                    model, level, base, responses=isinstance(credentials, relay.OpenAIResponses)
+                    model, level, base, responses=isinstance(credentials, relay.OpenAIResponses),
+                    skills=skills is not None,
                 )
                 if target.codex_login:
                     generated["model"]["provider"] = "openai-codex"
@@ -444,9 +482,8 @@ async def launch(job, target, level, editable, emit, *, credentials=None):
                     )
                     immutable.append(auth)
                 config.atomic(settings, yaml.safe_dump(generated))
-                skills = original / "skills"
                 if (
-                    getattr(emit, "managed", False) is not True
+                    skills is not None
                     and clients.hermes_profile_skills()
                     and not target.codex_login
                     and skills.is_dir()

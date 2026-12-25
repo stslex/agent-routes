@@ -499,7 +499,7 @@ private struct Editor: View {
                         Text(ui(Integration.AntigravityLogin.geminiAPIKey.rawValue)).tag(Integration.AntigravityLogin.geminiAPIKey)
                     }
                     if target.antigravityLogin == .google {
-                        editorNote("Local sign-in files establish credential presence only. Google login is unavailable for restricted projects and worker retries.")
+                        editorNote("Restricted projects require a verified workflow for Google login. Retrying ordinary workers is unavailable.")
                         editorNote("Run agy login in Terminal. Apple’s security tool can read the encrypted login keychain and request other items subject to macOS access controls.")
                     } else {
                         editorNote("Set GEMINI_API_KEY in the MCP server environment. API charges may apply.")

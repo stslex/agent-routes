@@ -139,6 +139,7 @@ import SwiftUI
             return
         }
         let project = self.project
+        let originalPolicy = policy
         let global = action.hasPrefix("library-") || ["demo", "transfer", "export", "structure"].contains(action)
         busy = true
         failed = false
@@ -221,6 +222,21 @@ import SwiftUI
                 case "delivery-panel":
                     delivery = try decoder.decode(DeliverySummary.self, from: data)
                     output = ui("Checked locally")
+                case "verify-account":
+                    struct Verification: Decodable { let integration, keyring_account: String }
+                    let result = try decoder.decode(Verification.self, from: data)
+                    let key = result.integration
+                    guard self.project == project, policy == originalPolicy,
+                          key == (args["integration"] as? String), catalog.targets[key]?.google_login == true,
+                          var member = policy.targets[key] else {
+                        failed = true
+                        output = ui("Policy changed. Verify the account again.")
+                        return
+                    }
+                    member.keyring_account = result.keyring_account
+                    policy.set(key, recipient: member)
+                    inspection = nil
+                    output = ui("Account verified. Review changes before approval.")
                 case "quota-refresh":
                     let result = try decoder.decode(WorkflowQuota.self, from: data)
                     try await loadOverview(reset: false, project: project, session: session)

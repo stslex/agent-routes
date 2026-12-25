@@ -68,7 +68,7 @@ In **Integrations**, configure the following workers. The project grants below a
 | --- | --- |
 | Hermes | For a paid API, select the configured Hermes profile (`default` for the main profile). On macOS, **Use Codex CLI login** shares ChatGPT quota with Codex. Both OpenAI modes require **Codex · OpenAI**. [Compare logins](docs/MACOS.md#run-codex-and-hermes-together) |
 | Codex | Reuse the worker from the first review. The host can keep coordinating while the worker runs. |
-| Antigravity | Install `agy` and enable **Antigravity** for this project. Linux uses the desktop keyring. On Mac choose **Google login (agy)** for `agy acp` with your Google account. Google login requires an unrestricted project. The separate Gemini API key option also uses ACP. [Login and project restrictions](docs/MACOS.md#antigravity-with-google-sign-in) |
+| Antigravity | Install `agy` and enable **Antigravity** for this project. Linux uses the desktop keyring. On Mac choose **Google login (agy)** for `agy acp` with your Google account. In restricted projects, Mac Google login requires a [verified workflow](docs/COORDINATION.md#worker-access-in-workflow-policy). The separate Gemini API key option also uses ACP. [Login and project restrictions](docs/MACOS.md#antigravity-with-google-sign-in) |
 
 In **Routes**, create `review-trio`. Add Hermes, Codex and Antigravity in that order. Set **Concurrent worker limit** (Linux **Max concurrent workers**) to **2** and review mode to **Independent**. Enable, save, sync and open a fresh chat.
 

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -239,6 +240,162 @@ class CoordinationTest(CoordinationFixture):
         process.save(self.project, graph, {})
         with self.assertRaisesRegex(ValueError, "consent"):
             self.preview()
+
+    def test_manual_review_uses_only_the_approved_reviewers(self):
+        from types import SimpleNamespace
+
+        from agent_routes import process, replacement
+
+        self.policy.routes = ["team"]
+        self.policy.targets["one"].phases = ["implement"]
+        self.policy.targets["two"].phases = ["review"]
+        self.policy.graph = "plan"
+        build = process.Step(
+            id="research", phase="implement", owners=["route"], alternatives=["one"],
+            outcome=self.node.outcome, acceptance=self.node.acceptance, writes=["tracked"],
+        )
+        check = process.Step(
+            id="check", phase="review", owners=["route"], alternatives=["two"],
+            outcome="Check the change", acceptance=self.node.acceptance,
+            requires=["research"], reviews="research",
+        )
+        graph = process.Graph(version=1, id="plan", nodes=[build, check])
+        route = self.settings.routes["team"]
+        route.review_policy = "always"
+        self.assertFalse(check.reviewers(route))
+        with self.assertRaisesRegex(ValueError, "full team"):
+            graph.check(self.settings, self.policy)
+        route.review_policy = "manual"
+        process.save(self.project, graph, {})
+        co.approve(self.project, self.policy)
+        dry = co.dry_run(self.project, "codex", graph, {"check": "two"}, ["research"])
+        self.assertEqual(dry["nodes"][1]["members"], ["two"])
+        # A manual replacement before the first review needs one remaining call.
+        _, costs = replacement._reviews(
+            graph, SimpleNamespace(latest={}), {"task": build.id, "follow_up": []},
+            self.policy, self.settings, {"revisions": []},
+        )
+        self.assertEqual(costs, {"check": 1})
+        self.args.update(node=self.node.model_copy(update={"writes": ["tracked"]}),
+                         tasks=[jobs.Task(goal="private task", paths=["tracked"])], phase="implement")
+        handle = self.start()
+        self.assertEqual(self.work(handle)["state"], "done")
+        self.file.write_text("after\n")
+        server.routes_decide(self.project, handle["id"], 1, "route", "accepted")
+        node = self.node.model_copy(update={
+            "task_id": check.id, "requires": check.requires, "reviews": check.reviews, "outcome": check.outcome,
+        })
+        self.args.update(node=node, phase="review", members=["two"], tasks=[jobs.Task(goal="private task")])
+        with self.assertRaisesRegex(server.ManagedRefusal, "Omit members"):
+            self.preview()
+        self.args["members"] = None
+        plan = server.routes_preview(**self.args)
+        self.assertEqual([w["integration"] for w in plan["workers"]], ["two"])
+        handle = self.start(key="check")
+        self.assertEqual(self.work(handle)["state"], "done")
+        server.routes_decide(self.project, handle["id"], 1, "route", "accepted")
+        self.assertEqual(self.started, ["fixture-one", "fixture-two"])
+
+    def test_profile_skills_are_local_per_integration_and_part_of_consent(self):
+        from agent_routes import discovery
+
+        member = self.policy.targets["one"]
+        self.assertNotIn("profile_skills", member.model_dump())
+        self.assertNotIn("keyring_account", member.model_dump())
+        member.profile_skills = True
+        with self.assertRaisesRegex(ValueError, "Hermes profile"):
+            co.approve(self.project, self.policy)
+        target = config.Target(kind="hermes", name="Example", profile="example", model="model-a")
+        self.settings.targets["one"] = target
+        config.save(self.settings)
+        profile = discovery.hermes_profile(self.home, target.profile)
+        profile.mkdir(parents=True)
+        (profile / "config.yaml").write_text("""
+model: {provider: custom:test, default: model-a}
+providers:
+  test: {base_url: "https://example.invalid/v1", key_env: TEST_KEY}
+""")
+        (profile / ".env").write_text("TEST_KEY=fixture-only\n")
+        skills = profile / "skills"
+        skills.symlink_to(self.home, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            co.approve(self.project, self.policy)
+        skills.unlink()
+        skills.mkdir()
+        (skills / "SKILL.md").write_text("private skill contents")
+        with patch.object(discovery, "which", side_effect=lambda n: sys.executable if n == "hermes" else shutil.which(n)):
+            co.approve(self.project, self.policy)
+            plan = server.routes_preview(**self.args)
+            self.assertTrue(plan["workers"][0]["profile_skills"])
+            self.assertNotIn("private skill contents", str(plan))
+            rows = server.routes_capabilities(self.project, "investigate")["destinations"]
+            self.assertTrue(all(r.get("profile_skills", False) == (r["integration"] == "one") for r in rows))
+            with (
+                patch.object(sys, "platform", "darwin"),
+                patch.dict(os.environ, AGENT_ROUTES_NO_PROFILE_SKILLS="1"),
+                self.assertRaisesRegex(ValueError, "skills enabled"),
+            ):
+                co.seal(self.settings, self.project, self.policy)
+            member.profile_skills = False
+            co.approve(self.project, self.policy)
+            self.assertNotEqual(plan["preview_id"], self.preview())
+            self.assertNotIn("profile_skills", server.routes_preview(**self.args)["workers"][0])
+        self.launch.assert_not_called()
+
+    def test_system_sign_in_requires_explicit_pinning_on_both_platforms(self):
+        from agent_routes import coordinator, linux_sandbox, mac_sandbox
+
+        for platform, backend in (("linux", linux_sandbox), ("darwin", mac_sandbox)):
+            with (
+                self.subTest(platform=platform), patch.object(sys, "platform", platform),
+                patch.object(mac_sandbox, "google_paths", return_value=()),
+                patch.object(mac_sandbox, "preflight"),
+                patch.object(permissions.discovery, "which", side_effect=lambda n: sys.executable if n == "agy" else shutil.which(n)),
+                patch.object(backend, "verify_account", return_value="b" * 64) as status,
+            ):
+                target = config.Target(name="Worker", kind="agy", model="model-a", google_login=platform == "darwin")
+                self.settings.targets["one"] = target
+                grants = permissions.recipients(self.settings, self.project)
+                self.settings.policies[self.project] = config.ProjectPolicy(
+                    hosts=["codex"], workers={k: grants[k]["fingerprint"] for k in ("one", "two")}
+                )
+                config.save(self.settings)
+                member = self.policy.targets["one"]
+                member.keyring_account = None
+                with self.assertRaisesRegex(ValueError, "Verify the Antigravity account"):
+                    co.approve(self.project, self.policy)
+                coordinator.local(self.project, "catalog", {})
+                status.assert_not_called()
+                result = coordinator.local(self.project, "verify-account", {"integration": "one"})
+                self.assertEqual(result, {"integration": "one", "keyring_account": "b" * 64})
+                self.assertIsNone(member.keyring_account)
+                member.keyring_account = result["keyring_account"]
+                co.approve(self.project, self.policy)
+                plan = server.routes_preview(**self.args)
+                self.assertEqual(plan["workers"][0]["account_check"], "before_launch")
+                self.assertNotIn("b" * 64, str(plan) + str(server.routes_capabilities(self.project, "investigate")))
+                _, _, _, recipients, _, _ = co.evaluate(
+                    self.project, "codex", self.node, "team", "investigate",
+                    self.args["tasks"], "HEAD", False, ["one"], prepare=True,
+                )
+                self.assertEqual(recipients["one"].credentials, "b" * 64)
+                status.assert_awaited_once()
+                if platform == "darwin":
+                    ordinary = {k: v for k, v in self.args.items() if k != "node"}
+                    self.assertFalse(server.routes_preview(**ordinary)["allowed"])
+                    target.google_login = False
+                    config.save(self.settings)
+                    with self.assertRaisesRegex(ValueError, "requires Antigravity system sign-in"):
+                        coordinator.local(self.project, "verify-account", {"integration": "one"})
+                    with self.assertRaisesRegex(ValueError, "requires Antigravity system sign-in"):
+                        co.approve(self.project, self.policy)
+                    member.keyring_account = None
+                    with (
+                        patch.dict(os.environ, GEMINI_API_KEY="fixture"),
+                        self.assertRaisesRegex(ValueError, "Recipient changed"),
+                    ):
+                        co.approve(self.project, self.policy)
+                self.launch.assert_not_called()
 
     def test_review_uses_its_own_models_in_dependency_order(self):
         from agent_routes import process

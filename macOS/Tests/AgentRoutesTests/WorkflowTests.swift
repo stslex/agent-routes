@@ -223,6 +223,25 @@ final class WorkflowTests: XCTestCase {
         XCTAssertEqual(doc.graph.nodes.last?.requires, [])
     }
 
+    func testWorkflowWorkerAccessIsOptionalAndScoped() throws {
+        var policy = WorkflowPolicy()
+        policy.set("first", recipient: WorkflowRecipient())
+        let legacy = try JSONEncoder().encode(policy)
+        let text = String(decoding: legacy, as: UTF8.self)
+        XCTAssertFalse(text.contains("keyring_account"))
+        XCTAssertFalse(text.contains("profile_skills"))
+        XCTAssertEqual(try JSONDecoder().decode(WorkflowPolicy.self, from: legacy), policy)
+
+        policy.set("first", recipient: WorkflowRecipient(profile_skills: true))
+        let digest = String(repeating: "a", count: 64)
+        policy.set("second", recipient: WorkflowRecipient(keyring_account: digest))
+        let encoded = try JSONEncoder().encode(policy)
+        let restored = try JSONDecoder().decode(WorkflowPolicy.self, from: encoded)
+        XCTAssertEqual(restored, policy)
+        XCTAssertNil(restored.targets["first"]?.keyring_account)
+        XCTAssertNil(restored.targets["second"]?.profile_skills)
+    }
+
     func testPolicyEditorKeepsSharedLimitsAndRoundTrips() throws {
         var policy = WorkflowPolicy()
         policy.host = "opencode"
