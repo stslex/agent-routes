@@ -43,7 +43,8 @@ private func people() -> [Doc] {
         "phase": .string("review"), "participants": .array(direct),
         "reads": .array([.string(" file "), .string("")])
     ])])
-    workflow.draft["layout"]["check"] = GraphCanvas.coordinates(CGPoint(x: 85, y: 40), by: CGSize(width: 48, height: 23))
+    let delta = NodeMouseView.translation(from: CGPoint(x: 100, y: 140), to: CGPoint(x: 148, y: 117))
+    workflow.draft["layout"]["check"] = GraphCanvas.coordinates(CGPoint(x: 85, y: 40), by: delta)
     panel.integrations.draft["name"] = .string("Edited during draft")
     for session in [panel.integrations, route, workflow] {
         await session.save(panel, remove: false)

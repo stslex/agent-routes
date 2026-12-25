@@ -215,12 +215,12 @@ import RyokuDesign
                 do { try release.validate(app, installed: app) }
                 catch { log(error.localizedDescription); exit(9) }
                 log("updater verified extracted app")
-                guard await exerciseCanvas(panel) else { log("node did not move"); exit(8) }
+                guard await exerciseCanvas(panel, log: log) else { log("node did not move"); exit(8) }
                 log("mouse drag updated layout")
             }
             if panel.catalog["tray"].yes {
                 guard let window = NSApp.windows.first(where: { $0.title == "Agent Routes" && $0.isVisible }),
-                      let button = item?.button else { exit(4) }
+                      let button = item?.button else { log("missing window or status button"); exit(4) }
                 window.performClose(nil)
                 try? await Task.sleep(for: .milliseconds(400))
                 guard !window.isVisible else { exit(5) }
@@ -241,7 +241,7 @@ import RyokuDesign
 
     // Send window-local AppKit events to a real SwiftUI canvas. The editor is
     // detached from the installed catalog, including during upgrade previews.
-    private func exerciseCanvas(_ panel: Panel) async -> Bool {
+    private func exerciseCanvas(_ panel: Panel, log: (String) -> Void) async -> Bool {
         let editor = EditorSession("workflows")
         let layout = Binding(get: { editor.draft["layout"] }, set: { editor.draft["layout"] = $0 })
         let node: Doc = .object(["id": .string("check"), "phase": .string("review")])
@@ -254,20 +254,37 @@ import RyokuDesign
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
         try? await Task.sleep(for: .milliseconds(400))
-        let height = window.contentView?.bounds.height ?? 180
+        func target(in root: NSView) -> NodeMouseView? {
+            if let node = root as? NodeMouseView { return node }
+            for child in root.subviews {
+                if let node = target(in: child) { return node }
+            }
+            return nil
+        }
+        guard let content = window.contentView else { return false }
+        content.layoutSubtreeIfNeeded()
+        guard let mouse = target(in: content), !mouse.bounds.isEmpty else {
+            log("missing node hit area")
+            return false
+        }
+        let center = mouse.convert(NSPoint(x: mouse.bounds.midX, y: mouse.bounds.midY), to: nil)
+        let hit = content.hitTest(content.superview?.convert(center, from: nil) ?? center)
+        log("hit area \(String(describing: hit.map { type(of: $0) }))")
+        log("drag from \(center) in \(content.bounds.size)")
         let events: [(NSEvent.EventType, CGFloat, CGFloat)] = [
-            (.leftMouseDown, 85, 40), (.leftMouseDragged, 108, 48),
-            (.leftMouseDragged, 149, 72), (.leftMouseUp, 149, 72)
+            (.leftMouseDown, 0, 0), (.leftMouseDragged, 23, 8),
+            (.leftMouseDragged, 64, 32), (.leftMouseUp, 64, 32)
         ]
         for (type, x, y) in events {
-            guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: height - y),
+            guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: center.x + x, y: center.y - y),
                     modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) else { return false }
-            NSApp.postEvent(event, atStart: false)
+            window.sendEvent(event)
             try? await Task.sleep(for: .milliseconds(100))
         }
-        let position = layout.wrappedValue["check"]
-        return position[0].int > 40 && position[1].int > 20
+        let position = editor.draft["layout"]["check"]
+        log("drag saved \(position[0].int), \(position[1].int)")
+        return position == .array([.number(81), .number(44)])
     }
 
     func shouldHideOnLaunch(requested: Bool) -> Bool {

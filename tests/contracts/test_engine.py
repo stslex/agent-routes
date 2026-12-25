@@ -687,8 +687,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.assertEqual(self.file.read_bytes(), initial)
         self.assertFalse((skills / "lint").exists())
         first = self.cli("migrate")
-        with self.subTest("preview includes edited commands"):
-            self.assertEqual(preview["notices"], first["notices"])
+        self.assertEqual(preview, first)
         self.assertEqual(first, self.cli("migrate"))
         self.cli("migrate", "--restore")
         self.assertEqual(self.file.read_bytes(), initial)
@@ -925,12 +924,46 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.assertIn("error", self.panel("save", **req))
         self.assertEqual(result["catalog"]["routes"]["team"]["participants"], members)
         peer = Peer(self)
-        rows = peer.call("open", command_id="team", goal="test", lead_model="other")[
-            "participants"
-        ]
+        session = peer.call("open", command_id="team", goal="test", lead_model="other")
+        rows = session["participants"]
         self.assertEqual([r["id"] for r in rows], [r["id"] for r in members])
         self.assertIsNone(rows[3]["model"])
         self.assertIsNone(rows[3]["effort"])
+        # Two identical assignments from opposite ends of the same large route.
+        ids = [rows[i]["id"] for i in [2, 98]]
+        args = {
+            "invocation_id": session["invocation_id"],
+            "phase": "investigate",
+            "assignments": [
+                {"participant_id": pid, "goal": "local test"} for pid in ids
+            ],
+        }
+        plan = peer.call("preview", **args)
+        self.assertEqual([w["participant_id"] for w in plan["workers"]], ids)
+        self.assertEqual(
+            plan["workers"][0]["recipient"], plan["workers"][1]["recipient"]
+        )
+        (Path(self.env["HOME"]) / ".codex/auth.json").write_text(
+            '{"tokens":{"account_id":"synthetic-changed","access_token":"synthetic2"}}'
+        )
+        peer.call(
+            "start",
+            invocation_id=args["invocation_id"],
+            preview_id=plan["preview_id"],
+            request_id="stale-account",
+            error=True,
+        )
+        self.assertEqual(peer.call("status")["runs"], [])
+        if os.getenv("AR_ISOLATION_TEST"):
+            run = self.dispatch(peer, args, "two")
+            other = Peer(self)
+            other.call("cancel", run_id=run, worker=1, error=True)
+            self.wait_done(peer, run)
+            for n, pid in enumerate(ids, 1):
+                self.assertEqual(
+                    peer.call("result", run_id=run, worker=n)["participant_id"], pid
+                )
+                other.call("result", run_id=run, worker=n, error=True)
         members[3]["id"] = members[2]["id"]
         req["revision"] = result["revision"]
         self.assertIn("error", self.panel("save", **req))
@@ -979,6 +1012,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
             "revision": state["revision"],
         }
         self.assertTrue(self.panel("check", graph=graph)["value"]["valid"])
+        review["legacy_native"] = True
+        self.assertIn("native is legacy-only", self.panel("save", **req)["error"])
+        self.assertEqual(self.panel("load")["value"], state)
+        del review["legacy_native"]
         self.assertIn("value", self.panel("save", **req))
         current = self.panel("load")["value"]
         saved = current["catalog"]["workflows"]["audit"]
@@ -1833,6 +1870,10 @@ printf '{"type":"text","part":{"text":"%s"}}\n' "$model"
             self.assertIn("$team", a.prompts[0])
             self.assertIn("investigate", a.prompts[0])
             self.assertEqual(a.call("status")["runs"], [])
+            if allow:
+                self.dispatch(a, dict(args, lead=True), "approved")
+                a.call("preview", **args, lead=True, error=True)
+                self.assertEqual(len(a.prompts), 1)
 
     def test_active_opencode_profile(self):
         self.cli("init")

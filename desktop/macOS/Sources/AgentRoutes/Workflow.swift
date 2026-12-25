@@ -130,6 +130,42 @@ struct Paths: View {
     }
 }
 
+// An AppKit mouse sequence stays with the original node even while SwiftUI
+// repositions it. Window coordinates avoid adding the live offset twice.
+final class NodeMouseView: NSView {
+    override var intrinsicContentSize: NSSize { NSSize(width: 136, height: 56) }
+    var changed: (CGSize) -> Void = { _ in }
+    var ended: (CGSize?) -> Void = { _ in }
+    private var start: NSPoint?
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { start = event.locationInWindow }
+    override func mouseDragged(with event: NSEvent) {
+        guard let start else { return }
+        changed(Self.translation(from: start, to: event.locationInWindow))
+    }
+    override func mouseUp(with event: NSEvent) {
+        guard let start else { return }
+        self.start = nil
+        let delta = Self.translation(from: start, to: event.locationInWindow)
+        ended(abs(delta.width) < 3 && abs(delta.height) < 3 ? nil : delta)
+    }
+    static func translation(from: NSPoint, to: NSPoint) -> CGSize {
+        CGSize(width: to.x - from.x, height: from.y - to.y)
+    }
+}
+
+private struct NodeMouseArea: NSViewRepresentable {
+    let changed: (CGSize) -> Void
+    let ended: (CGSize?) -> Void
+    func makeNSView(context: Context) -> NodeMouseView { NodeMouseView() }
+    func updateNSView(_ view: NodeMouseView, context: Context) {
+        view.changed = changed
+        view.ended = ended
+    }
+}
+
 struct GraphCanvas: View {
     @EnvironmentObject var p: Panel
     let nodes: [Doc]
@@ -178,21 +214,26 @@ struct GraphCanvas: View {
                         .frame(width:136,height:56)
                         .background(current == i ? RyokuInk.accent.opacity(0.18) : Color.gray.opacity(0.12),in:RoundedRectangle(cornerRadius:12))
                         .background(.background, in: RoundedRectangle(cornerRadius: 12))
-                        .onTapGesture { current = i }
+                        .overlay {
+                            NodeMouseArea(changed: { delta in
+                                moving = i
+                                offset = delta
+                            }, ended: { delta in
+                                moving = nil
+                                offset = .zero
+                                if let delta {
+                                    layout[nodes[i]["id"].str] = Self.coordinates(origin(i), by: delta)
+                                }
+                                current = i
+                            })
+                        }
+                        .accessibilityElement(children: .combine)
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction { current = i }
-                        .gesture(DragGesture(coordinateSpace:.named("canvas")).onChanged { v in
-                            moving = i
-                            offset = v.translation
-                        }.onEnded { v in
-                            moving = nil
-                            offset = .zero
-                            layout[nodes[i]["id"].str] = Self.coordinates(origin(i), by: v.translation)
-                            current = i
-                        }).position(point(i))
+                        .position(point(i))
                 }
             }.frame(width:max(520,(nodes.indices.map { point($0).x }.max() ?? 0)+180),
-                    height:max(160,(nodes.indices.map { point($0).y }.max() ?? 0)+110)).coordinateSpace(name:"canvas")
+                    height:max(160,(nodes.indices.map { point($0).y }.max() ?? 0)+110))
         }.frame(height:180)
     }
 }
