@@ -34,10 +34,20 @@ jobs:
           echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
       - name: Test the locked Linux package
+        id: package
         run: |
           nix flake check --no-update-lock-file --print-build-logs
-          nix build --no-update-lock-file --no-link .#agent-routes
+          package=$(nix build --no-update-lock-file --no-link --print-out-paths .#agent-routes)
+          echo "engine=$package/bin/agent-routes" >> "$GITHUB_OUTPUT"
           nix run --no-update-lock-file . -- doctor
+      - name: Run offline workers in Bubblewrap outside the Nix builder
+        timeout-minutes: 5
+        env:
+          AR_BIN: ${{ steps.package.outputs.engine }}
+          AR_ISOLATION_TEST: '1'
+        run: |
+          test -x "$AR_BIN"
+          python3 -B tests/contracts/test_engine.py -v
 
   publish:
     needs: check
