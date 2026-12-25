@@ -28,7 +28,8 @@ in {
     export HOME="$TMPDIR/home"
     mkdir -p "$HOME"
     "$AR_BIN" init
-    "$AR_BIN" doctor | grep '"sandbox":true'
+    # The builder checks tool discovery. The VM also checks actual launches.
+    "$AR_BIN" doctor | grep '"sandbox_installed":true'
     "$AR_BIN" analytics --json
     "$AR_BIN" register --host codex
     grep 'agent-routes' "$HOME/.codex/config.toml"

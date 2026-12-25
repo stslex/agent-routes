@@ -16,6 +16,7 @@
       };
       packages.${system} = {
         agent-routes = package;
+        isolated-workers = import ./nix/isolated-workers.nix { inherit pkgs package; };
         default = package;
       };
       apps.${system}.default = {

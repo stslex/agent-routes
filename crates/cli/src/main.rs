@@ -171,7 +171,15 @@ async fn main() -> Result<()> {
                 .context("unknown integration")?,
         ),
         Action::Doctor { json: _ } => {
-            let mut value = json!({"version":2,"config":catalog::load().is_ok(),"sandbox":ar_sandbox::preflight().is_ok()});
+            let installed = ar_sandbox::preflight().is_ok();
+            let ready = installed && ar_sandbox::probe_worker(false).is_ok();
+            let mut value = json!({
+                "version": 2,
+                "config": catalog::load().is_ok(),
+                "sandbox_installed": installed,
+                "sandbox": ready,
+                "codex_sandbox": ready && (!cfg!(target_os = "linux") || ar_sandbox::probe_worker(true).is_ok()),
+            });
             for exe in [
                 "git",
                 "bwrap",

@@ -28,7 +28,9 @@ AGENT_ROUTES_BIN="$PWD/target/debug/agent-routes" build/linux/agent-routes-panel
 
 The flake checks exercise the installed CLI in a disposable home and run a test-only Qt build with one hundred assignments in each editor. The panel test visits all five tabs in English with the light theme and Russian with the dark theme. It changes one occurrence, reverses the order and verifies both saved catalogs. QML diagnostics fail the test.
 
-The [Linux workflow](../.github/workflows/nix-flake.yml) repeats the suite outside the Nix builder. This step starts real Bubblewrap sandboxes, uses the installed wrapper and checks the local model relay with fake clients. To repeat it, use a Linux host with working unprivileged user namespaces.
+The [Linux workflow](../.github/workflows/nix-flake.yml) repeats the suite as an unprivileged user inside a disposable NixOS VM. This step starts real Bubblewrap sandboxes, uses the installed wrapper and checks the local model relay with fake clients. Run it on a KVM-capable Nix builder with `nix build --no-update-lock-file --no-link -L .#isolated-workers`.
+
+In `doctor`, `sandbox_installed` means the tool is present. `sandbox` requires a successful test launch. `codex_sandbox` additionally checks staging on `/dev/shm`. A host can provide Bubblewrap while restricting the required namespaces. Use a compatible environment and keep the host protections enabled. To exercise your own distribution directly, run the suite on a Linux host with working unprivileged user namespaces.
 
 ~~~sh
 AR_BIN="$PWD/result/bin/agent-routes" AR_ISOLATION_TEST=1 python3 -B tests/contracts/test_engine.py

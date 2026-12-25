@@ -160,6 +160,31 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
             subprocess.check_output([BIN, *args], cwd=self.root, env=self.env)
         )
 
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_doctor_checks_worker_launch(self):
+        before = self.file.read_bytes()
+        status = self.cli("doctor")
+        for field in ("sandbox_installed", "sandbox", "codex_sandbox"):
+            self.assertTrue(status[field], status)
+        if os.uname().sysname == "Linux":
+            # The Nix wrapper prepends its own tools. Use the same binary with
+            # a failing bwrap first in PATH to reproduce a denied launch.
+            raw = BIN.with_name("agent-routes-engine")
+            stub = Path(self.env["HOME"]) / "bwrap"
+            stub.write_text(f"#!{shutil.which('bash')}\nexit 1\n")
+            stub.chmod(0o700)
+            denied = json.loads(
+                subprocess.check_output(
+                    [raw if raw.exists() else BIN, "doctor"],
+                    cwd=self.root,
+                    env=self.env,
+                )
+            )
+            self.assertTrue(denied["sandbox_installed"])
+            self.assertFalse(denied["sandbox"])
+            self.assertFalse(denied["codex_sandbox"])
+        self.assertEqual(self.file.read_bytes(), before)
+
     def test_migration(self):
         self.cli("init")
         first = self.file.read_bytes()
