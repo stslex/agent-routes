@@ -144,11 +144,13 @@ struct GraphCanvas: View {
         let end = position(origin, by: translation)
         return .array([.number(Int(end.x.rounded())-68), .number(Int(end.y.rounded())-28)])
     }
-    func point(_ i: Int) -> CGPoint {
+    func origin(_ i: Int) -> CGPoint {
         let coords = layout[nodes[i]["id"].str]
-        let start = coords.list.count == 2 ? CGPoint(x:coords[0].int+68,y:coords[1].int+28)
+        return coords.list.count == 2 ? CGPoint(x:coords[0].int+68,y:coords[1].int+28)
             : CGPoint(x:85+(i%3)*160,y:40+(i/3)*86)
-        return Self.position(start, by: moving == i ? offset : .zero)
+    }
+    func point(_ i: Int) -> CGPoint {
+        Self.position(origin(i), by: moving == i ? offset : .zero)
     }
     var body: some View {
         ScrollView([.horizontal,.vertical]) {
@@ -185,7 +187,7 @@ struct GraphCanvas: View {
                         }.onEnded { v in
                             moving = nil
                             offset = .zero
-                            layout[nodes[i]["id"].str] = Self.coordinates(point(i), by: v.translation)
+                            layout[nodes[i]["id"].str] = Self.coordinates(origin(i), by: v.translation)
                             current = i
                         }).position(point(i))
                 }

@@ -200,10 +200,18 @@ import RyokuDesign
                 try? await Task.sleep(for: .milliseconds(300))
                 panel.report = ""
             }
-            for page in 0...4 {
-                panel.tab = page
-                try? await Task.sleep(for: .milliseconds(200))
-                log("tab \(page)")
+            for (theme, language) in [("light","en"), ("dark","ru")] {
+                panel.theme = theme
+                panel.language = language
+                for page in 0...4 {
+                    panel.tab = page
+                    try? await Task.sleep(for: .milliseconds(200))
+                    log("\(theme) \(language) tab \(page)")
+                }
+            }
+            if !panel.migrationPending {
+                guard await exerciseCanvas(panel) else { log("node did not move"); exit(8) }
+                log("mouse drag updated layout")
             }
             if panel.catalog["tray"].yes {
                 guard let window = NSApp.windows.first(where: { $0.title == "Agent Routes" && $0.isVisible }),
@@ -224,6 +232,37 @@ import RyokuDesign
             log("completed")
             NSApp.terminate(nil)
         }
+    }
+
+    // Send window-local AppKit events to a real SwiftUI canvas. The editor is
+    // detached from the installed catalog, including during upgrade previews.
+    private func exerciseCanvas(_ panel: Panel) async -> Bool {
+        let editor = EditorSession("workflows")
+        let layout = Binding(get: { editor.draft["layout"] }, set: { editor.draft["layout"] = $0 })
+        let node: Doc = .object(["id": .string("check"), "phase": .string("review")])
+        let view = GraphCanvas(nodes: [node], layout: layout, current: .constant(0)).environmentObject(panel)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 180),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view)
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        try? await Task.sleep(for: .milliseconds(400))
+        let height = window.contentView?.bounds.height ?? 180
+        let events: [(NSEvent.EventType, CGFloat, CGFloat)] = [
+            (.leftMouseDown, 85, 40), (.leftMouseDragged, 108, 48),
+            (.leftMouseDragged, 149, 72), (.leftMouseUp, 149, 72)
+        ]
+        for (type, x, y) in events {
+            guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: height - y),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) else { return false }
+            NSApp.postEvent(event, atStart: false)
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        let position = layout.wrappedValue["check"]
+        return position[0].int > 40 && position[1].int > 20
     }
 
     func shouldHideOnLaunch(requested: Bool) -> Bool {

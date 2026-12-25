@@ -123,10 +123,12 @@ actor PanelPipe {
     static var bundledEngine: URL { Bundle.main.resourceURL!.appendingPathComponent("engine/agent-routes") }
     private let executable: URL
     private let timeout: UInt64
+    private let environment: [String: String]?
 
-    init(executable: URL = PanelPipe.bundledEngine,
+    init(executable: URL = PanelPipe.bundledEngine, environment: [String:String]? = nil,
          timeout: UInt64 = 15_000_000_000) {
         self.executable = executable
+        self.environment = environment
         self.timeout = timeout
     }
 
@@ -146,7 +148,7 @@ actor PanelPipe {
         child.executableURL = executable
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = (env["PATH"] ?? "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin"
-        child.environment = env
+        child.environment = environment ?? env
         child.arguments = ["_panel"]
         child.currentDirectoryURL = URL(fileURLWithPath: "/")
         child.standardInput = requests

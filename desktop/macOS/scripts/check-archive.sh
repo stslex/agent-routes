@@ -19,6 +19,7 @@ lab=$(cd "$lab" && pwd -P)
 trap 'rm -rf "$lab"' EXIT
 unset CODEX_HOME OPENCODE_CONFIG AGENT_ROUTES_BIN XDG_DATA_HOME
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export AGENT_ROUTES_PATH_ONLY=1
 smoke() {
   echo "Testing archive with $1 catalog"
   local log="$lab/$1.log"
@@ -34,6 +35,9 @@ mkdir -p "$HOME"
 "$engine" init
 "$engine" doctor
 smoke fresh
+grep -qx 'Smoke: mouse drag updated layout' "$lab/fresh.log"
+grep -qx 'Smoke: light en tab 4' "$lab/fresh.log"
+grep -qx 'Smoke: dark ru tab 4' "$lab/fresh.log"
 grep -qx 'Smoke: menu bar restored window' "$lab/fresh.log"
 
 # Relaunch against a synthetic 0.x catalog. A preview must not modify the catalog or commands.
