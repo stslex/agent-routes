@@ -95,14 +95,15 @@ ColumnLayout {
         Layout.fillWidth: true
         implicitHeight: Math.min(count, 5) * 36
         clip: true
-        model: team.rows
+        // Keep delegates alive for same-size edits, reorders and save replies.
+        model: team.rows.length
         ScrollBar.vertical: ScrollBar {}
         delegate: ItemDelegate {
-            required property var modelData
             required property int index
+            readonly property var row: team.rows[index] || ({})
             height: 36
             width: ListView.view.width
-            onClicked: team.selected = modelData.id
+            onClicked: team.selected = row.id
             background: Rectangle {
                 radius: 9
                 color: index === team.pos ? app.chosen : app.group
@@ -110,7 +111,7 @@ ColumnLayout {
             contentItem: Label {
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
-                text: [index + 1, modelData.name || modelData.integration, modelData.specialization, modelData.model, modelData.effort, modelData.id.slice(0, 8)].filter(Boolean).join("   ·   ")
+                text: [index + 1, row.name || row.integration, row.specialization, row.model, row.effort, row.id?.slice(-8)].filter(Boolean).join("   ·   ")
             }
         }
     }

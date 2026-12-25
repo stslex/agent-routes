@@ -89,9 +89,12 @@ Item {
         if (dirty) {
             if (migrationPending === app.migrationPending && (original ? JSON.stringify(entries[original]) === savedEntryJSON : !entries[key]))
                 revision = app.revision;
-        } else if (original && entries[original])
-            edit(original);
-        else if (!draft || original)
+        } else if (original && entries[original]) {
+            if (JSON.stringify(entries[original]) !== savedEntryJSON || migrationPending !== app.migrationPending)
+                edit(original);
+            else
+                revision = app.revision;
+        } else if (!draft || original)
             edit(keys[0] || "");
         else if (migrationPending === app.migrationPending)
             revision = app.revision;
@@ -107,15 +110,18 @@ Item {
         target: native
         function onReply(tag, data, message) {
             if (tag === "save-" + lib.group && lib.saving) {
-                lib.saving = false;
-                if (!message) {
-                    lib.dirty = false;
-                    Qt.callLater(() => {
-                        lib.draft = null;
-                        let k = lib.entries[lib.key] ? lib.key : lib.keys[0];
-                        lib.edit(k || "");
-                    });
+                if (message) {
+                    lib.saving = false;
+                    return;
                 }
+                // Keep the component alive until all listeners have received
+                // the new catalog, then replace the document exactly once.
+                Qt.callLater(() => {
+                    lib.dirty = false;
+                    let k = lib.entries[lib.key] ? lib.key : lib.keys[0];
+                    lib.edit(k || "");
+                    lib.saving = false;
+                });
             }
         }
     }
@@ -262,7 +268,7 @@ Item {
                 }
                 Loader {
                     Layout.fillWidth: true
-                    active: !!lib.draft
+                    active: lib.app.loaded
                     sourceComponent: lib.graphs ? graph : lib.routes ? team : connection
                 }
                 Item {
