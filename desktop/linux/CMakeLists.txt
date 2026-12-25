@@ -10,5 +10,7 @@ qt_add_resources(agent-routes-panel "ui" PREFIX "/" BASE "${CMAKE_CURRENT_SOURCE
 install(TARGETS agent-routes-panel DESTINATION bin)
 option(AR_PANEL_TEST "Build the offscreen fixture driver" OFF)
 if(AR_PANEL_TEST)
+  find_package(Qt6 REQUIRED COMPONENTS Test)
+  target_link_libraries(agent-routes-panel PRIVATE Qt6::Test)
   target_compile_definitions(agent-routes-panel PRIVATE AR_PANEL_TEST)
 endif()

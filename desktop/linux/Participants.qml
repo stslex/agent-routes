@@ -4,6 +4,7 @@ import QtQuick.Controls.Basic
 
 ColumnLayout {
     id: team
+    objectName: "participants"
     required property var app
     required property var rows
     signal edited(var result)
@@ -13,10 +14,15 @@ ColumnLayout {
     readonly property var keys: Object.keys(app.cfg.targets)
     property var options: ({})
     function update(k, v) {
+        if (person[k] === v)
+            return;
+        updateFields({[k]: v});
+    }
+    function updateFields(values) {
+        if (!rows.length)
+            return;
         let copy = rows.slice();
-        copy[pos] = Object.assign({}, person, {
-            [k]: v
-        });
+        copy[pos] = Object.assign({}, person, values);
         edited(copy);
     }
     function insert(clone) {
@@ -146,26 +152,37 @@ ColumnLayout {
             color: app.quiet
             text: app.t("Model and effort · leave either empty for the lead to choose", "Модель и усилие · пустое поле заполняет ведущий")
         }
-        ComboBox {
+        RowLayout {
+            id: modelSelector
             Layout.fillWidth: true
             Layout.preferredWidth: 1
-            editable: true
-            model: [""].concat(team.options.models || [])
-            currentIndex: model.indexOf(team.person.model || "")
-            editText: team.person.model || ""
-            onActivated: team.update("model", currentText || null)
-            onActiveFocusChanged: if (!activeFocus && visible && editText !== (team.person.model || ""))
-                team.update("model", editText || null)
+            TextField {
+                objectName: "modelField"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 1
+                text: team.person.model || ""
+                placeholderText: app.t("Model", "Модель")
+                onTextEdited: team.update("model", text || null)
+            }
+            ComboBox {
+                id: modelChoices
+                visible: model.length > 1
+                Layout.preferredWidth: 36
+                Accessible.name: app.t("Available models", "Доступные модели")
+                displayText: ""
+                model: [""].concat(team.options.models || [])
+                currentIndex: model.indexOf(team.person.model || "")
+                popup.width: modelSelector.width
+                popup.x: modelChoices.width - modelSelector.width
+                onActivated: team.update("model", currentText || null)
+            }
         }
         ComboBox {
             Layout.fillWidth: true
             Layout.preferredWidth: 1
             model: [""].concat((team.options.levels || []).filter(level => !team.person.levels?.length || team.person.levels.includes(level)))
             currentIndex: model.indexOf(team.person.effort || "")
-            onActivated: {
-                team.update("phase_effort", {});
-                team.update("effort", currentText || null);
-            }
+            onActivated: team.updateFields({phase_effort: {}, effort: currentText || null})
         }
         Label {
             Layout.columnSpan: 2

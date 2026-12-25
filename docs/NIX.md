@@ -26,9 +26,11 @@ cmake --build build/linux
 AGENT_ROUTES_BIN="$PWD/target/debug/agent-routes" build/linux/agent-routes-panel
 ~~~
 
-The flake checks exercise the installed CLI in a disposable home and run a test-only Qt build with one hundred assignments in each editor. The panel test visits all five tabs in English with the light theme and Russian with the dark theme. It changes one occurrence, reverses the order and verifies both saved catalogs. QML diagnostics fail the test.
+The flake checks exercise the installed CLI in a disposable home and run a test-only Qt build with one hundred assignments in each editor. The panel test visits all five tabs in English with the light theme and Russian with the dark theme. It enters model names, paths and a step ID via keyboard events, saves with focus still in the field and verifies both saved catalogs after reordering. The test also drags a step, checks undo and variant selection, and removes active filter values during a refresh. QML diagnostics fail the test.
 
-The [Linux workflow](../.github/workflows/nix-flake.yml) repeats the suite as an unprivileged user inside a disposable NixOS VM. This step starts real Bubblewrap sandboxes, uses the installed wrapper and checks the local model relay with fake clients. Run it on a KVM-capable Nix builder with `nix build --no-update-lock-file --no-link -L .#isolated-workers`.
+Hermes on Linux uses a profile. Connections imported with Codex login retain that setting and show a warning. Choose **Use Hermes profile** and save to switch. New Codex login connections for Hermes require macOS.
+
+The [Linux workflow](../.github/workflows/nix-flake.yml) runs on pull requests, pushes to main, manual dispatches and release tags. Publication requires a matching `nix-v*` tag. The workflow repeats the suite as an unprivileged user inside a disposable NixOS VM. This step starts real Bubblewrap sandboxes, uses the installed wrapper and checks the local model relay with fake clients. Run it on a KVM-capable Nix builder with `nix build --no-update-lock-file --no-link -L .#isolated-workers`.
 
 In `doctor`, `sandbox_installed` means the tool is present. `sandbox` requires a successful test launch. `codex_sandbox` additionally checks staging on `/dev/shm`. A host can provide Bubblewrap while restricting the required namespaces. Use a compatible environment and keep the host protections enabled. To exercise your own distribution directly, run the suite on a Linux host with working unprivileged user namespaces.
 

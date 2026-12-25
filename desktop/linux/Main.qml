@@ -69,7 +69,7 @@ ApplicationWindow {
     palette.base: surface
     palette.highlight: accent
     palette.highlightedText: surface
-    readonly property var fixturePage: page === 1 ? routes : workflows
+    readonly property var fixturePage: [activity, routes, workflows, integrations][page] || null
     onClosing: event => {
         if (cfg.tray && trayAvailable) {
             event.accepted = false;
@@ -250,6 +250,7 @@ ApplicationWindow {
             Layout.fillHeight: true
             Layout.fillWidth: true
             Activity {
+                id: activity
                 app: win
             }
             Library {
@@ -263,6 +264,7 @@ ApplicationWindow {
                 group: "workflows"
             }
             Library {
+                id: integrations
                 app: win
                 group: "targets"
             }

@@ -18,11 +18,21 @@ Item {
     property bool migrationPending
     property bool saving: false
     enabled: !saving
-    property bool dirty: false
+    property bool changed: false
+    property var rename: null
+    readonly property bool dirty: changed || rename !== null
+    readonly property bool validID: !rename || (/^[a-z][a-z0-9-]{0,39}$/.test(rename.text)
+        && draft.graph.nodes.some(n => n.id === rename.source) && !draft.graph.nodes.some(n => n.id === rename.text))
+    readonly property var form: panelLoader.item
     property string nextKey: ""
     property var undo: []
     property var redo: []
     property var kinds: ["codex", "hermes", "opencode", "zai", "agy"]
+    function reset(k) {
+        rename = null;
+        changed = false;
+        edit(k);
+    }
     function edit(k) {
         if (dirty) {
             nextKey = k;
@@ -68,10 +78,19 @@ Item {
             redo = [];
         }
         draft = Object.assign({}, draft, values);
-        dirty = true;
+        changed = true;
+    }
+    function undoChange() {
+        if (rename) {
+            rename = null;
+        } else if (undo.length) {
+            redo = redo.concat([draft]);
+            draft = undo[undo.length - 1];
+            undo = undo.slice(0, -1);
+        }
     }
     function send(remove) {
-        if (saving)
+        if (saving || (graphs && !remove && !form.commitID()))
             return;
         saving = true;
         app.call("save-" + group, {
@@ -81,7 +100,7 @@ Item {
             original: original,
             new: !original,
             delete: remove,
-            value: draft,
+            value: graphs && !remove ? Object.assign({}, draft, {graph: form.normalizedGraph()}) : draft,
             revision: revision
         });
     }
@@ -117,9 +136,8 @@ Item {
                 // Keep the component alive until all listeners have received
                 // the new catalog, then replace the document exactly once.
                 Qt.callLater(() => {
-                    lib.dirty = false;
                     let k = lib.entries[lib.key] ? lib.key : lib.keys[0];
-                    lib.edit(k || "");
+                    lib.reset(k || "");
                     lib.saving = false;
                 });
             }
@@ -131,10 +149,7 @@ Item {
         standardButtons: Dialog.Ok | Dialog.Cancel
         modal: true
         anchors.centerIn: Overlay.overlay
-        onAccepted: {
-            lib.dirty = false;
-            lib.edit(lib.nextKey);
-        }
+        onAccepted: lib.reset(lib.nextKey)
     }
     Dialog {
         id: remove
@@ -226,15 +241,12 @@ Item {
             ToolButton {
                 visible: lib.dirty
                 text: app.t("Reset", "Сброс")
-                onClicked: {
-                    lib.dirty = false;
-                    lib.edit(lib.original);
-                }
+                onClicked: lib.reset(lib.original)
             }
             Button {
                 highlighted: true
                 text: app.t("Save", "Сохранить")
-                enabled: lib.dirty && !lib.saving && !!lib.key
+                enabled: lib.dirty && lib.validID && !lib.saving && !!lib.key
                 onClicked: lib.send(false)
             }
         }
@@ -255,7 +267,7 @@ Item {
                         placeholderText: "ID"
                         onTextEdited: {
                             lib.key = text;
-                            lib.dirty = true;
+                            lib.changed = true;
                         }
                     }
                     TextField {
@@ -267,6 +279,7 @@ Item {
                     }
                 }
                 Loader {
+                    id: panelLoader
                     Layout.fillWidth: true
                     active: lib.app.loaded
                     sourceComponent: lib.graphs ? graph : lib.routes ? team : connection
@@ -339,11 +352,8 @@ Item {
                 Layout.fillWidth: true
                 model: lib.kinds
                 currentIndex: model.indexOf(lib.draft?.kind)
-                onActivated: {
-                    lib.change("kind", currentText);
-                    lib.change("google_login", false);
-                    lib.change("codex_login", false);
-                }
+                onActivated: if (currentText !== lib.draft.kind)
+                    lib.changeFields({kind: currentText, google_login: false, codex_login: false})
             }
             TextField {
                 visible: lib.draft?.kind === "hermes"
@@ -352,11 +362,18 @@ Item {
                 text: lib.draft?.profile || ""
                 onTextEdited: lib.change("profile", text)
             }
-            CheckBox {
-                visible: lib.draft?.kind === "hermes"
-                text: app.t("Use Codex login", "Вход через Codex")
-                checked: !!lib.draft?.codex_login
-                onClicked: lib.change("codex_login", checked)
+            Label {
+                objectName: "loginWarning"
+                Layout.fillWidth: true
+                visible: !!lib.draft?.codex_login
+                wrapMode: Text.Wrap
+                text: app.t("This Hermes connection uses Codex login, which requires macOS. To use it on Linux, select a Hermes profile.",
+                            "Для входа в Hermes через Codex нужна macOS. Для Linux выберите профиль Hermes.")
+            }
+            Button {
+                visible: !!lib.draft?.codex_login
+                text: app.t("Use Hermes profile", "Использовать профиль Hermes")
+                onClicked: lib.change("codex_login", false)
             }
             TextField {
                 Layout.fillWidth: true

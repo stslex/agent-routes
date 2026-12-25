@@ -21,6 +21,13 @@ fn save_edit(req: &Value) -> Result<Value> {
         slug(k) && slug(old) && matches!(group, "routes" | "targets" | "workflows"),
         "invalid entry ID"
     );
+    if cfg!(target_os = "linux") && group == "targets" && !remove {
+        ensure!(
+            req["value"]["codex_login"] != true
+                || c.targets.get(old).is_some_and(|target| target.codex_login),
+            "Hermes Codex login requires macOS"
+        );
+    }
     let mut doc = json!(&c);
     let target = doc[group].as_object_mut().unwrap();
     if k != old || req["new"] == true {

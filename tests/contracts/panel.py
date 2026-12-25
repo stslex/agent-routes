@@ -55,7 +55,10 @@ with tempfile.TemporaryDirectory() as home:
         "name": "Fixture",
         "timeout_minutes": 10,
         "tray": False,
-        "targets": {"test": {"name": "Test", "kind": "codex"}},
+        "targets": {
+            "test": {"name": "Test", "kind": "codex"},
+            "zz-mac": {"name": "Imported", "kind": "hermes", "codex_login": True},
+        },
         "routes": {"team": {"name": "Team", "participants": people(1)}},
         "workflows": {
             "review": {
@@ -68,9 +71,16 @@ with tempfile.TemporaryDirectory() as home:
                             "id": "check",
                             "outcome": "Inspect",
                             "acceptance": "Report",
-                            "phase": "review",
+                            "phase": "implement",
                             "participants": people(101),
-                        }
+                        },
+                        {
+                            "id": "follow",
+                            "phase": "review",
+                            "requires": ["check"],
+                            "reviews": "check",
+                            "lead": True,
+                        },
                     ],
                 },
             }
@@ -152,11 +162,18 @@ with tempfile.TemporaryDirectory() as home:
     ) as proc:
         _, log = proc.communicate(timeout=14)
         assert not proc.returncode and "qrc:/" not in log, (proc.returncode, log)
-    for before, after in zip(members(config), members(json.loads(path.read_text()))):
+    saved = json.loads(path.read_text())
+    assert saved["targets"]["zz-mac"]["codex_login"]
+    first, second = saved["workflows"]["review"]["graph"]["nodes"]
+    assert first["id"] == "renamed" and second["requires"] == ["renamed"]
+    assert second["reviews"] == "renamed"
+    assert first["reads"] == ["a", "b"] and first["writes"] == ["c"]
+    for before, after in zip(members(config), members(saved)):
+        before[0]["model"] = "typed"
         before[50]["name"] = "Changed"
         assert len(after) == 100
         assert all(
             all(b[k] == v for k, v in a.items())
             for a, b in zip(reversed(before), after)
         ), after[49]
-    print("Qt panel · 100 participants in route and workflow passed")
+    print("Qt panel · 100 participants, keyboard edits, drag, undo and filters passed")

@@ -21,6 +21,10 @@ Acceptance is recorded once per original selection, including its retry chain. S
 
 The lead supplies concrete tasks. A user-approved connection may communicate with its provider. Reviewers receive a structured response contract, and nonconforming text is marked unstructured. Worker text and patches are untrusted. A caller can still disclose information in a task it writes, so scope controls on staged files do not sanitize prompts.
 
+The local relay authenticates a short-lived token before reading an upload. It accepts chunked HTTP/1 requests and limits the body to 32 MiB. Hermes Codex login receives that token in a private read-only profile. The configured Responses effort overrides the client value, and the default leaves the choice to the service. Linux waits for the private loopback listener before launching the client.
+
+For ACP and OpenCode reviews the engine can recover a structured final answer after tool use. Finding decisions must identify an actual finding from a completed worker. The CLI and both desktops use the same validation before changing a mark.
+
 ## Local inspection
 
 ~~~sh

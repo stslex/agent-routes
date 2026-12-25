@@ -17,6 +17,7 @@ ColumnLayout {
     readonly property var node: nodes[current] || ({})
     readonly property bool multi: graph.kind === "multi"
     readonly property var layouts: editor.draft?.layout || ({})
+    property var motion: null
     readonly property var phases: ["investigate", "implement", "review"]
     function put(k, v) {
         editor.change("graph", Object.assign({}, graph, {
@@ -31,6 +32,8 @@ ColumnLayout {
             [k]: v
         });
         let edited = rows[current];
+        if (edited.legacy_native && (edited.lead || edited.routes?.length || edited.participants?.length))
+            edited.legacy_native = false;
         if (edited.phase !== "implement") {
             edited.writes = [];
             edited.host_paths = false;
@@ -41,9 +44,23 @@ ColumnLayout {
         put("nodes", rows);
     }
     function pos(i) {
-        return layouts[nodes[i]?.id] || [18 + i % 3 * 165, 15 + Math.floor(i / 3) * 85];
+        const key = nodes[i]?.id;
+        if (motion && motion.key === key)
+            return motion.point;
+        return layouts[key] || [18 + i % 3 * 165, 15 + Math.floor(i / 3) * 85];
+    }
+    function finishMove() {
+        if (!motion)
+            return;
+        const move = motion;
+        motion = null;
+        const index = nodes.findIndex(n => n.id === move.key);
+        if (index >= 0 && (pos(index)[0] !== move.point[0] || pos(index)[1] !== move.point[1]))
+            editor.change("layout", Object.assign({}, layouts, {[move.key]: move.point}));
     }
     function add() {
+        if (!commitID())
+            return;
         let n = nodes.length + 1;
         while (nodes.some(row => row.id === "step-" + n))
             n++;
@@ -59,17 +76,23 @@ ColumnLayout {
         ]));
         current = nodes.length - 1;
     }
-    function rename(id) {
-        if (!nodes[current])
-            return;
-        let old = node.id;
-        if (id !== null && (!id || old === id || nodes.some(n => n.id === id)))
-            return;
+    function commitID() {
+        if (!editor.rename)
+            return true;
+        if (!editor.validID)
+            return false;
+        return renameStep(editor.rename.source, editor.rename.text);
+    }
+    function renameStep(old, id) {
+        const index = nodes.findIndex(n => n.id === old);
+        if (index < 0)
+            return false;
+        editor.rename = null;
         let rows = JSON.parse(JSON.stringify(nodes));
         if (id === null)
-            rows.splice(current, 1);
+            rows.splice(index, 1);
         else
-            rows[current].id = id;
+            rows[index].id = id;
         for (let n of rows) {
             n.requires = (n.requires || []).map(k => k === old ? id : k).filter(k => k !== null);
             if (n.reviews === old)
@@ -85,9 +108,23 @@ ColumnLayout {
             }),
             layout: layout
         });
+        return true;
     }
-    function split(s) {
-        return s.split(",").map(k => k.trim()).filter(Boolean);
+    function normalizedGraph() {
+        return Object.assign({}, graph, {
+            nodes: nodes.map(n => {
+                let copy = Object.assign({}, n);
+                for (let k of ["reads", "writes"])
+                    if (copy[k])
+                        copy[k] = copy[k].map(p => p.trim()).filter(Boolean);
+                return copy;
+            })
+        });
+    }
+    function keepVariant(value) {
+        editor.rename = null;
+        editor.changeFields({graph: value, variants: []});
+        current = 0;
     }
     RowLayout {
         ComboBox {
@@ -106,16 +143,12 @@ ColumnLayout {
         }
         ToolButton {
             text: "↶"
-            enabled: editor.undo.length > 0
-            onClicked: {
-                editor.redo = editor.redo.concat([editor.draft]);
-                editor.draft = editor.undo[editor.undo.length - 1];
-                editor.undo = editor.undo.slice(0, -1);
-            }
+            enabled: !!editor.rename || editor.undo.length > 0
+            onClicked: editor.undoChange()
         }
         ToolButton {
             text: "↷"
-            enabled: editor.redo.length > 0
+            enabled: !editor.rename && editor.redo.length > 0
             onClicked: {
                 editor.undo = editor.undo.concat([editor.draft]);
                 editor.draft = editor.redo[editor.redo.length - 1];
@@ -124,9 +157,9 @@ ColumnLayout {
         }
         Button {
             text: app.t("Check", "Проверить")
-            onClicked: app.call("check", {
-                graph: flow.graph
-            })
+            enabled: editor.validID
+            onClicked: if (flow.commitID())
+                app.call("check", {graph: flow.normalizedGraph()})
         }
     }
     TextField {
@@ -166,10 +199,7 @@ ColumnLayout {
             }
             Button {
                 text: app.t("Keep this one", "Оставить этот")
-                onClicked: {
-                    editor.change("graph", modelData);
-                    editor.change("variants", []);
-                }
+                onClicked: flow.keepVariant(modelData)
             }
         }
     }
@@ -192,7 +222,7 @@ ColumnLayout {
             text: app.t("Remove step", "Удалить шаг")
             enabled: !!flow.node.id
             onClicked: {
-                flow.rename(null);
+                flow.renameStep(flow.node.id, null);
                 flow.current = 0;
             }
         }
@@ -232,11 +262,12 @@ ColumnLayout {
             }
         }
         Repeater {
-            model: flow.nodes
+            model: flow.nodes.length
             delegate: Rectangle {
                 id: step
                 required property int index
-                required property var modelData
+                readonly property var row: flow.nodes[index] || ({})
+                objectName: "step-" + index
                 x: flow.pos(index)[0]
                 y: flow.pos(index)[1]
                 width: 136
@@ -251,24 +282,36 @@ ColumnLayout {
                         width: parent.width
                         elide: Text.ElideRight
                         font.bold: true
-                        text: step.modelData.id
+                        text: step.row.id || ""
                     }
                     Label {
                         color: app.quiet
-                        text: step.modelData.phase
+                        text: step.row.phase || ""
                     }
                 }
                 MouseArea {
                     anchors.fill: parent
-                    drag.target: step
-                    drag.minimumX: 0
-                    drag.minimumY: 0
+                    property point offset
                     preventStealing: true
-                    onPressed: flow.current = step.index
-                    onReleased: if (drag.active)
-                        editor.change("layout", Object.assign({}, flow.layouts, {
-                            [step.modelData.id]: [Math.round(step.x), Math.round(step.y)]
-                        }))
+                    onPressed: mouse => {
+                        if (!flow.commitID()) {
+                            mouse.accepted = false;
+                            return;
+                        }
+                        flow.current = step.index;
+                        offset = Qt.point(mouse.x, mouse.y);
+                    }
+                    onPositionChanged: mouse => {
+                        if (!pressed)
+                            return;
+                        let at = mapToItem(canvas.contentItem, mouse.x, mouse.y);
+                        flow.motion = {
+                            key: step.row.id,
+                            point: [Math.max(0, Math.round(at.x - offset.x)), Math.max(0, Math.round(at.y - offset.y))]
+                        };
+                    }
+                    onCanceled: flow.motion = null
+                    onReleased: flow.finishMove()
                 }
             }
         }
@@ -278,8 +321,12 @@ ColumnLayout {
         RowLayout {
             TextField {
                 Layout.fillWidth: true
-                text: flow.node.id || ""
-                onEditingFinished: flow.rename(text)
+                objectName: "stepID"
+                text: editor.rename && editor.rename.source === flow.node.id ? editor.rename.text : flow.node.id || ""
+                onTextEdited: editor.rename = text === flow.node.id ? null : {source: flow.node.id, text: text}
+                onAccepted: flow.commitID()
+                onActiveFocusChanged: if (!activeFocus)
+                    flow.commitID()
             }
             ComboBox {
                 model: flow.phases
@@ -293,7 +340,14 @@ ColumnLayout {
             }
         }
         Label {
-            visible: !!flow.node.legacy_native
+            visible: !editor.validID
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: app.t("Use a unique ID starting with a–z, then a–z, 0–9 or -, up to 40 characters.",
+                        "Укажите уникальный ID до 40 символов. Начните с a–z, далее допустимы a–z, 0–9 и дефис.")
+        }
+        Label {
+            visible: !!flow.node.legacy_native && !flow.node.lead && !flow.node.routes?.length && !flow.node.participants?.length
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             color: app.accent
@@ -339,10 +393,10 @@ ColumnLayout {
         }
         TextField {
             Layout.fillWidth: true
-            text: (flow.node.reads || []).join(", ")
+            objectName: "readPaths"
+            text: (flow.node.reads || []).join(",")
             placeholderText: app.t("Read paths, separated by commas", "Чтение, пути через запятую")
-            onEditingFinished: if (text !== (flow.node.reads || []).join(", "))
-                flow.update("reads", flow.split(text))
+            onTextEdited: flow.update("reads", text.split(","))
         }
         CheckBox {
             visible: flow.node.phase === "implement"
@@ -353,10 +407,10 @@ ColumnLayout {
         TextField {
             visible: flow.node.phase === "implement" && !flow.node.host_paths
             Layout.fillWidth: true
-            text: (flow.node.writes || []).join(", ")
+            objectName: "writePaths"
+            text: (flow.node.writes || []).join(",")
             placeholderText: app.t("Patch paths", "Пути для патча")
-            onEditingFinished: if (text !== (flow.node.writes || []).join(", "))
-                flow.update("writes", flow.split(text))
+            onTextEdited: flow.update("writes", text.split(","))
         }
         CheckBox {
             visible: flow.node.phase === "review"

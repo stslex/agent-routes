@@ -10,6 +10,10 @@ Item {
     property string status: ""
     readonly property var leads: [...new Set(app.runs.map(r => r.host || "Legacy"))]
     readonly property var states: [...new Set(app.runs.map(r => r.state))]
+    onLeadsChanged: if (leader && !leads.includes(leader))
+        leader = ""
+    onStatesChanged: if (status && !states.includes(status))
+        status = ""
     readonly property var groups: {
         let map = new Map();
         for (let r of app.runs) {
@@ -78,8 +82,8 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
                 model: [app.t("All leads", "Ведущий")].concat(view.leads)
-                onActivated: view.leader = currentIndex ? currentText : ""
-                currentIndex: Math.max(0, model.indexOf(view.leader))
+                onActivated: view.leader = view.leads[currentIndex - 1] || ""
+                currentIndex: view.leads.indexOf(view.leader) + 1
             }
             ComboBox {
                 Layout.fillWidth: true

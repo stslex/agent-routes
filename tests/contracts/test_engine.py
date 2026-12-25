@@ -683,6 +683,33 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
             )
         )
 
+    def test_panel_hermes_login_portability(self):
+        state = self.panel("load")["value"]
+        connection = {"name": "Shared", "kind": "hermes", "codex_login": True}
+
+        def save(value, revision):
+            return self.panel(
+                "save",
+                group="targets",
+                key="test",
+                original="test",
+                value=value,
+                revision=revision,
+            )
+
+        result = save(connection, state["revision"])
+        if os.uname().sysname == "Linux":
+            self.assertIn("requires macOS", result["error"])
+            doc = state["catalog"]
+            doc["targets"]["test"] = connection
+            self.file.write_text(json.dumps(doc))
+            imported = self.panel("load")["value"]
+            result = save({**connection, "name": "Edited"}, imported["revision"])
+        saved = result["value"]
+        self.assertTrue(saved["catalog"]["targets"]["test"]["codex_login"])
+        profile = save({**connection, "codex_login": False}, saved["revision"])["value"]
+        self.assertFalse(profile["catalog"]["targets"]["test"]["codex_login"])
+
     def test_rename_keeps_pending_migration_variants_editable(self):
         node = {
             "id": "ask",

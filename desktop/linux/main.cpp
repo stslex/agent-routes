@@ -18,6 +18,9 @@
 #include <QSystemTrayIcon>
 #include <QTimer>
 #include <QUuid>
+#ifdef AR_PANEL_TEST
+#include "panel_test.hpp"
+#endif
 
 class Bridge : public QObject {
     Q_OBJECT
@@ -223,28 +226,9 @@ int main(int argc, char **argv) {
         }
         if (tab >= 0)
             window->grabWindow().save(QString("tab-%1.png").arg(tab));
-        if (tab == 1 || tab == 2) {
-            auto exercise = qml.evaluate(QStringLiteral(R"JS((    function exercise(window) {
-        let pageItem=window.fixturePage
-        let people=pageItem.draft?.participants||pageItem.draft?.graph?.nodes[0]?.participants||[]
-        if(!window.loaded||people.length!==100||new Set(people.map(r=>r.id)).size!==100)return false
-        let copy=people.slice()
-        copy[50]=Object.assign({},copy[50],{name:"Changed"})
-        copy.reverse()
-        if(window.page===1)pageItem.change("participants",copy)
-        else {
-            let g=pageItem.draft.graph
-            pageItem.change("graph",Object.assign({},g,{nodes:[Object.assign({},g.nodes[0],{participants:copy})]}))
-        }
-        pageItem.send(false)
-        return true
-    }
-))JS"));
-            auto result = exercise.call({qml.newQObject(window)});
-            if (result.isError() || !result.toBool()) {
-                app.exit(4);
-                return;
-            }
+        if (tab >= 0 && !exercisePanel(qml, window, tab)) {
+            app.exit(4);
+            return;
         }
         if (++tab == 5) {
             app.quit();
