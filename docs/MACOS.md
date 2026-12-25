@@ -31,4 +31,6 @@ swift test --package-path desktop/macOS
 desktop/macOS/scripts/build.sh
 ~~~
 
+For interactive QA use a disposable macOS account or VM with synthetic data. A Finder or window manager relaunch may drop a temporary `HOME` and reconnect the app to the signed-in user's configuration. Keep a test bundle out of Applications. Opening an existing 0.x catalog displays a preview. Saving changes or refreshing commands still performs migration.
+
 The local build is ad hoc signed by default. The macOS workflow exercises an extracted copy of the archive using a temporary home. Verify real account integration separately. Google login requires a signed Antigravity CLI, its credential scope and the login Keychain. An unsupported installation must fail closed.

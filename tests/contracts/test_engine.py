@@ -154,6 +154,59 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.cli("migrate", "--restore")
         self.assertTrue(json.loads(self.file.read_text())["allow_all"])
 
+    def test_panel_launch_preserves_legacy_files_until_explicit_save(self):
+        before = self.file.read_bytes()
+        manifest = self.file.parent / "backup-v1/manifest.json"
+        skills = Path(self.env["HOME"]) / ".agents/skills"
+        for _ in range(2):
+            loaded = self.panel("load")["value"]
+            self.panel("hosts")
+            self.panel("activity")
+            self.assertEqual(self.file.read_bytes(), before)
+            self.assertFalse(manifest.exists())
+            self.assertFalse(skills.exists())
+            self.assertTrue(loaded["migration_pending"])
+            self.assertEqual(loaded["catalog"]["version"], 2)
+
+        saved = self.panel(
+            "preferences", revision=loaded["revision"], timeout_minutes=20
+        )["value"]
+        self.assertEqual(saved["catalog"]["timeout_minutes"], 20)
+        self.assertTrue(manifest.is_file())
+        self.assertTrue((skills / "team/SKILL.md").is_file())
+        self.assertEqual(self.panel("load")["value"], saved)
+        self.cli("migrate", "--restore")
+        self.assertTrue(self.panel("load")["value"]["migration_pending"])
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertFalse((skills / "team/SKILL.md").exists())
+
+    def test_stale_panel_cannot_undo_rollback(self):
+        before = self.file.read_bytes()
+        self.cli("migrate")
+        old = self.panel("load")["value"]
+        self.cli("migrate", "--restore")
+        stale = old["revision"]
+        for action, args in [
+            ("sync", {}),
+            ("preferences", {"tray": False}),
+            (
+                "save",
+                {
+                    "group": "routes",
+                    "key": "team",
+                    "value": old["catalog"]["routes"]["team"],
+                },
+            ),
+        ]:
+            with self.subTest(action=action):
+                self.assertIn("error", self.panel(action, revision=stale, **args))
+                self.assertEqual(self.file.read_bytes(), before)
+        fresh = self.panel("load")["value"]
+        self.assertNotEqual(fresh["revision"], stale)
+        synced = self.panel("sync", revision=fresh["revision"])["value"]
+        self.assertEqual(synced, old)
+        self.assertEqual(json.loads(self.file.read_bytes())["version"], 2)
+
     def test_graph(self):
         self.cli("init")
         cfg = json.loads(self.file.read_text())
@@ -410,7 +463,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.assertEqual(host.read_bytes(), before)
         self.assertIn("error", self.panel("start"))
 
-    def legacy_commands(self, *names):
+    def legacy_commands(self, *names, integration="test"):
         import hashlib
 
         skills = Path(self.env["HOME"]) / ".agents/skills"
@@ -422,7 +475,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
                 "outcome": "Inspect",
                 "acceptance": "Report",
                 "owners": ["route"],
-                "alternatives": ["test"],
+                "alternatives": [integration],
             }
             text = f"old {name}".encode()
             items[name] = {
@@ -450,6 +503,28 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         )
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(message, refused.stderr)
+
+    def test_panel_previews_workflow_library_without_config(self):
+        skills = self.legacy_commands("lint", "personal", integration="glm")
+        self.file.unlink()
+        (skills / "workflow-personal/SKILL.md").write_text("edited")
+        expected = self.cli("migrate", "--preview")
+        result = self.panel("load")["value"]
+        self.assertFalse(self.file.exists())
+        self.assertTrue(result["migration_pending"])
+        self.assertEqual(result["catalog"], expected)
+        self.assertIn(
+            "Edited command preserved: workflow-personal/SKILL.md", expected["notices"]
+        )
+        self.assertEqual((skills / "workflow-lint/SKILL.md").read_text(), "old lint")
+        self.assertFalse((skills / "lint").exists())
+        self.assertEqual(
+            self.panel("sync", revision=result["revision"])["value"]["catalog"],
+            expected,
+        )
+        self.cli("migrate", "--restore")
+        self.assertTrue(self.panel("load")["value"]["migration_pending"])
+        self.assertFalse(self.file.exists())
 
     def test_rollback_preserves_recreated_command(self):
         skills = self.legacy_commands("lint")
@@ -638,7 +713,12 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
             )
             for i in reversed(range(100))
         ]
-        step = dict(id="scan", phase="investigate", outcome="Scan", acceptance="Report")
+        step = {
+            "id": "scan",
+            "phase": "investigate",
+            "outcome": "Scan",
+            "acceptance": "Report",
+        }
         review = dict(
             step,
             id="review",
@@ -647,13 +727,22 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
             requires=["scan"],
             reviews="scan",
         )
-        graph = dict(kind="workflow", nodes=[dict(step, participants=members), review])
-        entry = dict(
-            name="Audit", graph=graph, layout={"scan": [10, 30]}, installed=True
-        )
-        req = dict(
-            group="workflows", key="audit", value=entry, revision=state["revision"]
-        )
+        graph = {
+            "kind": "workflow",
+            "nodes": [dict(step, participants=members), review],
+        }
+        entry = {
+            "name": "Audit",
+            "graph": graph,
+            "layout": {"scan": [10, 30]},
+            "installed": True,
+        }
+        req = {
+            "group": "workflows",
+            "key": "audit",
+            "value": entry,
+            "revision": state["revision"],
+        }
         self.assertTrue(self.panel("check", graph=graph)["value"]["valid"])
         self.assertIn("value", self.panel("save", **req))
         current = self.panel("load")["value"]

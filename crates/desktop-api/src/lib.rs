@@ -98,7 +98,15 @@ pub fn handle(req: &Value) -> Result<Value> {
     ensure!(req["version"] == 2, "desktop protocol v2 required");
     let db = Db::open()?;
     match field(req, "action")? {
-        "load" => Ok(view(&catalog::upgrade()?)),
+        "load" => {
+            let (catalog, pending) = catalog::open_panel()?;
+            let mut data = view(&catalog);
+            if pending {
+                data["migration_pending"] = json!(true);
+                data["revision"] = json!(catalog::panel_revision(&catalog, true));
+            }
+            Ok(data)
+        }
         "save" => save_edit(req),
         "preferences" => {
             let mut c = catalog::load()?;
@@ -110,7 +118,10 @@ pub fn handle(req: &Value) -> Result<Value> {
             }
             Ok(view(&catalog::commit(&c, field(req, "revision")?)?))
         }
-        "sync" => Ok(view(&catalog::sync()?)),
+        "sync" => Ok(view(&catalog::commit(
+            &catalog::load()?,
+            field(req, "revision")?,
+        )?)),
         "hosts" => Ok(catalog::hosts::list()),
         "install" => catalog::hosts::install(field(req, "host")?, true),
         "models" => Ok(ar_providers::models(

@@ -30,6 +30,7 @@ ApplicationWindow {
         })
     property var runs: []
     property var hosts: []
+    property bool migrationPending: false
     property string revision
     property string error
     property bool loaded: false
@@ -87,6 +88,8 @@ ApplicationWindow {
         target: native
         function onReply(tag, data, message) {
             if (message) {
+                if (message === "catalog changed, reload before saving" && ["save", "preferences", "sync"].includes(tag))
+                    win.call("load");
                 win.notify(message);
                 return;
             }
@@ -95,7 +98,12 @@ ApplicationWindow {
                 win.cfg = data.catalog;
                 win.loaded = true;
                 let notices = (win.cfg.notices || []).join("\n");
-                if (notices && native.preference("notices") !== notices) {
+                const wasPending = win.migrationPending;
+                win.migrationPending = data.migration_pending === true;
+                if (win.migrationPending && !wasPending) {
+                    const warning = win.t("Previewing 0.x. Saving catalog changes or refreshing commands will migrate your settings and create a backup.", "Предпросмотр 0.x. Сохранение изменений в каталоге или обновление команд перенесёт настройки и создаст резервную копию.");
+                    win.showText(win.t("Migration preview", "Предпросмотр миграции"), warning + "\n\n" + notices);
+                } else if (!win.migrationPending && notices && native.preference("notices") !== notices) {
                     native.put("notices", notices);
                     win.showText(win.t("Command and access changes", "Изменения команд и доступа"), notices);
                 }

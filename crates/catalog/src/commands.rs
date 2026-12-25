@@ -159,8 +159,11 @@ pub fn restore() -> Result<()> {
     recover()
 }
 pub fn sync() -> Result<Catalog> {
+    let _guard = lock(&config().join(".catalog.lock"))?;
+    recover()?;
     let c = load()?;
-    commit(&c, &digest(&c))
+    validate(&c)?;
+    write(&c, &c)
 }
 fn plan(c: &Catalog, previous: &Catalog, first: bool) -> Result<(Catalog, Backup)> {
     let mut c = c.clone();
@@ -206,7 +209,10 @@ pub fn preview() -> Result<Catalog> {
     if cfg().exists() && read(&cfg())?["version"] == 2 {
         return Ok(c);
     }
-    Ok(plan(&c, &c, true)?.0)
+    planned(&c)
+}
+pub(super) fn planned(c: &Catalog) -> Result<Catalog> {
+    Ok(plan(c, c, true)?.0)
 }
 pub(super) fn write(c: &Catalog, previous: &Catalog) -> Result<Catalog> {
     let first = !cfg().exists() || read(&cfg())?["version"] != 2;

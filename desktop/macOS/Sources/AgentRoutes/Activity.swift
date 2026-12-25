@@ -217,7 +217,9 @@ struct Preferences: View {
                     }
                 }
                 Text("agent-routes mcp").font(.body.monospaced()).textSelection(.enabled)
-                Button(p.t("Refresh commands","Обновить команды")) { p.send("sync") }
+                Button(p.migrationPending
+                       ? p.t("Migrate and refresh commands","Перенести настройки и обновить команды")
+                       : p.t("Refresh commands","Обновить команды")) { p.send("sync", ["revision": p.revision]) }
                 ForEach(p.catalog["notices"].list.indices, id: \.self) { i in Text(p.catalog["notices"][i].str) }
             }
             Section(p.t("Updates","Обновления")) {

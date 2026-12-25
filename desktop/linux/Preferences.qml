@@ -123,8 +123,10 @@ ScrollView {
             }
         }
         Button {
-            text: app.t("Refresh commands", "Обновить команды")
-            onClicked: app.call("sync")
+            text: app.migrationPending ? app.t("Migrate and refresh commands", "Перенести настройки и обновить команды") : app.t("Refresh commands", "Обновить команды")
+            onClicked: app.call("sync", {
+                revision: app.revision
+            })
         }
         Repeater {
             model: app.cfg.notices || []

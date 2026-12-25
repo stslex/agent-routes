@@ -8,6 +8,7 @@ import RyokuDesign
 @MainActor final class Panel: ObservableObject {
     @Published var catalog: Doc = .null
     @Published var revision = Doc.null
+    @Published var migrationPending = false
     @Published var rows: [Doc] = []
     @Published var hosts: [Doc] = []
     @Published var error = ""
@@ -44,7 +45,12 @@ import RyokuDesign
                 revision = result["revision"]
                 catalog = result["catalog"]
                 let notices = catalog["notices"].list.map(\.str).joined(separator:"\n")
-                if !notices.isEmpty && UserDefaults.standard.string(forKey:"notices") != notices {
+                let wasPending = migrationPending
+                migrationPending = result["migration_pending"].yes
+                if migrationPending && !wasPending {
+                    report = t("Previewing 0.x. Saving catalog changes or refreshing commands will migrate your settings and create a backup.",
+                               "Предпросмотр 0.x. Сохранение изменений в каталоге или обновление команд перенесёт настройки и создаст резервную копию.") + "\n\n" + notices
+                } else if !migrationPending && !notices.isEmpty && UserDefaults.standard.string(forKey:"notices") != notices {
                     UserDefaults.standard.set(notices,forKey:"notices")
                     report = notices
                 }
@@ -63,7 +69,7 @@ import RyokuDesign
             // The editor retains its draft and original revision until reset.
             if action == "load" {
                 reloadPending = error is EngineDisconnected
-            } else if error is EngineDisconnected || action == "save" || action == "preferences" {
+            } else if error is EngineDisconnected || action == "save" || action == "preferences" || action == "sync" {
                 await call("load")
             }
             let message = error.localizedDescription

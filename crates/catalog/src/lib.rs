@@ -384,39 +384,91 @@ pub fn validate(c: &Catalog) -> Result<()> {
     }
     Ok(())
 }
-pub fn load() -> Result<Catalog> {
-    if !cfg().exists() {
-        return convert(
+enum Source {
+    Fresh,
+    Legacy,
+    Current,
+}
+
+fn snapshot() -> Result<(Catalog, Source)> {
+    if !cfg().try_exists()? {
+        let c = convert(
             &serde_json::from_str(include_str!("../data/defaults.json"))?,
             true,
-        );
+        )?;
+        // The 0.x editor can install workflows before saving global settings.
+        for item in [
+            "workflows-v1.json",
+            "templates-v1",
+            "coordination-v1",
+            "command-access-v1",
+            "backup-v1/manifest.json",
+        ] {
+            if config().join(item).try_exists()? {
+                return Ok((c, Source::Legacy));
+            }
+        }
+        return Ok((c, Source::Fresh));
     }
     let v = read(&cfg())?;
     if v["version"] == 2 {
         let c = serde_json::from_value(v)?;
         validate(&c)?;
-        Ok(c)
+        Ok((c, Source::Current))
     } else {
-        convert(&v, false)
+        Ok((convert(&v, false)?, Source::Legacy))
     }
 }
+pub fn load() -> Result<Catalog> {
+    Ok(snapshot()?.0)
+}
+
+// A rollback can restore exactly the same content as a v2 catalog. A preview
+// must still have a distinct revision so a stale panel cannot undo that rollback.
+pub fn panel_revision(c: &Catalog, pending: bool) -> String {
+    if pending {
+        digest(("legacy", c))
+    } else {
+        digest(c)
+    }
+}
+
 pub fn commit(c: &Catalog, expected: &str) -> Result<Catalog> {
     let _guard = lock(&config().join(".catalog.lock"))?;
     commands::recover()?;
-    let current = load()?;
+    let (current, source) = snapshot()?;
+    let current = if matches!(source, Source::Legacy) {
+        commands::planned(&current)?
+    } else {
+        current
+    };
     ensure!(
-        digest(&current) == expected,
+        !matches!(source, Source::Fresh)
+            && panel_revision(&current, matches!(source, Source::Legacy)) == expected,
         "catalog changed, reload before saving"
     );
     validate(c)?;
     commands::write(c, &current)
 }
+
+/// Opening a panel (including an automatic restart) must not migrate an
+/// existing 0.x catalog or install its commands. A subsequent save uses the
+/// ordinary revision check and creates the rollback manifest in commands::write.
+pub fn open_panel() -> Result<(Catalog, bool)> {
+    initialize(false)
+}
+
 pub fn upgrade() -> Result<Catalog> {
+    Ok(initialize(true)?.0)
+}
+
+fn initialize(migrate: bool) -> Result<(Catalog, bool)> {
     let _guard = lock(&config().join(".catalog.lock"))?;
     commands::recover()?;
-    if cfg().exists() && read(&cfg())?["version"] == 2 {
-        return load();
+    let (c, source) = snapshot()?;
+    match source {
+        Source::Current => Ok((c, false)),
+        Source::Legacy if !migrate => Ok((commands::planned(&c)?, true)),
+        _ => Ok((commands::write(&c, &c)?, false)),
     }
-    let c = load()?;
-    commands::write(&c, &c)
 }

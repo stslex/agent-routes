@@ -6,7 +6,7 @@ This release replaces the runtime with Rust, the Linux Python bridge with C++20 
 
 1. Finish active 0.x work and close old panels and MCP servers. Keep the 0.x binary until the migration is verified.
 2. Run `agent-routes migrate --preview` from the new installation. This prints the converted catalog locally. Review command names, model choices and notices before sharing this output.
-3. Run `agent-routes migrate` or open the new desktop. The engine writes a v2 catalog, records a rollback manifest and updates owned command files. Repeating migration returns the same saved IDs.
+3. Opening the desktop with a 0.x catalog now previews it without replacing the catalog or commands. Run `agent-routes migrate` or choose **Migrate and refresh commands** in Settings when ready. Saving a catalog edit, including a tray or timeout change, also commits the migration. The engine writes a v2 catalog, records a rollback manifest and updates owned command files. Repeating migration returns the same saved IDs.
 4. Check **Settings → MCP clients**. Update outdated paths, especially versioned Nix store paths. `agent-routes register --host codex` updates a recognized launcher explicitly. Custom entries, JSONC and managed files require a manual edit. Restart the MCP client.
 5. Resolve notices in **Workflows**. Select a variant if project policies supplied different worker choices. For a legacy `native` node that has no other executor, choose a participant, a route or an explicit lead. You can no longer create native subagent nodes.
 6. Verify a command with `agent-routes preview ID` and inspect old runs in Activity.
