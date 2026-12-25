@@ -82,6 +82,31 @@ pub fn safe(p: &str) -> bool {
                 .any(|s| c.ends_with(s))
         })
 }
+fn git_store(p: &Path) -> bool {
+    p.join("HEAD").is_file() && p.join("objects").is_dir() && p.join("refs").is_dir()
+}
+
+fn protected() -> Vec<PathBuf> {
+    let location = |name, default| std::env::var_os(name).map(PathBuf::from).unwrap_or(default);
+    let cfg = config();
+    let codex = location("CODEX_HOME", home().join(".codex"));
+    let mut paths = vec![
+        cfg.parent().unwrap().join("opencode"),
+        location("XDG_DATA_HOME", home().join(".local/share")).join("opencode"),
+        codex.join("auth.json"),
+        codex.join("config.toml"),
+        home().join(".config/antigravity"),
+        home().join("Library/Application Support/Antigravity"),
+        home().join("Library/Keychains"),
+        cfg,
+        state(),
+    ];
+    if let Some(path) = std::env::var_os("OPENCODE_CONFIG") {
+        paths.push(PathBuf::from(path));
+    }
+    paths
+}
+
 pub fn root(dir: &Path) -> Result<Value> {
     ensure!(
         dir.is_absolute()
@@ -95,16 +120,24 @@ pub fn root(dir: &Path) -> Result<Value> {
     // HOME and XDG paths may use symlinks, case aliases or Darwin's data volume.
     // Compare directory identities as well as the spelling of protected paths.
     let identity = |m: &fs::Metadata| (m.dev(), m.ino());
-    let is_home = home()
-        .metadata()
-        .is_ok_and(|m| identity(&m) == identity(&meta));
-    let private = [config(), state()];
+    let private = protected();
+    // Exclude both directions. Re-rooting above a private directory would
+    // otherwise include the server's own state in full snapshots and diffs.
+    let contains_root = |d: &Path| {
+        let absolute = d.canonicalize().unwrap_or_else(|_| d.to_owned());
+        absolute.starts_with(&path)
+            || absolute
+                .ancestors()
+                .any(|a| a.metadata().is_ok_and(|m| identity(&m) == identity(&meta)))
+    };
     ensure!(
         meta.is_dir()
             && path.parent().is_some()
-            && path != home()
-            && !is_home
-            && !private.iter().any(|d| path.starts_with(d)),
+            && !contains_root(&home())
+            && !contains_root(Path::new("/tmp"))
+            && !private
+                .iter()
+                .any(|d| path.starts_with(d) || contains_root(d)),
         "choose a code folder"
     );
     let excluded: Vec<_> = private
@@ -120,9 +153,7 @@ pub fn root(dir: &Path) -> Result<Value> {
             ensure!(
                 (p == Path::new("/build") && p != path
                     || safe(part.to_str().context("invalid folder")?))
-                    && !((p.join("HEAD").is_file())
-                        && p.join("objects").is_dir()
-                        && p.join("refs").is_dir()),
+                    && !git_store(p),
                 "private or generated path"
             );
         }
@@ -187,53 +218,77 @@ fn git(p: &Path, args: &[&str]) -> Result<Vec<u8>> {
     ensure!(out.status.success(), "git {} failed", args[0]);
     Ok(out.stdout)
 }
-fn walk(base: &Path, rel: &Path, names: &mut BTreeSet<String>, strict: bool) -> Result<()> {
+fn walk(base: &Path, rel: &Path, names: &mut BTreeSet<String>) -> Result<()> {
     for e in fs::read_dir(base.join(rel))? {
         let e = e?;
         let part = rel.join(e.file_name());
         let name = part.to_str().context("non-UTF8 path")?;
         let t = e.file_type()?;
-        if !safe(name) || t.is_symlink() || !(t.is_file() || t.is_dir()) {
-            ensure!(!strict, "unsafe output path");
-            continue;
-        }
+        ensure!(
+            safe(name) && (t.is_file() || t.is_dir()),
+            "unsafe output path"
+        );
         if t.is_dir() {
-            walk(base, &part, names, strict)?
+            walk(base, &part, names)?
         } else {
             names.insert(name.into());
         }
     }
     Ok(())
 }
+fn checkout(p: &Path) -> bool {
+    p.ancestors()
+        .any(|d| d.join(".git/HEAD").is_file() || d.join(".git").is_file())
+}
+// Cache the check per parent, including directories only present in the baseline.
+fn inside_store(root: &Path, name: &str, cache: &mut Map<bool>) -> bool {
+    Path::new(name)
+        .ancestors()
+        .skip(1)
+        .filter_map(Path::to_str)
+        .take_while(|d| !d.is_empty())
+        .any(|d| {
+            *cache
+                .entry(d.to_owned())
+                .or_insert_with(|| git_store(&root.join(d)))
+        })
+}
+fn source_names(p: &Path) -> Result<Vec<u8>> {
+    let args = [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        ".",
+    ];
+    if checkout(p) {
+        return git(p, &args);
+    }
+    // Use Git's per-directory ignore semantics without changing a standalone folder.
+    let empty = tempfile::tempdir()?;
+    git(empty.path(), &["init", "--quiet", "--template="])?;
+    let metadata = format!("--git-dir={}", empty.path().join(".git").display());
+    let mut options = vec![metadata.as_str(), "--work-tree=."];
+    options.extend(args);
+    git(p, &options)
+}
 fn scan(p: &Path, paths: &[String], strict: bool) -> Result<Tree> {
     let dir = File::open(p)?;
     let mut names = BTreeSet::new();
-    if !strict
-        && p.ancestors()
-            .any(|d| d.join(".git/HEAD").is_file() || d.join(".git").is_file())
-    {
-        for name in git(
-            p,
-            &[
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "--",
-                ".",
-            ],
-        )?
-        .split(|b| *b == 0)
-        {
+    if !strict {
+        let mut stores = Map::new();
+        for name in source_names(p)?.split(|b| *b == 0) {
             if let Ok(n) = std::str::from_utf8(name)
                 && safe(n)
+                && !inside_store(p, n, &mut stores)
             {
                 names.insert(n.to_string());
             }
         }
     } else {
-        walk(p, Path::new(""), &mut names, strict)?
+        walk(p, Path::new(""), &mut names)?
     }
     let mut tree = Map::new();
     for name in names {
@@ -305,11 +360,7 @@ fn baseline(p: &Path, base: &str, paths: &[String]) -> Result<Tree> {
                 .all(|b| b.is_ascii_alphanumeric() || b"._/^~-".contains(&b)),
         "invalid base"
     );
-    if !p
-        .ancestors()
-        .any(|d| d.join(".git/HEAD").is_file() || d.join(".git").is_file())
-        || base == "HEAD" && git(p, &["rev-parse", "--verify", "HEAD"]).is_err()
-    {
+    if !checkout(p) || base == "HEAD" && git(p, &["rev-parse", "--verify", "HEAD"]).is_err() {
         ensure!(base == "HEAD", "no baseline");
         return Ok(result);
     }
@@ -322,6 +373,7 @@ fn baseline(p: &Path, base: &str, paths: &[String]) -> Result<Tree> {
             &format!("{base}^{{tree}}"),
         ],
     )?)?;
+    let mut stores = Map::new();
     for row in git(p, &["ls-tree", "-rlz", tree.trim(), "--", "."])?.split(|b| *b == 0) {
         if row.is_empty() {
             continue;
@@ -333,6 +385,7 @@ fn baseline(p: &Path, base: &str, paths: &[String]) -> Result<Tree> {
         if info.len() != 4
             || !matches!(info[0], "100644" | "100755")
             || !safe(name)
+            || inside_store(p, name, &mut stores)
             || info[3].parse::<u64>()? > LIMIT
             || !paths.is_empty() && !paths.iter().any(|s| Path::new(name).starts_with(s))
         {

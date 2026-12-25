@@ -286,7 +286,13 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         inv = peer.call("open", command_id="team", goal="test")["invocation_id"]
         history = home / ".state/agent-routes/v2"
         history.mkdir(parents=True, exist_ok=True)
-        for folder in [home, self.file.parent, history]:
+        for folder in [
+            home,
+            self.file.parent,
+            history,
+            history.parents[1],
+            self.file.parents[1],
+        ]:
             with self.subTest(folder=folder):
                 self.assertTrue(folder.is_dir())
                 peer.call(
@@ -296,6 +302,41 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
                     purpose="private folder must stay excluded",
                     error=True,
                 )
+
+    def test_lead_aliases_and_independent_choices(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        rows = doc["routes"]["team"]["participants"]
+        rows[0].update(phase_effort={}, effort=None)
+        rows.append(dict(rows[0], id="a" * 32, model=None, effort="high"))
+        self.file.write_text(json.dumps(doc))
+        a = Peer(self, True)
+        for alias in ("custom:route:", "custom:", "openai-codex:"):
+            inv = a.call(
+                "open",
+                command_id="team",
+                goal="test",
+                lead_model=alias + "offline-test",
+            )
+            self.assertTrue(inv["participants"][0]["excluded"])
+            args = {"invocation_id": inv["invocation_id"], "phase": "review"}
+            fixed = {"participant_id": rows[0]["id"], "goal": "test", "effort": "high"}
+            dynamic = {
+                "participant_id": rows[1]["id"],
+                "goal": "test",
+                "model": "offline-test",
+            }
+            for assignment in [
+                fixed,
+                dynamic,
+                dict(dynamic, model="other", effort="low"),
+            ]:
+                a.call("preview", **args, assignments=[assignment], error=True)
+            a.call("authorize", **args, purpose="substitute", error=True)
+            plan = a.call("preview", **args, assignments=[dict(dynamic, model="other")])
+            self.assertEqual(plan["workers"][0]["recipient"]["effort"], "high")
+            self.assertEqual(plan["workers"][0]["recipient"]["model"], "other")
+        self.assertEqual(a.prompts, [])
 
     def test_lead_excluded(self):
         self.cli("init")
@@ -427,7 +468,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         )
 
     def test_host_preflight(self):
-        self.cli("init")
+        before = self.file.read_bytes()
         home = Path(self.env["HOME"])
         shared = home / ".agents/mcp.json"
         shared.parent.mkdir(exist_ok=True)
@@ -440,6 +481,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.assertEqual(native.read_text(), '{"hooks":{}}')
         native.write_text('{"mcp":{"servers":{"other":{}}}}')
         self.assertEqual(self.cli("register", "--host", "zcode")["state"], "installed")
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertFalse((self.file.parent / "backup-v1").exists())
         self.assertIn("other", json.loads(native.read_bytes())["mcp"]["servers"])
         os.mkfifo(home / ".codex/config.toml")
         rows = subprocess.check_output(
@@ -457,6 +500,13 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.cli("register", "--host", "codex")
         self.assertNotIn("/old/", host.read_text())
         self.assertEqual(self.cli("hosts")[0]["state"], "existing")
+        stable = host.parent / "agent-routes"
+        stable.symlink_to(BIN)
+        host.write_text(
+            f'[mcp_servers.agent-routes]\ncommand = "{stable}"\nargs = ["mcp"]\n'
+        )
+        self.assertEqual(self.cli("register", "--host", "codex")["state"], "existing")
+        self.assertIn(str(stable), host.read_text())
         host.write_text(host.read_text() + 'env = {custom = "preserve"}\n')
         before = host.read_bytes()
         self.assertEqual(self.cli("register", "--host", "codex")["state"], "conflict")
@@ -784,6 +834,188 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
                 return doc
             time.sleep(0.05)
         self.fail(doc)
+
+    def dispatch(self, peer, request, key):
+        plan = peer.call("preview", **request)
+        return peer.call(
+            "start",
+            invocation_id=request["invocation_id"],
+            preview_id=plan["preview_id"],
+            request_id=key,
+        )["run_id"]
+
+    def test_decisions_follow_current_dependencies(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        node = {
+            "phase": "investigate",
+            "lead": True,
+            "outcome": "inspect",
+            "acceptance": "report",
+        }
+        steps = [
+            dict(node, id="a"),
+            dict(node, id="b", requires=["a"]),
+            dict(node, id="c", requires=["b"]),
+        ]
+        doc["workflows"]["flow"] = {
+            "key": "a" * 32,
+            "graph": {"kind": "workflow", "nodes": steps},
+        }
+        self.file.write_text(json.dumps(doc))
+        a = Peer(self)
+        inv = a.call("open", command_id="flow", goal="test")["invocation_id"]
+        req = {
+            "invocation_id": inv,
+            "workflow": "flow",
+            "phase": "investigate",
+            "lead": True,
+        }
+        for step in "ab":
+            run = self.dispatch(a, dict(req, step=step), step)
+            a.call("decide", run_id=run, action="accepted")
+        old = a.call("preview", step="c", **req)
+        repeat = self.dispatch(a, dict(req, step="a"), "repeat")
+        a.call("preview", step="b", **req, error=True)
+        a.call("preview", step="c", **req, error=True)
+        a.call("decide", run_id=repeat, action="accepted")
+        again = self.dispatch(a, dict(req, step="b"), "again")
+        a.call("decide", run_id=again, action="accepted")
+        a.call(
+            "start",
+            invocation_id=inv,
+            preview_id=old["preview_id"],
+            request_id="c",
+            error=True,
+        )
+        self.dispatch(a, dict(req, step="c"), "c")
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_multi_budgets_and_selected_material(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        route = doc["routes"]["team"]
+        route["calls"] = 1
+        member = route["participants"][0]
+        direct = dict(member, id="f" * 32)
+        node = {"id": "do", "outcome": "inspect", "acceptance": "report"}
+        research = dict(node, phase="investigate", routes=["team"])
+        review = dict(node, phase="review", participants=[direct], independent=False)
+        doc["workflows"] = {
+            "research": {
+                "key": "a" * 32,
+                "graph": {"kind": "workflow", "calls": 1, "nodes": [research]},
+            },
+            "review": {
+                "key": "b" * 32,
+                "graph": {"kind": "workflow", "calls": 1, "nodes": [review]},
+            },
+            "triage": {
+                "key": "c" * 32,
+                "graph": {
+                    "kind": "multi",
+                    "calls": 2,
+                    "workflows": ["research", "review"],
+                },
+            },
+        }
+        self.file.write_text(json.dumps(doc))
+        peer = Peer(self)
+        for sequence in [["review"], ["research", "review"]]:
+            inv = peer.call(
+                "open", command_id="triage", goal="test", lead_model="other"
+            )["invocation_id"]
+            peer.call("workflow", invocation_id=inv, sequence=sequence)
+            inputs = []
+            for step in sequence:
+                assigned = member if step == "research" else direct
+                req = {
+                    "invocation_id": inv,
+                    "workflow": step,
+                    "step": "do",
+                    "inputs": inputs,
+                    "phase": "investigate" if step == "research" else "review",
+                    "assignments": [
+                        {"participant_id": assigned["id"], "goal": "local test"}
+                    ],
+                }
+                run = self.dispatch(peer, req, inv + step)
+                self.assertEqual(self.wait_done(peer, run)["sequence"], sequence)
+                self.assertEqual(
+                    peer.call("result", run_id=run, worker=1)["report"], "okay"
+                )
+                peer.call("decide", run_id=run, action="accepted")
+                peer.call("preview", **req, error=True)
+                inputs = [{"run_id": run, "worker": 1, "source": "report"}]
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_compare_before_integration_and_persist_winner(self):
+        peer, base = self.replica(None)
+        doc = json.loads(self.file.read_text())
+        rows = doc["routes"]["team"]["participants"]
+        rows[2]["model"] = "arbiter"
+        node = {"routes": ["team"], "outcome": "code", "acceptance": "tests"}
+        steps = [
+            dict(node, id="write", phase="implement", host_paths=True),
+            dict(
+                node, id="compare", phase="review", requires=["write"], reviews="write"
+            ),
+        ]
+        doc["workflows"]["flow"] = {
+            "key": "a" * 32,
+            "graph": {"kind": "workflow", "nodes": steps},
+        }
+        self.file.write_text(json.dumps(doc))
+        inv = peer.call("open", command_id="flow", goal="test", lead_model="other")[
+            "invocation_id"
+        ]
+        req = dict(
+            base,
+            invocation_id=inv,
+            workflow="flow",
+            phase="implement",
+            step="write",
+            competing=True,
+            assignments=[dict(x, paths=["file"]) for x in base["assignments"][:2]],
+        )
+        run = self.dispatch(peer, req, "variants")
+        variants = self.wait_done(peer, run)
+        material = [{"run_id": run, "worker": i, "source": "patch"} for i in [1, 2]]
+        review = {
+            "invocation_id": inv,
+            "workflow": "flow",
+            "step": "compare",
+            "phase": "review",
+            "compare": True,
+            "inputs": material,
+            "assignments": base["assignments"][2:],
+        }
+        peer.call("preview", **dict(review, inputs=material[:1] * 2), error=True)
+        peer.call(
+            "preview", **dict(review, assignments=base["assignments"][:1]), error=True
+        )
+        peer.call("preview", **dict(review, compare=False), error=True)
+        compare = self.dispatch(peer, review, "compare")
+        self.wait_done(peer, compare)
+        peer.call("decide", run_id=compare, action="accepted")
+        peer.call("decide", run_id=run, action="accepted", worker=2, error=True)
+        (self.root / "file").write_text("after\n")
+        peer.call("decide", run_id=run, action="accepted", worker=2)
+        winner = self.cli("status", run)["winner"]
+        self.assertEqual(winner["attempt_id"], variants["workers"][1]["attempt_id"])
+        self.assertEqual(winner["participant_id"], rows[1]["id"])
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_result_write_failure_is_local(self):
+        peer, req = self.replica(1)
+        req["assignments"] = req["assignments"][:2]
+        req["assignments"][0]["goal"] = "local test wait"
+        run = self.dispatch(peer, req, "persist")
+        first = Path(self.env["XDG_STATE_HOME"]) / "agent-routes/v2" / run / "1"
+        (first / "result.json").mkdir(parents=True)
+        done = self.wait_done(peer, run)
+        self.assertEqual([w["state"] for w in done["workers"]], ["failed", "completed"])
+        self.assertEqual(peer.call("result", run_id=run, worker=2)["report"], "okay")
 
     @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
     def test_subtree_and_consent(self):
@@ -1229,6 +1461,8 @@ printf '{"type":"text","part":{"text":"%s"}}\n' "$model"
                 "authorize", **args, purpose="no eligible replacement", error=not allow
             )
             a.call("preview", **args, lead=True, error=not allow)
+            self.assertIn("$team", a.prompts[0])
+            self.assertIn("investigate", a.prompts[0])
             self.assertEqual(a.call("status")["runs"], [])
 
     def test_account_cache(self):
@@ -1257,6 +1491,12 @@ echo '{"id":2,"result":{"accountId":"synthetic","rateLimits":{"primary":{"usedPe
         info = self.cli("quota", "test", "--refresh")
         self.assertEqual(info["windows"][0]["remaining_percent"], 65)
         self.assertEqual(self.cli("quota", "test")["account_ref"], info["account_ref"])
+        cache = next(
+            (Path(self.env["XDG_STATE_HOME"]) / "agent-routes/quota-v2").glob("*.json")
+        )
+        for invalid in [[], "string", {"observed": -(2**63)}]:
+            cache.write_text(json.dumps(invalid))
+            self.assertEqual(self.cli("quota", "test")["state"], "unknown")
         (home / ".codex/auth.json").write_text(
             '{"tokens":{"account_id":"other","access_token":"synthetic"}}'
         )

@@ -1,5 +1,5 @@
 use super::*;
-async fn perform(p: &Plan, n: usize) -> Result<Value> {
+async fn perform(p: &Plan, n: usize, deadline: tokio::time::Instant) -> Result<Value> {
     let req = &p.request;
     let run = field(&p.info, "run_id")?;
     let dir = job(run, n)?;
@@ -70,6 +70,13 @@ async fn perform(p: &Plan, n: usize) -> Result<Value> {
         &work,
         req.phase == "implement",
         &prompt,
+        || {
+            ensure!(
+                Db::open()?.state(run, n)? == "running" && tokio::time::Instant::now() < deadline,
+                "assignment expired"
+            );
+            Ok(())
+        },
     )
     .await?;
     if req.phase == "review" {
@@ -103,10 +110,8 @@ async fn one(p: std::sync::Arc<Plan>, n: usize) -> Result<()> {
         db.reconcile()?;
         tokio::time::sleep(Duration::from_millis(100)).await
     }
-    let task = tokio::time::timeout(
-        Duration::from_secs(u64::from(p.timeout) * 60),
-        perform(&p, n),
-    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(u64::from(p.timeout) * 60);
+    let task = tokio::time::timeout_at(deadline, perform(&p, n, deadline));
     tokio::pin!(task);
     loop {
         tokio::select! {
@@ -129,11 +134,29 @@ pub async fn supervise(run: &str, fp: &str) -> Result<()> {
     fs::remove_file(spec)?;
     let p = std::sync::Arc::new(p);
     let mut set = tokio::task::JoinSet::new();
+    let mut slots = std::collections::HashMap::new();
     for n in 1..=p.rows.len() {
-        set.spawn(one(p.clone(), n));
+        slots.insert(set.spawn(one(p.clone(), n)).id(), n);
     }
-    while let Some(done) = set.join_next().await {
-        done??
+    // Dropping a JoinSet aborts every sibling. Even if the database itself
+    // cannot record one failure, let independent workers finish and clean up.
+    let mut result = Ok(());
+    while let Some(done) = set.join_next_with_id().await {
+        let id = match done {
+            Ok((_, Ok(()))) => continue,
+            Ok((id, Err(_))) => id,
+            Err(error) => error.id(),
+        };
+        if let Err(e) = Db::open().and_then(|db| {
+            db.finish(
+                run,
+                slots[&id],
+                "failed",
+                "Could not persist the worker result.",
+            )
+        }) {
+            result = Err(e);
+        }
     }
-    Ok(())
+    result
 }

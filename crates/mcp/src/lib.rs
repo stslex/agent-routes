@@ -232,9 +232,9 @@ impl Server {
             return s.open(&ar_catalog::load()?, &v, r);
         }
         if name == "routes_authorize" {
-            let mut session = self.session.lock().await;
-            let inv = session.invocation(&v)?;
             let purpose = field(&v, "purpose")?;
+            // Elicitation can last minutes. Do not block cancellation or status.
+            let command = self.session.lock().await.invocation(&v)?.command.clone();
             if let Some(path) = v["folder"].as_str() {
                 let r = ar_workspace::root(Path::new(path))?;
                 let patch = v["patch"] == true;
@@ -243,9 +243,14 @@ impl Server {
                 } else {
                     "read only"
                 };
-                ask(ctx,format!("Folder: {}\nPermission: {mode}\nFor this invocation only.\nPurpose: {purpose}",r["path"]),false).await?;
+                ask(ctx,format!("Command: ${command}\nFolder: {}\nPermission: {mode}\nFor this invocation only.\nPurpose: {purpose}",r["path"]),false).await?;
                 ar_workspace::physical(&r)?;
-                return Ok(inv.authorize(r, patch));
+                return Ok(self
+                    .session
+                    .lock()
+                    .await
+                    .invocation(&v)?
+                    .authorize(r, patch));
             }
             let q = Request {
                 phase: field(&v, "phase")?.into(),
@@ -253,17 +258,28 @@ impl Server {
                 step: v["step"].as_str().unwrap_or("").into(),
                 ..Default::default()
             };
-            inv.can_take_over(&ar_catalog::load()?, &q)?;
+            let (goal, stamp) = {
+                let mut session = self.session.lock().await;
+                let inv = session.invocation(&v)?;
+                let stamp = inv.takeover_stamp(&ar_catalog::load()?, &q)?;
+                (inv.goal.clone(), stamp)
+            };
             ask(
                 ctx,
                 format!(
-                    "No eligible replacement. Allow the lead to perform {} {} itself?\n{purpose}",
-                    q.workflow, q.step
+                    "No eligible replacement. Allow the lead to perform this task itself once?\nCommand: ${command}\nPhase: {}\nWorkflow: {}\nStep: {}\nGoal: {}\nPurpose: {purpose}",
+                    q.phase, q.workflow, q.step, goal
                 ),
                 false,
             )
             .await?;
-            inv.takeover(&q);
+            let mut session = self.session.lock().await;
+            let inv = session.invocation(&v)?;
+            ensure!(
+                stamp == inv.takeover_stamp(&ar_catalog::load()?, &q)?,
+                "selection changed during approval"
+            );
+            inv.takeover(stamp);
             return Ok(json!({"approved":true}));
         }
         self.session.lock().await.call(name, v)

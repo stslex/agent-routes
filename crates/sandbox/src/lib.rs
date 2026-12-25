@@ -7,6 +7,7 @@ use std::{
     process::Command,
 };
 pub fn which(name: &str) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
     ensure!(!name.contains('/'), "binary name required");
     let p = env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute())
@@ -18,7 +19,11 @@ pub fn which(name: &str) -> Result<PathBuf> {
             .then(|| PathBuf::from("/Applications/Codex.app/Contents/Resources/codex"))
             .filter(|p| p.is_file())
     });
-    p.with_context(|| format!("{name} unavailable"))
+    p.filter(|p| {
+        p.metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    })
+    .with_context(|| format!("{name} unavailable"))
 }
 pub struct Launch<'a> {
     pub home: &'a Path,

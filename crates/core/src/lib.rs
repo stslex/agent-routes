@@ -65,8 +65,12 @@ pub fn private(dir: &Path) -> Result<()> {
     Ok(())
 }
 pub fn read(path: &Path) -> Result<Value> {
-    ensure!(!path.is_symlink(), "symlink refused");
-    serde_json::from_slice(&fs::read(path)?).context("invalid document")
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    ensure!(file.metadata()?.is_file(), "expected a regular file");
+    serde_json::from_reader(std::io::BufReader::new(file)).context("invalid document")
 }
 pub fn atomic(path: &Path, data: &[u8]) -> Result<()> {
     let parent = path.parent().context("missing parent")?;
@@ -94,6 +98,11 @@ pub fn save(path: &Path, value: impl Serialize) -> Result<()> {
     atomic(path, &serde_json::to_vec_pretty(&value)?)
 }
 pub fn lock(path: &Path) -> Result<fs::File> {
+    let f = lock_file(path)?;
+    f.lock()?;
+    Ok(f)
+}
+pub fn lock_file(path: &Path) -> Result<fs::File> {
     private(path.parent().unwrap())?;
     let f = fs::OpenOptions::new()
         .read(true)
@@ -103,7 +112,6 @@ pub fn lock(path: &Path) -> Result<fs::File> {
         .custom_flags(libc::O_NOFOLLOW)
         .mode(0o600)
         .open(path)?;
-    f.lock()?;
     Ok(f)
 }
 macro_rules! identity {
@@ -230,9 +238,13 @@ pub fn model_key(m: &str) -> String {
         .rsplit('/')
         .next()
         .unwrap_or("")
+        .trim_start_matches("custom:route:")
+        .trim_start_matches("custom:")
+        .trim_start_matches("openai-codex:")
         .trim_start_matches("openai:")
         .trim_start_matches("anthropic:")
-        .trim_start_matches("google:");
+        .trim_start_matches("google:")
+        .trim_end_matches("-latest");
     if short.starts_with("gpt-") && short.len() > 11 && short.is_ascii() {
         let (base, tail) = short.split_at(short.len() - 11);
         if tail.bytes().enumerate().all(|(i, b)| {
@@ -245,7 +257,7 @@ pub fn model_key(m: &str) -> String {
             return base.into();
         }
     }
-    short.trim_end_matches("-latest").to_string()
+    short.to_string()
 }
 pub fn phase(p: &str) -> bool {
     matches!(p, "implement" | "investigate" | "review")

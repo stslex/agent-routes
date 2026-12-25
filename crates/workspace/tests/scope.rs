@@ -25,6 +25,37 @@ fn git(p: &Path, args: &[&str]) {
 }
 
 #[test]
+fn standalone_filters_nested_ignores_and_git_stores() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let sub = repo.join("src");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(repo.join(".gitignore"), "*.private\n").unwrap();
+    fs::write(sub.join(".gitignore"), "ignored\n").unwrap();
+    fs::write(sub.join("code"), "public").unwrap();
+    fs::write(sub.join("data.private"), "sensitive").unwrap();
+    fs::write(sub.join("ignored"), "sensitive").unwrap();
+    git(&repo, &["init", "--quiet", "--bare", "mirror"]);
+    for pass in ["standalone", "checkout"] {
+        let stage = tmp.path().join(pass);
+        let scope = root(&repo).unwrap();
+        let info = snapshot(&scope, &[], true, true, "HEAD", Some(&stage)).unwrap();
+        assert_eq!(info["files"], 3);
+        assert!(stage.join("src/code").is_file());
+        assert!(!stage.join("mirror").exists());
+        let diff = fs::read_to_string(stage.join(".agent-routes.diff")).unwrap();
+        assert!(!diff.contains("sensitive") && !diff.contains("mirror/"));
+        if pass == "standalone" {
+            assert!(!repo.join(".git").exists());
+            git(&repo, &["init", "--quiet"]);
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "--quiet", "-m", "fixture"]);
+            fs::write(repo.join("mirror/HEAD"), "sensitive").unwrap();
+        }
+    }
+}
+
+#[test]
 fn nested_git_diff_stays_in_the_subtree() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");

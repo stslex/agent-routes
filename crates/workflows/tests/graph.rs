@@ -29,6 +29,9 @@ fn canonical_model_names_ignore_harness_and_effort_aliases() {
         "openai/gpt-sample-2026-10-12",
         "OPENAI:GPT-SAMPLE",
         "provider/gpt-sample-latest",
+        "openai-codex:gpt-sample",
+        "custom:route:gpt-sample-2026-10-12",
+        "custom:gpt-sample",
     ] {
         assert_eq!(model_key(name), "gpt-sample")
     }

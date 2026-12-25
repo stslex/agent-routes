@@ -61,9 +61,14 @@ pub fn cached(t: &Integration) -> Value {
     let Ok(key) = login().and_then(|a| scope(&a)) else {
         return Value::Null;
     };
-    let mut doc = read(&path(&key)).unwrap_or_else(|_| json!({"state":"unknown"}));
+    let mut doc = read(&path(&key))
+        .ok()
+        .filter(|v| {
+            v["windows"].as_array().is_some_and(|a| !a.is_empty()) && v["observed"].is_i64()
+        })
+        .unwrap_or_else(|| json!({"state":"unknown"}));
     if let Some(at) = doc["observed"].as_i64() {
-        let age = now() / 1000 - at;
+        let age = (now() / 1000).saturating_sub(at);
         let stale = !(0..300).contains(&age)
             || doc["windows"]
                 .as_array()

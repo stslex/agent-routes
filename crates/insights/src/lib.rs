@@ -50,6 +50,10 @@ pub fn activity(limit: usize) -> Result<Value> {
             "finished",
             "legacy",
             "decision",
+            "winner",
+            "independent",
+            "read_scope",
+            "retry",
         ] {
             brief[k] = row[k].clone()
         }

@@ -85,6 +85,12 @@ pub fn install(host: &str, apply: bool) -> Result<Value> {
                 .is_some_and(|k| k == "agent-routes")
             && existing == &desired(old)
         {
+            if Path::new(old).is_absolute()
+                && let (Ok(a), Ok(b)) = (Path::new(old).canonicalize(), bin.canonicalize())
+                && a == b
+            {
+                return "existing";
+            }
             return "outdated";
         }
         "conflict"
@@ -124,6 +130,10 @@ pub fn install(host: &str, apply: bool) -> Result<Value> {
             "invalid configuration"
         );
         let mut dir = &mut doc[key];
+        ensure!(
+            host != "opencode" || dir["agent-routes"].is_null(),
+            "ambiguous OpenCode entry"
+        );
         if key == "mcp" {
             ensure!(
                 dir["servers"].is_null() || dir["servers"].is_object(),

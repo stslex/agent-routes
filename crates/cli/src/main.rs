@@ -142,11 +142,7 @@ async fn main() -> Result<()> {
             }
         }
         Action::Hosts => catalog::hosts::list(),
-        Action::Register { host } => {
-            let v = catalog::hosts::install(&host, true)?;
-            catalog::sync()?;
-            v
-        }
+        Action::Register { host } => catalog::hosts::install(&host, true)?,
         Action::Quota {
             integration,
             refresh,

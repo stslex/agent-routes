@@ -206,8 +206,10 @@ impl Db {
         self.event(run, n, json!({"state":"running"}))?;
         Ok(true)
     }
-    pub fn decide(&self, run: &str, action: &str) -> Result<()> {
-        ensure!(self.0.execute("UPDATE runs SET decision=? WHERE id=? AND decision IS NULL AND NOT EXISTS(SELECT 1 FROM jobs WHERE run=? AND state IN ('queued','running','cancelling'))",params![action,run,run])?==1,"running or decided");
+    pub fn decide(&self, run: &str, action: &str, winner: &Value) -> Result<()> {
+        ensure!(self.0.execute("UPDATE runs SET decision=?,info=json_set(info,'$.winner',json(?))
+            WHERE id=? AND decision IS NULL AND NOT EXISTS(SELECT 1 FROM jobs WHERE run=? AND state IN ('queued','running','cancelling'))",
+            params![action,winner.to_string(),run,run])?==1,"running or decided");
         Ok(())
     }
     pub fn mark(&self, run: &str, key: &str, v: &Value) -> Result<()> {
@@ -233,9 +235,10 @@ impl Db {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for run in ids {
             let p = folder(&run)?.join("running");
-            if let Ok(file) = std::fs::File::open(p)
-                && file.try_lock().is_err()
-            {
+            // Hold the supervisor lock across the update. A read error alone
+            // is insufficient evidence that the worker has exited.
+            let Ok(file) = lock_file(&p) else { continue };
+            if file.try_lock().is_err() {
                 continue;
             }
             self.0.execute("UPDATE jobs SET state='interrupted',updated=? WHERE run=? AND state IN ('queued','running','cancelling')",params![now(),run])?;

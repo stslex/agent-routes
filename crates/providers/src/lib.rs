@@ -26,7 +26,7 @@ fn login() -> Result<Value> {
         .join("auth.json");
     let v = read(&p)?;
     ensure!(
-        v["tokens"]["access_token"].is_string() || v["OPENAI_API_KEY"].is_string(),
+        text(&v["tokens"]["access_token"]).is_ok() || text(&v["OPENAI_API_KEY"]).is_ok(),
         "sign into Codex"
     );
     Ok(v)
@@ -100,7 +100,7 @@ pub fn models(t: &Integration) -> Value {
 }
 pub fn resolve(t: &Integration, model: &str, level: &str) -> Result<Value> {
     ensure!(
-        !model.is_empty()
+        !model_key(model).is_empty()
             && model.len() <= 100
             && model
                 .bytes()
@@ -111,12 +111,17 @@ pub fn resolve(t: &Integration, model: &str, level: &str) -> Result<Value> {
     );
     let path = executable(t)?;
     ar_sandbox::preflight()?;
+    skills(t)?;
     let (provider, funding, marker) = match t.kind.as_str() {
         "codex" => {
             let v = login()?;
             (
                 "OpenAI".into(),
-                "Codex login",
+                if text(&v["tokens"]["access_token"]).is_ok() {
+                    "Codex login"
+                } else {
+                    "API"
+                },
                 digest((
                     &v["tokens"]["account_id"],
                     &v["OPENAI_API_KEY"],
@@ -136,12 +141,14 @@ pub fn resolve(t: &Integration, model: &str, level: &str) -> Result<Value> {
             }
         }
         "hermes" | "zai" | "opencode" => {
+            #[cfg(target_os = "linux")]
+            which("socat")?;
             let r = relay::Relay::resolve(t, model, level)?;
             (
                 reqwest::Url::parse(&r.url)?.host_str().unwrap().to_string(),
                 if t.codex_login {
                     "Codex login"
-                } else if model.starts_with("zai-coding-plan/") {
+                } else if t.kind == "zai" && model.starts_with("zai-coding-plan/") {
                     "Coding Plan"
                 } else {
                     "API"
@@ -180,6 +187,7 @@ pub async fn execute(
     work: &Path,
     edit: bool,
     prompt: &str,
+    before_launch: impl FnOnce() -> Result<()>,
 ) -> Result<Value> {
     let tmp = tempfile::Builder::new().prefix("routes-").tempdir_in(
         if cfg!(target_os = "linux") && t.kind == "codex" {
@@ -339,6 +347,7 @@ pub async fn execute(
         google_login: t.google_login,
         keyring: proxy.as_ref().map(|_| bus.as_path()),
     })?;
+    before_launch()?;
     let mut child = Command::from(command)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

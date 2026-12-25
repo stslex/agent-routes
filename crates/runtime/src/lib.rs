@@ -347,13 +347,12 @@ impl Session {
                 db.register(&owner, req, &fp, &p.info, &p.rows)?;
                 inv.spent += p.request.assignments.len() as u32;
                 inv.previews.remove(ticket);
+                if !p.request.step.is_empty() {
+                    inv.invalidate(&p.request);
+                }
                 inv.attempts.insert(run.clone(), p.clone());
                 if p.request.lead {
-                    let used = format!(
-                        "{}/{}",
-                        p.request.phase,
-                        key(&p.request.workflow, &p.request.step)
-                    );
+                    let used = inv.approval_key(&c, &p.request);
                     inv.takeovers.retain(|k| k != &used);
                     db.finish(&run, 1, "completed", "lead in current session")?;
                     fs::remove_file(spec)?;
@@ -452,13 +451,51 @@ impl Invocation {
         out
     }
 
-    fn selection<'a>(&self, c: &'a Catalog, q: &Request) -> Result<Option<&'a Step>> {
+    fn origin<'a>(&'a self, mut run: &'a str) -> Result<&'a str> {
+        while let Some((parent, _)) = &self.attempts.get(run).context("unknown attempt")?.retry {
+            run = parent;
+        }
+        Ok(run)
+    }
+
+    fn current_batch(&self, run: &str) -> Result<bool> {
+        let origin = self.origin(run)?;
+        let p = &self.attempts[origin];
+        Ok(p.request.step.is_empty()
+            || !self.attempts.values().any(|other| {
+                other.retry.is_none()
+                    && other.request.workflow == p.request.workflow
+                    && other.request.step == p.request.step
+                    && other.info["attempt"].as_u64() > p.info["attempt"].as_u64()
+            }))
+    }
+
+    // Invalidate only the re-run step and its transitive dependents. Sibling
+    // branches retain both their decisions and their pending previews.
+    fn invalidate(&mut self, q: &Request) {
+        let mut stale = vec![key(&q.workflow, &q.step)];
+        while let Some(k) = stale.pop() {
+            self.accepted.remove(&k);
+            stale.extend(self.accepted.iter().filter_map(|(id, run)| {
+                self.attempts[run].info["dependencies"]
+                    .get(&k)
+                    .map(|_| id.clone())
+            }));
+        }
+    }
+
+    fn selection<'a>(
+        &self,
+        c: &'a Catalog,
+        q: &Request,
+    ) -> Result<(Option<&'a Step>, Map<String>)> {
+        let mut deps = Map::new();
         if let Some(r) = c.routes.get(&self.command) {
             ensure!(
                 r.enabled && q.step.is_empty() && q.workflow.is_empty(),
                 "route unavailable or unexpected step"
             );
-            return Ok(None);
+            return Ok((None, deps));
         }
         let (k, e) = flow::entry(c, &self.command)?;
         flow::check(c, &e.graph)?;
@@ -478,10 +515,12 @@ impl Invocation {
             .context("select a listed workflow")?;
         for prev in &self.sequence[..pos] {
             for n in &c.workflows[prev].graph.nodes {
-                ensure!(
-                    n.legacy_optional || self.accepted.contains_key(&key(prev, &n.id)),
-                    "previous workflow incomplete"
-                )
+                let id = key(prev, &n.id);
+                if let Some(run) = self.accepted.get(&id) {
+                    deps.insert(id, run.clone());
+                } else {
+                    ensure!(n.legacy_optional, "previous workflow incomplete");
+                }
             }
         }
         let n = c.workflows[&q.workflow]
@@ -490,19 +529,39 @@ impl Invocation {
             .iter()
             .find(|n| n.id == q.step)
             .context("unknown step")?;
-        ensure!(
-            n.phase == q.phase
-                && n.requires
-                    .iter()
-                    .all(|d| self.accepted.contains_key(&key(&q.workflow, d))),
-            "phase mismatch or dependencies incomplete"
-        );
-        Ok(Some(n))
+        ensure!(n.phase == q.phase, "phase mismatch");
+        for d in &n.requires {
+            let id = key(&q.workflow, d);
+            // A comparison reviews the isolated alternatives before one of
+            // them is integrated. It never unlocks unrelated dependencies.
+            if q.compare
+                && let Some(input) = q.inputs.first()
+            {
+                let origin = self.origin(&input.run_id)?;
+                let previous = &self.attempts[origin].request;
+                if previous.workflow == q.workflow && previous.step == *d && previous.competing {
+                    ensure!(self.current_batch(origin)?, "superseded alternatives");
+                    deps.insert(id, origin.to_owned());
+                    continue;
+                }
+            }
+            deps.insert(
+                id.clone(),
+                self.accepted
+                    .get(&id)
+                    .context("dependencies incomplete")?
+                    .clone(),
+            );
+        }
+        Ok((Some(n), deps))
     }
-    pub fn can_take_over(&self, c: &Catalog, q: &Request) -> Result<()> {
-        let node = self.selection(c, q)?;
+    fn approval_key(&self, c: &Catalog, q: &Request) -> String {
+        digest((&self.sequence, &q.phase, &q.workflow, &q.step, c))
+    }
+    pub fn takeover_stamp(&self, c: &Catalog, q: &Request) -> Result<String> {
+        let (node, _) = self.selection(c, q)?;
         ensure!(
-            !self.preview_only && !self.model.is_empty(),
+            phase(&q.phase) && !self.preview_only && !model_key(&self.model).is_empty(),
             "lead identity required"
         );
         let rows = flow::team(c, node.is_none().then_some(self.command.as_str()), node)?;
@@ -548,11 +607,10 @@ impl Invocation {
                 }
             }
         }
-        Ok(())
+        Ok(self.approval_key(c, q))
     }
-    pub fn takeover(&mut self, q: &Request) {
-        self.takeovers
-            .push(format!("{}/{}", q.phase, key(&q.workflow, &q.step)))
+    pub fn takeover(&mut self, stamp: String) {
+        self.takeovers.push(stamp);
     }
     fn plan(
         &self,
@@ -565,13 +623,17 @@ impl Invocation {
             phase(&q.phase) && q.lead == q.assignments.is_empty() && q.parallelism != Some(0),
             "choose the lead or participants"
         );
-        let step = self.selection(c, &q)?;
+        let (step, dependencies) = self.selection(c, &q)?;
         ensure!(
             !q.lead || (!q.compare && !q.competing),
             "a comparison needs an eligible delegate"
         );
-        let job_key = format!("{}/{}", q.phase, key(&q.workflow, &q.step));
         if let Some((parent, idx)) = &retry {
+            ensure!(
+                self.current_batch(parent)?
+                    && self.attempts[parent].info["dependencies"] == json!(dependencies),
+                "superseded attempt"
+            );
             ensure!(
                 !self
                     .attempts
@@ -592,10 +654,9 @@ impl Invocation {
         }
         if q.lead && !step.is_some_and(|s| s.lead) {
             ensure!(
-                self.takeovers.contains(&job_key),
+                self.takeovers.contains(&self.takeover_stamp(c, &q)?),
                 "explicit takeover approval required"
             );
-            self.can_take_over(c, &q)?
         }
         if q.scope_id.is_empty() {
             q.scope_id = "here".into()
@@ -626,6 +687,7 @@ impl Invocation {
         );
         let mut materials = vec![];
         let mut excluded = vec![];
+        let mut alternatives = BTreeSet::new();
         for input in &q.inputs {
             let prior = self
                 .attempts
@@ -640,12 +702,23 @@ impl Invocation {
                 "reviewer requires neutral material"
             );
             if q.compare {
+                let origin = self.origin(&input.run_id)?;
+                let batch = &self.attempts[origin];
+                let slot = prior
+                    .rows
+                    .get(input.worker - 1)
+                    .context("unknown alternative")?;
                 ensure!(
-                    prior.request.competing && input.source == "patch",
-                    "select competing patches"
+                    batch.request.competing
+                        && input.source == "patch"
+                        && self.origin(&q.inputs[0].run_id)? == origin
+                        && self.current_batch(origin)?
+                        && alternatives.insert(field(slot, "participant_id")?)
+                        && Db::open()?.status(None, origin)?["finished"] == true,
+                    "select distinct finished alternatives from one batch"
                 );
                 excluded.extend(
-                    prior
+                    batch
                         .rows
                         .iter()
                         .map(|w| model_key(w["recipient"]["model"].as_str().unwrap_or_default())),
@@ -669,12 +742,24 @@ impl Invocation {
         let graph = step.map(|_| &c.workflows[&q.workflow].graph);
         let top = flow::entry(c, &self.command).ok().map(|(_, e)| &e.graph);
         let calls = q.assignments.len() as u32;
-        for g in [graph, top].into_iter().flatten() {
+        ensure!(
+            top.and_then(|g| g.calls)
+                .is_none_or(|n| self.spent + calls <= n),
+            "command call limit"
+        );
+        if let Some(limit) = graph.and_then(|g| g.calls) {
+            let used: usize = self
+                .attempts
+                .values()
+                .filter(|p| p.request.workflow == q.workflow)
+                .map(|p| p.request.assignments.len())
+                .sum();
             ensure!(
-                g.calls.is_none_or(|n| self.spent + calls <= n),
-                "call limit"
-            )
+                used + q.assignments.len() <= limit as usize,
+                "workflow call limit"
+            );
         }
+        let mut route_usage = Map::<usize>::new();
         for a in &q.assignments {
             ensure!(
                 assigned.insert(&a.participant_id)
@@ -714,22 +799,33 @@ impl Invocation {
             let mut limits = Map::new();
             if let Some(k) = r {
                 let route = &c.routes[*k];
-                if let Some(limit) = route.limit {
-                    limits.insert(format!("route/{k}"), limit);
+                limits.insert(format!("route/{k}"), route.limit.unwrap_or(u32::MAX));
+                if let Some(group) = &p.group {
+                    limits.insert(
+                        format!("route/{k}/group/{group}"),
+                        route.groups.get(group).copied().unwrap_or(u32::MAX),
+                    );
                 }
                 if let Some(max) = route.calls {
-                    ensure!(self.spent + calls <= max, "route call limit")
+                    let used = route_usage.entry(k.to_string()).or_insert_with(|| {
+                        self.attempts
+                            .values()
+                            .flat_map(|p| &p.rows)
+                            .filter(|row| row["route"] == *k)
+                            .count()
+                    });
+                    *used += 1;
+                    ensure!(*used <= max as usize, "route call limit")
                 }
             }
             for (k, g) in [(&self.command, top), (&q.workflow, graph)] {
                 if let Some(g) = g {
-                    if let Some(l) = g.limit {
-                        limits.insert(format!("workflow/{k}"), l);
-                    }
-                    if let Some(group) = &p.group
-                        && let Some(limit) = g.groups.get(group)
-                    {
-                        limits.insert(format!("group/{group}"), *limit);
+                    limits.insert(format!("workflow/{k}"), g.limit.unwrap_or(u32::MAX));
+                    if let Some(group) = &p.group {
+                        limits.insert(
+                            format!("workflow/{k}/group/{group}"),
+                            g.groups.get(group).copied().unwrap_or(u32::MAX),
+                        );
                     }
                 }
             }
@@ -774,7 +870,7 @@ impl Invocation {
             "workspace":root["path"],"scope_id":q.scope_id,"phase":q.phase,"workflow":q.workflow,
             "step":q.step,"sequence":self.sequence,"attempt":attempt,"retry":retry,"competing":q.competing,
             "independent":independent,"read_scope":{"files":q.files,"diff":q.diff,"full_snapshot":q.full_snapshot},
-            "snapshot":snapshot
+            "snapshot":snapshot,"dependencies":dependencies,"compare":q.compare
         });
         Ok(Plan {
             revision: revision(c, &self.command, &q)?,
@@ -796,13 +892,19 @@ impl Invocation {
         );
         let p = self.attempts.get(run).context("unknown run")?;
         let k = key(&p.request.workflow, &p.request.step);
+        let mut winner = Value::Null;
         if action == "accepted" {
+            ensure!(self.current_batch(run)?, "superseded attempt");
+            if !p.request.step.is_empty() {
+                let (_, dependencies) = self.selection(&catalog::load()?, &p.request)?;
+                ensure!(
+                    p.info["dependencies"] == json!(dependencies),
+                    "step inputs changed"
+                );
+            }
             // A retry replaces a single slot of the initial assignment. Siblings
             // remain required, including any that have separate retry chains.
-            let mut origin = run;
-            while let Some((parent, _)) = &self.attempts[origin].retry {
-                origin = parent;
-            }
+            let origin = self.origin(run)?;
             let initial = &self.attempts[origin];
             let selected = if initial.request.competing {
                 if p.retry.is_some() {
@@ -845,6 +947,11 @@ impl Invocation {
                 if initial.request.phase == "implement" && !initial.request.lead {
                     ws::verify(&initial.scope, &result(&latest, n)?["postimage"])?
                 }
+                if initial.request.competing {
+                    let worker = &latest["workers"][n - 1];
+                    winner = json!({"run_id":current, "worker":n, "participant_id":worker["participant_id"],
+                        "attempt_id":worker["attempt_id"]});
+                }
             }
         }
         if let Some(report) = v.get("report") {
@@ -862,11 +969,11 @@ impl Invocation {
                 json!({"lead":true,"report":report,"attempt_id":p.rows[0]["attempt_id"]}),
             )?;
         }
-        db.decide(run, action)?;
+        db.decide(run, action, &winner)?;
         if action == "accepted" {
             self.accepted.insert(k, run.into());
         }
-        Ok(json!({"decision":action,"run_id":run}))
+        Ok(json!({"decision":action,"run_id":run,"winner":winner}))
     }
 }
 use std::collections::BTreeSet;

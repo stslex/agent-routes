@@ -96,8 +96,19 @@ pub fn account(exe: &Path, t: &Integration) -> Result<String> {
         }
         std::thread::sleep(Duration::from_millis(40));
     }
-    let output = child.wait_with_output()?;
-    let value = fingerprint(&output.stdout)?;
+    // A descendant can outlive the status command and retain its stdout.
+    #[cfg(target_os = "macos")]
+    drop(_group);
+    use std::io::Read;
+    let mut output = Vec::new();
+    child
+        .stdout
+        .take()
+        .context("missing account status")?
+        .take(8193)
+        .read_to_end(&mut output)?;
+    ensure!(output.len() <= 8192, "oversized account status");
+    let value = fingerprint(&output)?;
     ensure!(
         t.keyring_account.as_ref().is_none_or(|pin| pin == &value),
         "account changed"
