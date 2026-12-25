@@ -12,60 +12,62 @@ use std::{
     process::Command,
 };
 const LIMIT: u64 = 16 * 1024 * 1024;
+fn generated(name: &str) -> bool {
+    matches!(
+        name,
+        "build" | "dist" | "target" | "__pycache__" | "node_modules" | ".venv"
+    )
+}
 pub fn safe(p: &str) -> bool {
     relative(p)
         && !p.chars().any(char::is_control)
         && p.to_lowercase().split('/').all(|c| {
-            !matches!(
-                c,
-                ".agent-routes.diff"
-                    | ".git"
-                    | ".svn"
-                    | ".hg"
-                    | ".aws"
-                    | ".ssh"
-                    | ".gnupg"
-                    | ".codex"
-                    | ".opencode"
-                    | "opencode.json"
-                    | "opencode.jsonc"
-                    | ".zcode"
-                    | "zcode.json"
-                    | ".gemini"
-                    | ".agents"
-                    | ".claude"
-                    | ".hermes"
-                    | ".mcp.json"
-                    | ".idea"
-                    | ".vscode"
-                    | "local.properties"
-                    | ".npmrc"
-                    | ".netrc"
-                    | ".pypirc"
-                    | "credentials"
-                    | "credentials.json"
-                    | "google-services.json"
-                    | "secrets"
-                    | "id_rsa"
-                    | "id_ed25519"
-                    | "node_modules"
-                    | ".venv"
-                    | "build"
-                    | "dist"
-                    | "__pycache__"
-                    | ".gradle"
-                    | "target"
-            ) && ![
-                ".env",
-                "secret.",
-                "secrets.",
-                "service-account",
-                "service_account",
-                "service.account",
-                "keystore.",
-            ]
-            .iter()
-            .any(|s| c.starts_with(s))
+            !generated(c)
+                && !matches!(
+                    c,
+                    ".agent-routes.diff"
+                        | ".git"
+                        | ".svn"
+                        | ".hg"
+                        | ".aws"
+                        | ".ssh"
+                        | ".gnupg"
+                        | ".codex"
+                        | ".opencode"
+                        | "opencode.json"
+                        | "opencode.jsonc"
+                        | ".zcode"
+                        | "zcode.json"
+                        | ".gemini"
+                        | ".agents"
+                        | ".claude"
+                        | ".hermes"
+                        | ".mcp.json"
+                        | ".idea"
+                        | ".vscode"
+                        | "local.properties"
+                        | ".npmrc"
+                        | ".netrc"
+                        | ".pypirc"
+                        | "credentials"
+                        | "credentials.json"
+                        | "google-services.json"
+                        | "secrets"
+                        | "id_rsa"
+                        | "id_ed25519"
+                        | ".gradle"
+                )
+                && ![
+                    ".env",
+                    "secret.",
+                    "secrets.",
+                    "service-account",
+                    "service_account",
+                    "service.account",
+                    "keystore.",
+                ]
+                .iter()
+                .any(|s| c.starts_with(s))
                 && ![
                     ".key",
                     ".pem",
@@ -150,10 +152,9 @@ pub fn root(dir: &Path) -> Result<Value> {
                 !excluded.contains(&identity(&p.metadata()?)),
                 "choose a code folder"
             );
+            let name = part.to_str().context("invalid folder")?;
             ensure!(
-                (p == Path::new("/build") && p != path
-                    || safe(part.to_str().context("invalid folder")?))
-                    && !git_store(p),
+                (safe(name) || p != path && generated(&name.to_lowercase())) && !git_store(p),
                 "private or generated path"
             );
         }
@@ -238,6 +239,7 @@ fn git(p: &Path, args: &[&str]) -> Result<Vec<u8>> {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_LITERAL_PATHSPECS", "1")
         .args([
             "-c",
             "core.fsmonitor=false",
@@ -362,6 +364,22 @@ fn patch(before: &Tree, after: &Tree) -> Result<String> {
     let tmp = tempfile::tempdir()?;
     let p = tmp.path();
     git(p, &["init", "--quiet", "--template="])?;
+    // The disposable index must preserve the staged bytes even if a project
+    // specifies text conversion. Force binary diffs for non-UTF-8 on either side.
+    let mut attributes = String::from("* -text -ident -filter -working-tree-encoding\n");
+    let binary = before
+        .iter()
+        .chain(after)
+        .filter_map(|(name, (_, bytes))| std::str::from_utf8(bytes).is_err().then_some(name))
+        .collect::<BTreeSet<_>>();
+    for name in binary {
+        // A leading slash anchors the pattern. Quote spaces and escape Git's
+        // character classes so a route such as [id] only matches itself.
+        let literal = name.replace('[', "\\[").replace(']', "\\]");
+        attributes.push_str(&format!("{} -diff\n", json!(format!("/{literal}"))));
+    }
+    fs::create_dir_all(p.join(".git/info"))?;
+    fs::write(p.join(".git/info/attributes"), attributes)?;
     write(p, before)?;
     git(p, &["add", "-f", "--all"])?;
     let first = String::from_utf8(git(p, &["write-tree"])?)?;

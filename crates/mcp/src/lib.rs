@@ -190,7 +190,7 @@ async fn root(ctx: &Ctx, cwd: &Path) -> Result<Value> {
     ar_workspace::root(Path::new(field(&reply, "folder")?))
 }
 impl Server {
-    async fn execute(&self, ctx: &Ctx, name: &str, v: Value) -> Result<Value> {
+    async fn execute(&self, ctx: &Ctx, name: &str, mut v: Value) -> Result<Value> {
         let tool = tools()
             .into_iter()
             .find(|t| t.name == name)
@@ -201,24 +201,48 @@ impl Server {
             .flatten()
         {
             ensure!(
-                v.get(k.as_str().unwrap()).is_some(),
+                !v[k.as_str().unwrap()].is_null(),
                 "missing required argument {k}"
             );
         }
         let props = &tool.input_schema["properties"];
-        for (k, x) in v.as_object().context("arguments")? {
+        let args = v.as_object_mut().context("arguments")?;
+        for (k, x) in &mut *args {
             let p = props.get(k).context("unsupported v2 argument")?;
+            if x.is_null() {
+                continue;
+            }
+            if k == "assignments"
+                && let Some(entries) = x.as_array_mut()
+            {
+                for entry in entries {
+                    if let Some(fields) = entry.as_object_mut() {
+                        fields.retain(|name, v| {
+                            !v.is_null()
+                                || !matches!(
+                                    name.as_str(),
+                                    "effort" | "model" | "specialization" | "paths"
+                                )
+                        });
+                    }
+                }
+            }
             ensure!(
-                match p["type"].as_str() {
-                    Some("boolean") => x.is_boolean(),
-                    Some("integer") => x.is_u64(),
-                    Some("string") => x.is_string(),
-                    Some("array") => x.is_array(),
-                    _ => true,
-                },
+                p["enum"]
+                    .as_array()
+                    .is_none_or(|options| options.contains(x))
+                    && match p["type"].as_str() {
+                        Some("boolean") => x.is_boolean(),
+                        Some("integer") => x.is_u64(),
+                        Some("string") => x.is_string(),
+                        Some("array") => x.is_array(),
+                        Some("object") => x.is_object(),
+                        _ => true,
+                    },
                 "invalid argument: {k}"
             );
         }
+        args.retain(|_, x| !x.is_null());
         if name == "routes_open" {
             let r = root(ctx, &self.cwd).await?;
             let mut s = self.session.lock().await;

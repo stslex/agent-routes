@@ -86,6 +86,30 @@ pub fn result(run: &str, worker: usize) -> Result<Value> {
     );
     read(&dir.join(worker.to_string()).join("result.json"))
 }
+pub fn mark_finding(db: &Db, run: &str, key: &str, decision: &str) -> Result<()> {
+    ensure!(
+        matches!(
+            decision,
+            "confirmed" | "false_positive" | "duplicate" | "unchecked"
+        ),
+        "invalid decision"
+    );
+    let (slot, finding) = key.split_once('/').context("invalid finding key")?;
+    let worker: usize = slot.parse().context("invalid finding worker")?;
+    ensure!(
+        worker > 0 && slot == worker.to_string(),
+        "invalid finding worker"
+    );
+    db.status(None, run)?;
+    let result = result(run, worker)?;
+    ensure!(
+        result["findings"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["id"] == finding)),
+        "unknown finding"
+    );
+    db.mark(run, key, &json!(decision))
+}
 pub fn analytics() -> Result<Value> {
     let mut totals = Map::<u64>::new();
     let mut known = 0;

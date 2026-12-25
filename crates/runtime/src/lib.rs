@@ -245,7 +245,7 @@ impl Session {
                     return db.cancel(
                         who,
                         run,
-                        if v.get("worker").is_some() {
+                        if !v["worker"].is_null() {
                             Some(index(&v)?)
                         } else {
                             None
@@ -943,7 +943,7 @@ impl Invocation {
             let selected = if initial.request.competing {
                 if p.retry.is_some() {
                     ensure!(
-                        v.get("worker").is_none() || index(v)? == 1,
+                        v["worker"].is_null() || index(v)? == 1,
                         "invalid retry worker"
                     );
                     vec![

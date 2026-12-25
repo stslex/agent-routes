@@ -249,6 +249,163 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.assertEqual(synced, old)
         self.assertEqual(json.loads(self.file.read_bytes())["version"], 2)
 
+    def test_optional_null_preserves_required_and_unknown_checks(self):
+        self.cli("init")
+        peer = Peer(self)
+        peer.call("open", command_id="team", goal=None, error=True)
+        peer.call("open", command_id="team", goal="test", extra=None, error=True)
+        peer.call("status", limit=None, run_id=None)
+        opened = peer.call(
+            "open",
+            command_id="team",
+            goal="test",
+            lead_model="other",
+            preview_only=None,
+        )
+        peer.call(
+            "preview",
+            invocation_id=opened["invocation_id"],
+            phase="investigate",
+            parallelism=None,
+            files=None,
+            step=None,
+            assignments=[
+                {
+                    "participant_id": opened["participants"][0]["id"],
+                    "goal": "test",
+                    "model": None,
+                    "effort": None,
+                    "paths": None,
+                }
+            ],
+        )
+        peer.call(
+            "preview", invocation_id=opened["invocation_id"], phase=None, error=True
+        )
+
+    def test_aliased_open_spec_root_keeps_internal_links_blocked(self):
+        alias = self.root.parent / "alias"
+        alias.symlink_to(self.root)
+        spec = alias / "openspec/specs/review/spec.md"
+        spec.parent.mkdir(parents=True)
+        spec.write_text("### Requirement: Review\n#### Scenario: Example\n")
+        args = ["coordinate", "propose", "--input"]
+        self.assertEqual(
+            self.cli(*args, str(spec)), self.cli(*args, str(spec.relative_to(alias)))
+        )
+        spec.rename(spec.with_name("other"))
+        spec.symlink_to(spec.with_name("other"))
+        rejected = subprocess.run(
+            [BIN, *args, str(spec)],
+            env=self.env,
+            cwd=alias,
+            capture_output=True,
+            check=False,
+        )
+        self.assertNotEqual(rejected.returncode, 0)
+
+    def test_reassign_legacy_variant_and_reject_injected_native(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_bytes())
+        node = {
+            "id": "before",
+            "outcome": "Inspect",
+            "acceptance": "Report",
+            "phase": "review",
+            "lead": True,
+        }
+        graph = {"kind": "workflow", "nodes": [node]}
+        other = {
+            "kind": "workflow",
+            "nodes": [dict(node, id="old", lead=False, legacy_native=True)],
+        }
+        doc["workflows"] = {
+            "inspect": {
+                "name": "Inspect",
+                "key": "a" * 32,
+                "graph": graph,
+                "variants": [graph, other],
+            }
+        }
+        self.file.write_text(json.dumps(doc))
+
+        def save(view, item):
+            return self.panel(
+                "save",
+                group="workflows",
+                key="inspect",
+                revision=view["revision"],
+                value=item,
+            )
+
+        view = self.panel("load")["value"]
+        item = view["catalog"]["workflows"]["inspect"]
+        item.update(graph=item["variants"][1], variants=[])
+        view = save(view, item)["value"]
+        self.assertIn("error", self.panel("check", graph=item["graph"]))
+        item["graph"]["nodes"][0].update(id="ready", routes=["team"])
+        view = save(view, item)["value"]
+        current = view["catalog"]["workflows"]["inspect"]
+        self.assertFalse(current["graph"]["nodes"][0]["legacy_native"])
+        current["variants"] = [other]
+        self.assertIn("error", save(view, current))
+        current["variants"] = []
+        current["graph"]["nodes"][0].update(id="old", routes=[], legacy_native=True)
+        self.assertIn("error", save(view, current))
+
+    def test_finding_rejects_reserved_marks_and_unknown_runs(self):
+        for key in ["report", "criteria_version", "criteria/123", "1/no-finding"]:
+            with self.subTest(key=key):
+                reply = self.panel(
+                    "finding", run_id="a" * 32, key=key, decision="confirmed"
+                )
+                self.assertIn("error", reply)
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_decisions_are_bound_to_actual_findings(self):
+        peer, req = self.replica()
+        finding = {
+            "path": "app/[id].ts",
+            "line": 2,
+            "severity": "medium",
+            "risk": "risk",
+            "evidence": "test",
+            "reproduction": "steps",
+        }
+        fake = Path(self.env["HOME"]) / "codex"
+        fake.write_text(
+            fake.read_text().replace('"okay"', json.dumps(json.dumps([finding])))
+        )
+        req.update(phase="review", assignments=req["assignments"][:1])
+        run = self.dispatch(peer, req, "findings")
+        self.wait_done(peer, run)
+        item = peer.call("result", run_id=run, worker=1)["findings"][0]["id"]
+        self.assertEqual(peer.call("cancel", run_id=run, worker=None)["cancelled"], 0)
+        key = f"1/{item}"
+        for invalid, decision in [
+            ("report", "unchecked"),
+            ("criteria_version", "confirmed"),
+            ("criteria/x", "confirmed"),
+            ("1/unknown", "duplicate"),
+            (f"2/{item}", "unchecked"),
+            (key, "accepted"),
+            (key, {"confirmed": True}),
+        ]:
+            self.assertIn(
+                "error",
+                self.panel("finding", run_id=run, key=invalid, decision=decision),
+            )
+        self.assertTrue(
+            self.panel("finding", run_id=run, key=key, decision="confirmed")["value"]
+        )
+        self.assertEqual(
+            self.cli("findings", run, "1")["decisions"], {key: "confirmed"}
+        )
+        self.assertEqual(
+            self.cli("findings", run, "1", "--set", item, "duplicate")["decisions"],
+            {key: "duplicate"},
+        )
+
     def test_graph(self):
         self.cli("init")
         cfg = json.loads(self.file.read_text())

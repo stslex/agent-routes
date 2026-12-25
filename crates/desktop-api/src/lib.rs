@@ -9,7 +9,7 @@ fn view(c: &Catalog) -> Value {
     json!({"catalog":c,"revision":digest(c),"commands":ar_workflows::list(c)})
 }
 fn save_edit(req: &Value) -> Result<Value> {
-    let mut c = catalog::load()?;
+    let c = catalog::load()?;
     let group = field(req, "group")?;
     let k = field(req, "key")?;
     let old = req["original"]
@@ -32,27 +32,35 @@ fn save_edit(req: &Value) -> Result<Value> {
     if !remove {
         target.insert(k.into(), req["value"].clone());
     }
-    c = serde_json::from_value(doc)?;
+    let original = c.workflows.get(old);
+    let mut c: Catalog = serde_json::from_value(doc)?;
     if group == "workflows" && !remove && k != old {
         c.workflows.get_mut(k).unwrap().conflict_name = None;
     }
     if group == "workflows" && !remove {
-        let entry = &c.workflows[k];
-        if entry.installed {
-            ar_workflows::check(&c, &entry.graph)?
+        let entry = c.workflows.get_mut(k).unwrap();
+        ensure!(
+            entry.variants.is_empty()
+                || original.is_some_and(|e| digest(&e.variants) == digest(&entry.variants)),
+            "migration variants are read-only"
+        );
+        let migrated: std::collections::BTreeSet<_> = original
+            .into_iter()
+            .flat_map(|e| std::iter::once(&e.graph).chain(&e.variants))
+            .flat_map(|g| &g.nodes)
+            .filter(|n| n.legacy_native)
+            .map(|n| n.id.as_str())
+            .collect();
+        for node in entry.graph.nodes.iter_mut().filter(|n| n.legacy_native) {
+            let assigned = node.lead || !node.routes.is_empty() || !node.participants.is_empty();
+            ensure!(
+                migrated.contains(node.id.as_str()) || assigned && !migrated.is_empty(),
+                "native is legacy-only"
+            );
+            node.legacy_native = !assigned;
         }
-        for node in &entry.graph.nodes {
-            if node.legacy_native {
-                let original = catalog::load()?;
-                ensure!(
-                    original.workflows.get(old).is_some_and(|e| e
-                        .graph
-                        .nodes
-                        .iter()
-                        .any(|n| n.id == node.id && n.legacy_native)),
-                    "native is legacy-only"
-                );
-            }
+        if entry.installed {
+            ar_workflows::check(&c, &c.workflows[k].graph)?
         }
     }
     if k != old || remove {
@@ -156,7 +164,12 @@ pub fn handle(req: &Value) -> Result<Value> {
         ),
         "delivery" => ar_insights::delivery(&db, field(req, "run_id")?),
         "finding" => {
-            db.mark(field(req, "run_id")?, field(req, "key")?, &req["decision"])?;
+            ar_insights::mark_finding(
+                &db,
+                field(req, "run_id")?,
+                field(req, "key")?,
+                field(req, "decision")?,
+            )?;
             Ok(json!(true))
         }
         _ => bail!("unsupported desktop action"),

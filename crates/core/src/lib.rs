@@ -264,6 +264,6 @@ pub fn phase(p: &str) -> bool {
 }
 pub fn relative(s: &str) -> bool {
     !s.is_empty()
-        && !s.contains(['\\', '*', '?', '[', ']', '\0'])
+        && !s.contains(['\\', '*', '?', '\0'])
         && s.split('/').all(|p| !matches!(p, "" | "." | ".."))
 }

@@ -102,7 +102,23 @@ pub fn report(bytes: &[u8]) -> Result<Value> {
 }
 
 pub fn propose(file: &Path) -> Result<Value> {
-    let relative = file.strip_prefix(std::env::current_dir()?).unwrap_or(file);
+    let root = std::env::current_dir()?.canonicalize()?;
+    // An absolute path can name the invocation directory through an alias.
+    // Resolve only the prefix, keeping all components below it for validation.
+    let relative = if file.is_absolute() {
+        let prefix = file
+            .ancestors()
+            .find(|p| {
+                p.file_name().is_some_and(|s| s == "openspec")
+                    && p.parent()
+                        .is_some_and(|p| p.canonicalize().is_ok_and(|base| base == root))
+            })
+            .and_then(Path::parent)
+            .context("choose a local OpenSpec capability")?;
+        file.strip_prefix(prefix)?
+    } else {
+        file
+    };
     let name = relative.to_str().context("invalid spec path")?;
     let parts: Vec<_> = name.split('/').collect();
     ensure!(
@@ -114,10 +130,11 @@ pub fn propose(file: &Path) -> Result<Value> {
             ),
         "choose a local OpenSpec capability"
     );
-    let root = std::env::current_dir()?;
     let source = root.join(relative);
     ensure!(
-        source.canonicalize()? == source && source.metadata()?.len() <= 512 * 1024,
+        source.canonicalize()? == source
+            && source.is_file()
+            && source.metadata()?.len() <= 512 * 1024,
         "unexpected OpenSpec source"
     );
     let body = std::fs::read_to_string(source)?;

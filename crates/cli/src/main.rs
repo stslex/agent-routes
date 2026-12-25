@@ -241,14 +241,7 @@ async fn main() -> Result<()> {
             let db = Db::open()?;
             let result = ar_insights::result(&run, worker)?;
             if set.len() == 2 {
-                ensure!(
-                    matches!(
-                        set[1].as_str(),
-                        "confirmed" | "false_positive" | "duplicate" | "unchecked"
-                    ),
-                    "invalid decision"
-                );
-                db.mark(&run, &format!("{worker}/{}", set[0]), &json!(set[1]))?;
+                ar_insights::mark_finding(&db, &run, &format!("{worker}/{}", set[0]), &set[1])?;
             }
             json!({"report":result["report"],"decisions":db.marks(&run)?})
         }
