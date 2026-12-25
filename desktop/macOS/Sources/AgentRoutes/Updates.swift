@@ -73,8 +73,27 @@ struct Release: Decodable, Sendable {
         }
     }
 
-    func validate(_ app: URL, installed: URL) throws {
-        guard try app.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true,
+    static func executable(in app: URL, path: String) throws -> URL {
+        let fm = FileManager.default
+        let parts = path.split(separator: "/")
+        var binary = app
+        // Inspect the bundle root and each child without following a link in that component.
+        for component in parts {
+            guard component != ".", component != "..",
+                  try fm.attributesOfItem(atPath: binary.path)[.type] as? FileAttributeType == .typeDirectory else {
+                throw Problem("Invalid bundle directory.")
+            }
+            binary.appendPathComponent(String(component), isDirectory: false)
+        }
+        guard try fm.attributesOfItem(atPath: binary.path)[.type] as? FileAttributeType == .typeRegular,
+              fm.isExecutableFile(atPath: binary.path) else { throw Problem("Missing or invalid executable.") }
+        return binary
+    }
+
+    func validate(_ candidate: URL, installed: URL) throws {
+        let app = candidate.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(candidate.lastPathComponent, isDirectory: true)
+        guard try app.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
               let bundle = Bundle(url: app), bundle.bundleIdentifier == "io.github.stslex.AgentRoutes",
               bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version,
               bundle.object(forInfoDictionaryKey: "LSMinimumSystemVersion") as? String == "26.0",
@@ -83,11 +102,7 @@ struct Release: Decodable, Sendable {
         }
         try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
         for path in ["Contents/MacOS/AgentRoutes", "Contents/Resources/engine/agent-routes"] {
-            let binary = app.appendingPathComponent(path)
-            guard binary.resolvingSymlinksInPath() == binary.standardizedFileURL,
-                  FileManager.default.isExecutableFile(atPath: binary.path) else {
-                throw Problem("Missing or invalid executable.")
-            }
+            let binary = try Self.executable(in: app, path: path)
             try run("/usr/bin/lipo", ["-archs", binary.path], expecting: "arm64")
             try run("/usr/bin/codesign", ["--verify", "--strict", binary.path])
         }

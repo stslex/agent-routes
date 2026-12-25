@@ -56,6 +56,56 @@ import Testing
     #expect(entry["layout"] == .object([:]))
 }
 
+@MainActor @Test func stepIDCommitsOnceAfterTransientCollisions() {
+    let editor = EditorSession("workflows")
+    let point = Doc.array([.number(5), .number(7)])
+    let source = Doc.object(["id":.string("step-2"), "phase":.string("implement")])
+    let review = Doc.object(["id":.string("step-1"), "phase":.string("review"),
+                             "requires":.array([.string("step-2")]), "reviews":.string("step-2")])
+    editor.draft = .object(["layout":.object(["step-2":point]),
+                            "graph":.object(["nodes":.array([source, review])])])
+    editor.saved = editor.draft
+    for text in ["", "step-1", "1-step", String(repeating: "a", count: 41)] {
+        editor.stageID(text, for: "step-2")
+        #expect(editor.dirty && !editor.commitID())
+        #expect(editor.undo.isEmpty && editor.draft == editor.saved)
+        var invalid = source
+        invalid["id"] = .string(text)
+        editor.draft.updateStep(at: 0, with: invalid)
+        #expect(editor.draft == editor.saved)
+    }
+    editor.stageID("step-10", for: "step-2")
+    #expect(editor.commitID())
+    #expect(editor.undo == [editor.saved])
+    #expect(editor.draft["graph"]["nodes"][1]["requires"] == .array([.string("step-10")]))
+    #expect(editor.draft["graph"]["nodes"][1]["reviews"] == .string("step-10"))
+    #expect(editor.draft["layout"] == .object(["step-10":point]))
+}
+
+@Test func updateAcceptsParentAliasesButRejectsLinkedBundleComponents() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let app = root.appendingPathComponent("real/Test.app")
+    let bin = app.appendingPathComponent("Contents/MacOS")
+    try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let target = bin.appendingPathComponent("example")
+    try Data().write(to: target)
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: target.path)
+    let alias = root.appendingPathComponent("alias")
+    try fm.createSymbolicLink(at: alias, withDestinationURL: app.deletingLastPathComponent())
+    let path = "Contents/MacOS/example"
+    let valid = try Release.executable(in: alias.appendingPathComponent("Test.app"), path: path)
+    #expect(valid.resolvingSymlinksInPath() == target.resolvingSymlinksInPath())
+    let linked = root.appendingPathComponent("Link.app")
+    try fm.createSymbolicLink(at: linked, withDestinationURL: app)
+    #expect(throws: (any Error).self) { try Release.executable(in: linked, path: path) }
+    try fm.createSymbolicLink(at: app.appendingPathComponent("Other"), withDestinationURL: bin)
+    #expect(throws: (any Error).self) { try Release.executable(in: app, path: "Other/example") }
+    try fm.createSymbolicLink(at: bin.appendingPathComponent("link"), withDestinationURL: target)
+    #expect(throws: (any Error).self) { try Release.executable(in: app, path: "Contents/MacOS/link") }
+}
+
 @Test func panelRecoversAfterLostReply() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)

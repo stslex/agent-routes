@@ -59,6 +59,9 @@ enum Doc: Codable, Equatable, Sendable {
         }
         return copy
     }
+    static func validStepID(_ text: String) -> Bool {
+        text.wholeMatch(of: /[a-z][a-z0-9-]{0,39}/) != nil
+    }
     /// Update the node, its incoming references and its position as one undoable edit.
     mutating func updateStep(at index: Int, with replacement: Doc?) {
         var nodes = self["graph"]["nodes"].list
@@ -66,7 +69,10 @@ enum Doc: Codable, Equatable, Sendable {
         let old = nodes[index]["id"]
         let new = replacement?["id"]
         if var step = replacement {
-            guard new == old || !nodes.contains(where: { $0["id"] == new }) else { return }
+            guard new == old || (Self.validStepID(step["id"].str) && !nodes.contains(where: { $0["id"] == new })) else { return }
+            if step["legacy_native"].yes && (step["lead"].yes || !step["routes"].list.isEmpty || !step["participants"].list.isEmpty) {
+                step["legacy_native"] = .bool(false)
+            }
             if step["phase"] != .string("implement") {
                 step["writes"] = .array([])
                 step["host_paths"] = .bool(false)

@@ -39,9 +39,43 @@ extension Binding where Value == Doc {
     @Published var undo: [Doc] = []
     @Published var redo: [Doc] = []
     @Published var busy = false
+    @Published var rename: (source: String, text: String)?
     private var pending = false
     init(_ group: String) { self.group = group }
-    var dirty: Bool { draft != saved || key != original }
+    var dirty: Bool { rename != nil || draft != saved || key != original }
+
+    func edit(_ value: Doc) {
+        guard value != draft else { return }
+        if undo.count >= 50 { undo.removeFirst() }
+        undo.append(draft)
+        redo = []
+        draft = value
+    }
+
+    func stageID(_ text: String, for source: String) {
+        guard !busy, rename == nil || rename?.source == source else { return }
+        rename = text == source ? nil : (source, text)
+    }
+
+    var validID: Bool {
+        guard let rename else { return true }
+        let nodes = draft["graph"]["nodes"].list
+        return Doc.validStepID(rename.text) && nodes.contains { $0["id"].str == rename.source }
+            && !nodes.contains { $0["id"].str == rename.text }
+    }
+
+    @discardableResult func commitID() -> Bool {
+        guard let rename else { return true }
+        let nodes = draft["graph"]["nodes"].list
+        guard validID, let index = nodes.firstIndex(where: { $0["id"].str == rename.source }) else { return false }
+        var value = draft
+        var node = nodes[index]
+        node["id"] = .string(rename.text)
+        value.updateStep(at: index, with: node)
+        self.rename = nil
+        edit(value)
+        return true
+    }
 
     func refresh(_ panel: Panel) {
         guard !busy, panel.revision != .null else { return }
@@ -60,7 +94,7 @@ extension Binding where Value == Doc {
         let entries = panel.catalog[group]
         let id = entries[requested] == .null ? "" : requested
         key = id; original = id; revision = panel.revision; pending = panel.migrationPending
-        undo = []; redo = []
+        rename = nil; undo = []; redo = []
         if !id.isEmpty { draft = entries[id] }
         else if group == "routes" { draft = .object(["enabled":.bool(true),"participants":.array([])]) }
         else if group == "targets" { draft = .object(["kind":.string("codex"),"proxy":.string("default")]) }
@@ -69,9 +103,13 @@ extension Binding where Value == Doc {
     }
 
     func save(_ panel: Panel, remove: Bool) async {
-        guard !busy, remove ? !original.isEmpty : dirty && !key.isEmpty else { return }
+        guard !busy, remove ? !original.isEmpty : dirty && !key.isEmpty && commitID() else { return }
         busy = true
-        defer { busy = false }
+        defer {
+            busy = false
+            // A recovery load during save skipped this editor while it was busy.
+            if dirty { refresh(panel) }
+        }
         let args: [String:Doc] = ["group":.string(group), "key":.string(remove ? original : key), "original":.string(original),
             "value":draft.normalizedPaths,"new":.bool(original.isEmpty),"delete":.bool(remove),"revision":revision]
         await panel.call("save",args) { _ in
@@ -96,11 +134,7 @@ struct Library: View {
     @State private var next = ""
     var entries: Doc { p.catalog[group] }
     var editable: Binding<Doc> {
-        Binding(get: { draft }, set: { value in
-            guard value != draft else { return }
-            if editor.undo.count >= 50 { editor.undo.removeFirst() }
-            editor.undo.append(draft); editor.redo = []; draft = value
-        })
+        Binding(get: { draft }, set: { editor.edit($0) })
     }
     func select(_ id: String) {
         if dirty { next = id; discard = true } else { load(id) }
@@ -134,13 +168,16 @@ struct Library: View {
                 HStack {
                     Text(draft["name"].str).font(RyokuType.title).lineLimit(1)
                     Spacer()
-                    Button { if let last = editor.undo.popLast() { editor.redo.append(draft); draft = last } } label: { Image(systemName: "arrow.uturn.backward") }
-                        .disabled(editor.undo.isEmpty).accessibilityLabel(p.t("Undo", "Отменить правку"))
+                    Button {
+                        if editor.rename != nil { editor.rename = nil }
+                        else if let last = editor.undo.popLast() { editor.redo.append(draft); draft = last }
+                    } label: { Image(systemName: "arrow.uturn.backward") }
+                        .disabled(editor.undo.isEmpty && editor.rename == nil).accessibilityLabel(p.t("Undo", "Отменить правку"))
                     Button { if let last = editor.redo.popLast() { editor.undo.append(draft); draft = last } } label: { Image(systemName: "arrow.uturn.forward") }
-                        .disabled(editor.redo.isEmpty).accessibilityLabel(p.t("Redo", "Повторить правку"))
+                        .disabled(editor.redo.isEmpty || editor.rename != nil).accessibilityLabel(p.t("Redo", "Повторить правку"))
                     if !original.isEmpty { Button(p.t("Delete","Удалить"),role:.destructive) { deleting = true } }
                     if dirty { Button(p.t("Reset","Сброс")) { load(original) } }
-                    Button(p.t("Save","Сохранить")) { save(false) }.buttonStyle(.borderedProminent).disabled(!dirty || key.isEmpty || editor.busy)
+                    Button(p.t("Save","Сохранить")) { save(false) }.buttonStyle(.borderedProminent).disabled(!dirty || key.isEmpty || editor.busy || !editor.validID)
                 }.padding([.top,.horizontal])
                 Form {
                     TextField("ID", text: $editor.key)
@@ -166,7 +203,7 @@ struct Library: View {
                         }
                         TextField(p.t("Proxy","Прокси"),text:editable["proxy"].text)
                         Button(p.t("Available models","Доступные модели")) { p.send("models",["key":.string(key)]) }.disabled(dirty || original.isEmpty)
-                    } else if draft != .null { Workflow(entry: editable, key: key) }
+                    } else if draft != .null { Workflow(entry: editable, key: key, editor: editor) }
                 }.formStyle(.grouped).id(original)
             }.frame(minWidth: 480)
         }.disabled(editor.busy || p.revision == .null)

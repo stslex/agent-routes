@@ -73,7 +73,7 @@ import RyokuDesign
             // A window or selection disappeared during a read.
         } catch {
             // Refresh the persisted baseline after a conflict or lost reply.
-            // The editor retains its draft and original revision until reset.
+            // Each editor adopts the new revision only if its baseline is unchanged.
             if action == "load" {
                 reloadPending = error is EngineDisconnected
             } else if error is EngineDisconnected || action == "save" || action == "preferences" || action == "sync" {
@@ -81,8 +81,8 @@ import RyokuDesign
             }
             let message = error.localizedDescription
             self.error = message == "catalog changed, reload before saving"
-                ? t("The catalog changed. Copy your edits, then reset to load the latest version.",
-                    "Каталог изменился. Скопируйте свои правки и нажмите «Сброс», чтобы загрузить новую версию.")
+                ? t("The catalog changed. Retry if this entry is unchanged. If it changed, copy your edits before resetting.",
+                    "Каталог изменился. Если запись прежняя, повторите сохранение. Если её тоже изменили, скопируйте свои правки перед сбросом.")
                 : self.message(message)
         }
     }
@@ -212,7 +212,14 @@ import RyokuDesign
             if !panel.migrationPending {
                 let app = Bundle.main.bundleURL
                 let release = Release(tag_name: "macos-v" + Updates.current, draft: false, prerelease: false, assets: [])
-                do { try release.validate(app, installed: app) }
+                do {
+                    try release.validate(app, installed: app)
+                    let fm = FileManager.default
+                    let link = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    try fm.createSymbolicLink(at: link, withDestinationURL: app.deletingLastPathComponent())
+                    defer { try? fm.removeItem(at: link) }
+                    try release.validate(link.appendingPathComponent(app.lastPathComponent), installed: app)
+                }
                 catch { log(error.localizedDescription); exit(9) }
                 log("updater verified extracted app")
                 guard await exerciseCanvas(panel, log: log) else { log("node did not move"); exit(8) }

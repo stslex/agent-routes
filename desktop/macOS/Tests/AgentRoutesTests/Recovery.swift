@@ -140,7 +140,6 @@ func staleRevisionRefreshesCatalogWithoutReplayingEdit(action: String) async thr
     #expect(panel.hasDraft && !panel.canRestart)
     #expect(editor.draft["name"].str == "draft")
     #expect(try engine.actions() == ["save", "load"])
-    editor.refresh(panel)
     #expect(editor.revision == .string("next"))
     panel.revision = .string("rollback")
     panel.migrationPending = true
@@ -152,6 +151,33 @@ func staleRevisionRefreshesCatalogWithoutReplayingEdit(action: String) async thr
     #expect(editor.revision == .string("next"))
     editor.load("team", panel)
     #expect(editor.draft["name"].str == "other editor")
+}
+
+@MainActor @Test func conflictAllowsExplicitRetryOfUnchangedEntry() async throws {
+    let engine = try FakePanel("""
+    case "$line" in
+      *'"action":"save"'*)
+        case "$line" in
+          *'"revision":"next"'*) echo '{"id":3,"version":2,"value":{"catalog":{"routes":{"team":{"name":"draft"}}},"revision":"saved"}}' ;;
+          *) echo '{"id":1,"version":2,"error":"catalog changed, reload before saving"}' ;;
+        esac ;;
+      *'"action":"load"'*) echo '{"id":2,"version":2,"value":{"catalog":{"routes":{"team":{"name":"original"}}},"revision":"next"}}' ;;
+      *) exit 1 ;;
+    esac
+    """)
+    defer { engine.remove() }
+    let panel = Panel(engine: engine.pipe)
+    panel.catalog["routes"]["team"]["name"] = .string("original")
+    panel.revision = .string("start")
+    let editor = panel.routes
+    editor.load("team", panel)
+    editor.draft["name"] = .string("draft")
+    await editor.save(panel, remove: false)
+    #expect(try engine.actions() == ["save", "load"])
+    #expect(editor.dirty && editor.revision == .string("next"))
+    await editor.save(panel, remove: false)
+    #expect(try engine.actions() == ["save", "load", "save"])
+    #expect(!editor.dirty && editor.revision == .string("saved"))
 }
 
 @MainActor @Test func stoppedChildIsReapedOnWindowClose() async throws {

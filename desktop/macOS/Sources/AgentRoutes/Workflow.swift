@@ -5,6 +5,7 @@ struct Workflow: View {
     @EnvironmentObject var p: Panel
     @Binding var entry: Doc
     let key: String
+    @ObservedObject var editor: EditorSession
     @State private var selection = 0
     var graph: Binding<Doc> { $entry["graph"] }
     var nodes: [Doc] { entry["graph"]["nodes"].list }
@@ -28,11 +29,14 @@ struct Workflow: View {
             TextField(p.t("Description","Описание"),text:graph["description"].text,axis:.vertical)
             Toggle(p.t("Install command","Установить команду"),isOn:$entry["installed"].toggle)
             Limits(doc:graph)
-            Button(p.t("Validate","Проверить")) { p.send("check",["graph":entry.normalizedPaths["graph"]]) }
+            Button(p.t("Validate","Проверить")) {
+                if editor.commitID() { p.send("check",["graph":editor.draft.normalizedPaths["graph"]]) }
+            }.disabled(!editor.validID)
             ForEach(entry["variants"].list.indices,id:\.self) { i in
                 HStack {
                     Button(p.t("Variant","Вариант")+" \(i+1)") { p.report = entry["variants"][i].formatted }
                     Button(p.t("Keep this one","Оставить этот")) {
+                        editor.rename = nil
                         var next = entry
                         next["graph"] = entry["variants"][i]
                         next["variants"] = .array([])
@@ -53,17 +57,19 @@ struct Workflow: View {
             Section {
                 HStack {
                     Button(p.t("Add step","Добавить шаг")) {
+                        guard editor.commitID() else { return }
                         var n = nodes.count+1
                         while nodes.contains(where:{ $0["id"].str == "step-\(n)" }) { n += 1 }
                         entry["graph"]["nodes"].list.append(.object(["id":.string("step-\(n)"),"phase":.string("investigate"),"independent":.bool(true)]))
                         selection = nodes.count - 1
                     }
                     Button(p.t("Remove step","Удалить шаг")) {
+                        editor.rename = nil
                         entry.updateStep(at: current, with: nil)
                         selection = 0
                     }.disabled(!nodes.indices.contains(current))
                 }
-                let selected = Binding(get: { current }, set: { selection = $0 })
+                let selected = Binding(get: { current }, set: { if editor.commitID() { selection = $0 } })
                 if !nodes.isEmpty {
                     Picker(p.t("Step", "Шаг"), selection: selected) {
                         ForEach(nodes.indices, id: \.self) { i in Text(nodes[i]["id"].str).tag(i) }
@@ -72,7 +78,7 @@ struct Workflow: View {
                 GraphCanvas(nodes:nodes,layout:$entry["layout"],current:selected)
             }
             if nodes.indices.contains(current) {
-                NodeFields(node:node, others:nodes.map { $0["id"].str }.filter { $0 != nodes[current]["id"].str })
+                NodeFields(node:node, editor:editor, others:nodes.map { $0["id"].str }.filter { $0 != nodes[current]["id"].str })
                     .id(current)
             }
         }
@@ -82,13 +88,27 @@ struct Workflow: View {
 struct NodeFields: View {
     @EnvironmentObject var p: Panel
     @Binding var node: Doc
+    @ObservedObject var editor: EditorSession
+    @FocusState private var editingID: Bool
     let others: [String]
     var body: some View {
         Section {
-            if node["legacy_native"].yes {
+            if node["legacy_native"].yes && !node["lead"].yes && node["routes"].list.isEmpty && node["participants"].list.isEmpty {
                 Text(p.t("Legacy native step · assign an executor","Старый шаг native · назначьте исполнителя")).foregroundStyle(RyokuInk.caution)
             }
-            TextField("ID",text:$node["id"].text)
+            let source = node["id"].str
+            TextField("ID", text: Binding(
+                get: { editor.rename?.source == source ? editor.rename?.text ?? source : source },
+                set: { editor.stageID($0, for: source) }
+            ))
+            .focused($editingID)
+            .onSubmit { editor.commitID() }
+            .onChange(of: editingID) { if !editingID && editor.rename?.source == source { editor.commitID() } }
+            if !editor.validID {
+                Text(p.t("Use a unique ID starting with a–z, then a–z, 0–9 or -, up to 40 characters.",
+                         "Укажите уникальный ID до 40 символов. Начните с a–z, далее допустимы a–z, 0–9 и дефис."))
+                    .foregroundStyle(RyokuInk.caution)
+            }
             Picker(p.t("Phase","Этап"),selection:$node["phase"].text) {
                 ForEach(["investigate","implement","review"],id:\.self) { Text(p.label($0)).tag($0) }
             }
