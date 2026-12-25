@@ -36,9 +36,12 @@ async fn perform(p: &Plan, n: usize, deadline: tokio::time::Instant) -> Result<V
         .targets
         .get(&part.integration)
         .context("missing integration")?;
-    let dest = effective(part, t, a, &req.phase, field(&p.info, "lead_model")?)?;
+    let (model, level) = choices(part, a, &req.phase, field(&p.info, "lead_model")?)?;
+    let dest = &row["recipient"];
     ensure!(
-        row["recipient"] == dest && row["participant_revision"] == digest(part),
+        dest["model"] == model
+            && dest["effort"] == level
+            && row["participant_revision"] == digest(part),
         "recipient changed"
     );
     let rules = route
@@ -63,21 +66,13 @@ async fn perform(p: &Plan, n: usize, deadline: tokio::time::Instant) -> Result<V
         prompt.push('\n');
         prompt.push_str(ar_insights::REVIEW_FORMAT);
     }
-    let mut result = providers::execute(
-        t,
-        field(&dest, "model")?,
-        field(&dest, "effort")?,
-        &work,
-        req.phase == "implement",
-        &prompt,
-        || {
-            ensure!(
-                Db::open()?.state(run, n)? == "running" && tokio::time::Instant::now() < deadline,
-                "assignment expired"
-            );
-            Ok(())
-        },
-    )
+    let mut result = providers::execute(t, dest, &work, req.phase == "implement", &prompt, || {
+        ensure!(
+            Db::open()?.state(run, n)? == "running" && tokio::time::Instant::now() < deadline,
+            "assignment expired"
+        );
+        Ok(())
+    })
     .await?;
     if req.phase == "review" {
         let findings = ar_insights::findings(result["report"].as_str().unwrap_or_default());

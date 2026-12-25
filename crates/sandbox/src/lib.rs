@@ -15,9 +15,19 @@ pub fn which(name: &str) -> Result<PathBuf> {
         .find(|p| p.is_file());
     #[cfg(target_os = "macos")]
     let p = p.or_else(|| {
-        (name == "codex")
-            .then(|| PathBuf::from("/Applications/Codex.app/Contents/Resources/codex"))
-            .filter(|p| p.is_file())
+        if env::var_os("AGENT_ROUTES_PATH_ONLY").is_some() { return None; }
+        let mut paths = vec![
+            ar_core::home().join(".local/bin").join(name),
+            Path::new("/opt/homebrew/bin").join(name),
+            Path::new("/usr/local/bin").join(name),
+        ];
+        if name == "codex" {
+            paths.extend([
+                PathBuf::from("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
+                PathBuf::from("/Applications/Codex.app/Contents/Resources/codex"),
+            ]);
+        }
+        paths.into_iter().find(|p| p.is_file())
     });
     p.filter(|p| {
         p.metadata()
@@ -48,6 +58,100 @@ pub fn preflight() -> Result<()> {
         Path::new("/usr/bin/sandbox-exec").is_file(),
         "sandbox-exec unavailable"
     );
+    Ok(())
+}
+
+/// Bound the entire status operation, including the pipe. A child process may
+/// leave stdout open in a descendant or fill it before the parent exits.
+pub fn probe_output(command: &mut Command, limit: u64) -> Result<Vec<u8>> {
+    use std::{
+        io::{ErrorKind, Read},
+        os::fd::AsRawFd,
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    #[cfg(target_os = "macos")]
+    let _group = ProcessGroup(child.id());
+    let result = (|| {
+        let out = child.stdout.take().context("missing account status")?;
+        // SAFETY: the pipe stays owned by out until the read loop exits.
+        ensure!(
+            unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } != -1,
+            "cannot poll account status"
+        );
+        let mut reader = out.take(limit + 1);
+        let mut data = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let done = match reader.read_to_end(&mut data) {
+                Ok(_) => true,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => false,
+                Err(e) => return Err(e.into()),
+            };
+            ensure!(data.len() as u64 <= limit, "oversized account status");
+            if let Some(status) = child.try_wait()? {
+                ensure!(status.success(), "check provider sign-in");
+                if done {
+                    return Ok(data);
+                }
+                // Drain buffered bytes, but do not wait indefinitely for descendants.
+                match reader.read_to_end(&mut data) {
+                    Ok(_) => {}
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(e) => return Err(e.into()),
+                }
+                ensure!(data.len() as u64 <= limit, "oversized account status");
+                return Ok(data);
+            }
+            ensure!(Instant::now() < deadline, "account verification timed out");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+/// Test the OS boundary before reserving a paid attempt, including the
+/// staging filesystem used by the selected client.
+pub fn probe_worker(memory_home: bool) -> Result<()> {
+    let temp = tempfile::Builder::new()
+        .prefix("routes-check-")
+        .tempdir_in(if memory_home { "/dev/shm" } else { "/tmp" })?;
+    let home = temp.path().join("home");
+    let work = temp.path().join("work");
+    ar_core::private(&home)?;
+    ar_core::private(&work)?;
+    #[cfg(target_os = "linux")]
+    let exe = which("true")?;
+    #[cfg(target_os = "macos")]
+    let exe = PathBuf::from("/usr/bin/true");
+    let mut cmd = command(Launch {
+        home: &home,
+        work: &work,
+        exe: &exe,
+        args: vec![],
+        env: Map::new(),
+        edit: false,
+        relay: None,
+        port: None,
+        skills: None,
+        keyring: None,
+        google_login: false,
+    })?;
+    probe_output(&mut cmd, 1024).context("cannot start isolated worker")?;
     Ok(())
 }
 #[cfg(target_os = "linux")]
@@ -106,6 +210,16 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
             .arg("/home/worker/.hermes/profiles/work/skills");
     }
     if let Some(keyring) = l.keyring {
+        let scope = ar_core::home().join(".config/antigravity/credential-user-scope");
+        if scope.try_exists()? {
+            ensure!(
+                scope.is_file() && scope.canonicalize()? == scope,
+                "invalid Antigravity scope"
+            );
+            c.arg("--ro-bind")
+                .arg(scope)
+                .arg("/home/worker/.config/antigravity/credential-user-scope");
+        }
         c.arg("--ro-bind").arg(keyring).args([
             "/keyring",
             "--setenv",

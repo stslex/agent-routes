@@ -19,11 +19,13 @@ fn text(v: &Value) -> Result<&str> {
         .filter(|s| !s.is_empty())
         .context("incomplete provider configuration")
 }
-fn login() -> Result<Value> {
-    let p = env::var_os("CODEX_HOME")
+fn codex_home() -> PathBuf {
+    env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".codex"))
-        .join("auth.json");
+}
+fn login() -> Result<Value> {
+    let p = codex_home().join("auth.json");
     let v = read(&p)?;
     ensure!(
         text(&v["tokens"]["access_token"]).is_ok() || text(&v["OPENAI_API_KEY"]).is_ok(),
@@ -83,15 +85,13 @@ pub fn models(t: &Integration) -> Value {
             }
         }
     } else if (t.kind == "codex" || t.codex_login)
-        && let Ok(doc) = read(
-            &env::var_os("CODEX_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home().join(".codex"))
-                .join("models_cache.json"),
-        )
+        && let Ok(doc) = read(&codex_home().join("models_cache.json"))
     {
         for m in doc["models"].as_array().into_iter().flatten() {
-            if let Some(k) = m["slug"].as_str() {
+            if let Some(k) = m["slug"].as_str()
+                && m["hidden"] != true
+                && m["visibility"].as_str().is_none_or(|v| v == "list")
+            {
                 names.insert(k.to_string());
             }
         }
@@ -99,6 +99,21 @@ pub fn models(t: &Integration) -> Value {
     json!({"models":names,"levels":levels(t),"available":which(binary(t)).is_ok()})
 }
 pub fn resolve(t: &Integration, model: &str, level: &str) -> Result<Value> {
+    Ok(prepare(t, model, level)?.recipient)
+}
+
+// Keep credentials out of serializable plans. At launch, compare the exact
+// local material we will use to the fingerprint bound by the preview.
+struct Prepared {
+    recipient: Value,
+    executable: PathBuf,
+    skills: Option<PathBuf>,
+    codex: Option<Value>,
+    relay: Option<relay::Relay>,
+    gemini: Option<String>,
+}
+
+fn prepare(t: &Integration, model: &str, level: &str) -> Result<Prepared> {
     ensure!(
         !model_key(model).is_empty()
             && model.len() <= 100
@@ -111,10 +126,27 @@ pub fn resolve(t: &Integration, model: &str, level: &str) -> Result<Value> {
     );
     let path = executable(t)?;
     ar_sandbox::preflight()?;
-    skills(t)?;
+    let skills = skills(t)?;
+    let (mut codex, mut relay, mut gemini) = (None, None, None);
+    if (t.kind == "codex" || t.codex_login)
+        && let Ok(doc) = read(&codex_home().join("models_cache.json"))
+        && let Some(row) = doc["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| m["slug"] == model)
+        && let Some(options) = row["supported_reasoning_levels"]
+            .as_array()
+            .filter(|v| !v.is_empty())
+    {
+        ensure!(
+            options.iter().any(|v| v == level || v["effort"] == level),
+            "unsupported model effort"
+        );
+    }
     let (provider, funding, marker) = match t.kind.as_str() {
         "codex" => {
-            let v = login()?;
+            let v = codex.insert(login()?);
             (
                 "OpenAI".into(),
                 if text(&v["tokens"]["access_token"]).is_ok() {
@@ -131,7 +163,9 @@ pub fn resolve(t: &Integration, model: &str, level: &str) -> Result<Value> {
         }
         "agy" => {
             if cfg!(target_os = "macos") && !t.google_login {
-                ("Gemini".into(), "API", hash(env::var("GEMINI_API_KEY")?))
+                let key = gemini.insert(env::var("GEMINI_API_KEY")?);
+                ensure!(!key.is_empty(), "missing credential");
+                ("Gemini".into(), "API", hash(key))
             } else {
                 (
                     "Google".into(),
@@ -143,7 +177,7 @@ pub fn resolve(t: &Integration, model: &str, level: &str) -> Result<Value> {
         "hermes" | "zai" | "opencode" => {
             #[cfg(target_os = "linux")]
             which("socat")?;
-            let r = relay::Relay::resolve(t, model, level)?;
+            let r = relay.insert(relay::Relay::resolve(t, model, level)?);
             (
                 reqwest::Url::parse(&r.url)?.host_str().unwrap().to_string(),
                 if t.codex_login {
@@ -159,9 +193,15 @@ pub fn resolve(t: &Integration, model: &str, level: &str) -> Result<Value> {
         _ => bail!("unknown client"),
     };
     let meta = path.metadata()?;
-    Ok(
-        json!({"provider":provider,"funding":funding,"profile":t.profile,"client":t.kind,"identity":digest((t,marker,path,meta.len(),meta.modified()?))}),
-    )
+    Ok(Prepared {
+        recipient: json!({"provider":provider,"funding":funding,"profile":t.profile,"client":t.kind,
+            "identity":digest((t,marker,&path,meta.len(),meta.modified()?,&skills))}),
+        executable: path,
+        skills,
+        codex,
+        relay,
+        gemini,
+    })
 }
 fn skills(t: &Integration) -> Result<Option<PathBuf>> {
     if t.kind != "hermes"
@@ -182,13 +222,26 @@ fn skills(t: &Integration) -> Result<Option<PathBuf>> {
 }
 pub async fn execute(
     t: &Integration,
-    model: &str,
-    level: &str,
+    expected: &Value,
     work: &Path,
     edit: bool,
     prompt: &str,
     before_launch: impl FnOnce() -> Result<()>,
 ) -> Result<Value> {
+    let model = text(&expected["model"])?;
+    let level = text(&expected["effort"])?;
+    let Prepared {
+        recipient,
+        executable: exe,
+        skills,
+        codex,
+        relay,
+        gemini,
+    } = prepare(t, model, level)?;
+    ensure!(
+        recipient["identity"] == expected["identity"],
+        "provider changed after preview"
+    );
     let tmp = tempfile::Builder::new().prefix("routes-").tempdir_in(
         if cfg!(target_os = "linux") && t.kind == "codex" {
             "/dev/shm"
@@ -199,14 +252,12 @@ pub async fn execute(
     let dir = tmp.path().canonicalize()?;
     let private_home = dir.join("home");
     private(&private_home)?;
-    let exe = executable(t)?;
     let mut vars = Map::new();
     let sock = dir.join("model.sock");
     let mut server = None;
     let mut port = None;
     let mut proxy = None;
     let bus = dir.join("keyring");
-    let skills = skills(t)?;
     let project = if cfg!(target_os = "linux") {
         "/project"
     } else {
@@ -219,7 +270,10 @@ pub async fn execute(
     };
     let args = match t.kind.as_str() {
         "codex" => {
-            save(&private_home.join(".codex/auth.json"), login()?)?;
+            save(
+                &private_home.join(".codex/auth.json"),
+                codex.context("missing login")?,
+            )?;
             let access = if edit { "write" } else { "read" };
             let rules = format!(
                 "permissions.worker.filesystem={{\":root\"=\"read\",{}=\"deny\",{}=\"{access}\"}}",
@@ -274,7 +328,7 @@ pub async fn execute(
                         private_home.join(".gemini").display().to_string(),
                     ]);
                 } else {
-                    vars.insert("GEMINI_API_KEY".into(), env::var("GEMINI_API_KEY")?);
+                    vars.insert("GEMINI_API_KEY".into(), gemini.context("missing account")?);
                     save(
                         &private_home.join(".gemini/antigravity-cli/settings.json"),
                         json!({"modelProvider":"gemini"}),
@@ -284,7 +338,7 @@ pub async fn execute(
             args
         }
         _ => {
-            let relay = relay::Relay::resolve(t, model, level)?;
+            let relay = relay.context("missing relay")?;
             let token = relay.token.clone();
             let responses = relay.responses;
             let (p, stop) = relay.start(&sock).await?;

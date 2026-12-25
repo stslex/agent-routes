@@ -37,10 +37,102 @@ pub fn profile(t: &Integration) -> Result<Value> {
     Ok(serde_yaml::from_slice(&fs::read(dir.join("config.yaml"))?)?)
 }
 pub fn opencode() -> Result<Value> {
-    let p = env::var_os("OPENCODE_CONFIG")
+    let path = env::var_os("OPENCODE_CONFIG")
         .map(PathBuf::from)
-        .unwrap_or_else(|| config().parent().unwrap().join("opencode/opencode.json"));
-    read(&p)
+        .unwrap_or_else(|| {
+            let plain = config().parent().unwrap().join("opencode/opencode.json");
+            let commented = plain.with_extension("jsonc");
+            if commented.exists() { commented } else { plain }
+        });
+    ensure!(
+        path.is_absolute() && path.is_file() && !path.is_symlink(),
+        "invalid OpenCode config"
+    );
+    jsonc(&fs::read_to_string(path)?)
+}
+
+fn jsonc(source: &str) -> Result<Value> {
+    // Keep quoted URLs and escapes intact. Only discard comments and terminal
+    // commas outside strings. This reader never rewrites the client's file.
+    let tokens = regex::Regex::new(r#"(?s)"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*.*?\*/"#)?;
+    let raw = tokens.replace_all(source, |m: &regex::Captures| {
+        if m[0].starts_with('"') {
+            m[0].to_owned()
+        } else {
+            " ".into()
+        }
+    });
+    let commas = regex::Regex::new(r#""(?:\\.|[^"\\])*"|,\s*[}\]]"#)?;
+    let cleaned = commas.replace_all(&raw, |m: &regex::Captures| {
+        m[0].trim_start_matches(',').to_owned()
+    });
+    Ok(serde_json::from_str(&cleaned)?)
+}
+
+fn account_key(id: &str) -> Result<String> {
+    ensure!(
+        id.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
+        "invalid provider ID"
+    );
+    let data = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/share"))
+        .join("opencode");
+    ensure!(data.is_absolute(), "invalid OpenCode data directory");
+    if data.join("opencode.db").try_exists()? {
+        // Never fall back to a potentially stale auth.json when the client has
+        // an active account database. Only the local adapter sees this reply.
+        let mut cmd = std::process::Command::new(which("opencode")?);
+        cmd.env_clear()
+            .current_dir("/")
+            .args(["auth", "export", id, "--standalone"]);
+        for key in [
+            "PATH",
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "OPENCODE_CONFIG",
+        ] {
+            if let Some(value) = env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        let accounts: Value =
+            serde_json::from_slice(&ar_sandbox::probe_output(&mut cmd, 1024 * 1024)?)?;
+        let mut active = accounts
+            .as_array()
+            .context("unexpected account list")?
+            .iter()
+            .filter(|a| a["integrationID"] == id && a["active"] == true);
+        let row = active.next().context("no active account")?;
+        ensure!(
+            active.next().is_none() && row["value"]["type"] == "key",
+            "ambiguous or unsupported account"
+        );
+        return Ok(text(&row["value"]["key"])?.to_owned());
+    }
+    let auth = read(&data.join("auth.json"))?;
+    ensure!(auth[id]["type"] == "api", "no active OpenCode API account");
+    Ok(text(&auth[id]["key"])?.to_owned())
+}
+
+fn responses_proxy() -> Option<String> {
+    let setting = |key: &str| {
+        env::var(key.to_lowercase())
+            .or_else(|_| env::var(key))
+            .unwrap_or_default()
+    };
+    let host = "api.openai.com";
+    let bypass = setting("NO_PROXY").split(',').any(|value| {
+        let name = value.trim().trim_start_matches('.').to_ascii_lowercase();
+        name == "*" || name == host || host.ends_with(&format!(".{name}"))
+    });
+    let proxy = setting("HTTPS_PROXY");
+    (!bypass && !proxy.is_empty()).then_some(proxy)
 }
 /// Only OpenCode's catalog IDs include a local routing prefix. The HTTP model
 /// remains the full suffix, including any slashes in the provider's own ID.
@@ -120,7 +212,13 @@ impl Relay {
                     "zai-coding-plan" => "https://api.z.ai/api/coding/paas/v4",
                     _ => anyhow::bail!("unknown Z.ai endpoint"),
                 };
-                (url.to_string(), env::var("ZAI_API_KEY")?)
+                (
+                    url.to_string(),
+                    match env::var("ZAI_API_KEY") {
+                        Ok(key) => key,
+                        Err(_) => account_key(id)?,
+                    },
+                )
             } else {
                 let v = opencode()?;
                 let provider = &v["providers"][id];
@@ -143,12 +241,8 @@ impl Relay {
                     key.strip_prefix("{env:").and_then(|k| k.strip_suffix('}'))
                 {
                     env::var(name)?
-                } else if key.is_empty() {
-                    let file = env::var_os("XDG_DATA_HOME")
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| home().join(".local/share"))
-                        .join("opencode/auth.json");
-                    text(&read(&file)?[id]["key"])?.to_owned()
+                } else if settings["apiKey"].is_null() {
+                    account_key(id)?
                 } else {
                     key.to_string()
                 };
@@ -170,6 +264,7 @@ impl Relay {
             "invalid HTTPS destination"
         );
         let proxy = match t.proxy.as_str() {
+            "" | "default" if responses && !t.codex_login => responses_proxy(),
             "" | "default" | "direct" => None,
             s => Some(if let Some(k) = s.strip_prefix('@') {
                 env::var(format!(
@@ -187,7 +282,10 @@ impl Relay {
                     && matches!(v.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
                     && v.password().is_none()
                     && v.username().is_empty()
-                    && v.port().is_some(),
+                    && v.query().is_none()
+                    && v.fragment().is_none()
+                    && v.path() == "/"
+                    && v.port_or_known_default().is_some_and(|p| p > 0),
                 "loopback proxy required"
             );
         }
@@ -334,6 +432,17 @@ impl Drop for Stop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn commented_provider_settings_preserve_urls() {
+        let v = jsonc(
+            r#"{/* local */ "url": "https://example.invalid/a,}", // note
+                        "models": ["test",],}"#,
+        )
+        .unwrap();
+        assert_eq!(v["url"], "https://example.invalid/a,}");
+        assert_eq!(v["models"], json!(["test"]));
+        assert!(jsonc("{/* unfinished").is_err());
+    }
     #[test]
     fn wire_ids_match_client_requests() {
         for kind in ["opencode", "zai"] {

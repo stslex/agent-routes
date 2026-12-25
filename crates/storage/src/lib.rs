@@ -184,7 +184,11 @@ impl Db {
             while let Some(r) = cursor.next()? {
                 let other = decoded(r.get(1)?)?;
                 for (key, left) in &mut limits {
-                    if other["limits"].get(key).is_some() {
+                    if other["limits"].get(key).is_some()
+                        || other["memberships"]
+                            .as_array()
+                            .is_some_and(|items| items.iter().any(|k| k == key.as_str()))
+                    {
                         if *left <= 1 {
                             return Ok(false);
                         }

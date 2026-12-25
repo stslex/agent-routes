@@ -1,7 +1,7 @@
 //! Resolve the local account without opening a project or sending a prompt.
 use super::*;
 use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub struct Bus(Child);
 impl Drop for Bus {
@@ -76,39 +76,7 @@ pub fn account(exe: &Path, t: &Integration) -> Result<String> {
         keyring: proxy.as_ref().map(|_| socket.as_path()),
         google_login: t.google_login,
     })?;
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    #[cfg(target_os = "macos")]
-    let _group = ar_sandbox::ProcessGroup(child.id());
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait()? {
-            ensure!(status.success(), "check agy login --status");
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(15) {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("account verification timed out")
-        }
-        std::thread::sleep(Duration::from_millis(40));
-    }
-    // A descendant can outlive the status command and retain its stdout.
-    #[cfg(target_os = "macos")]
-    drop(_group);
-    use std::io::Read;
-    let mut output = Vec::new();
-    child
-        .stdout
-        .take()
-        .context("missing account status")?
-        .take(8193)
-        .read_to_end(&mut output)?;
-    ensure!(output.len() <= 8192, "oversized account status");
-    let value = fingerprint(&output)?;
+    let value = fingerprint(&ar_sandbox::probe_output(&mut cmd, 8192)?)?;
     ensure!(
         t.keyring_account.as_ref().is_none_or(|pin| pin == &value),
         "account changed"

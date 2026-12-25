@@ -8,6 +8,4 @@ rust-version.workspace = true
 anyhow.workspace = true
 ar-core.workspace = true
 libc.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true

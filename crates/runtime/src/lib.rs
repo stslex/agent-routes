@@ -104,6 +104,18 @@ fn effective(
     phase: &str,
     lead: &str,
 ) -> Result<Value> {
+    let (model, level) = choices(p, a, phase, lead)?;
+    let mut dest = providers::resolve(t, model, level)?;
+    dest["model"] = json!(model);
+    dest["effort"] = json!(level);
+    Ok(dest)
+}
+fn choices<'a>(
+    p: &'a Participant,
+    a: &'a Assignment,
+    phase: &str,
+    lead: &str,
+) -> Result<(&'a str, &'a str)> {
     ensure!(
         p.phases.is_empty() || p.phases.iter().any(|k| k == phase),
         "phase unavailable"
@@ -129,12 +141,10 @@ fn effective(
         model_key(model) != model_key(lead),
         "cannot delegate to the lead model"
     );
-    let mut dest = providers::resolve(t, model, level)?;
-    dest["model"] = json!(model);
-    dest["effort"] = json!(level);
-    Ok(dest)
+    Ok((model, level))
 }
 fn listing(c: &Catalog, rows: Vec<(&Participant, Option<&str>)>, lead: &str) -> Vec<Value> {
+    let mut connections = Map::new();
     rows.into_iter()
         .map(|(p, r)| {
             let mut v = json!(p);
@@ -146,12 +156,15 @@ fn listing(c: &Catalog, rows: Vec<(&Participant, Option<&str>)>, lead: &str) -> 
                     .is_some_and(|m| model_key(m) == model_key(lead))
             );
             if let Some(t) = c.targets.get(&p.integration) {
-                let mut opts = providers::models(t);
-                if let Some(ms) = opts["models"].as_array_mut() {
-                    ms.retain(|m| m.as_str().is_some_and(|s| model_key(s) != model_key(lead)));
-                }
-                v["options"] = opts;
-                v["quota"] = providers::quota::cached(t);
+                let (opts, quota) = connections.entry(p.integration.clone()).or_insert_with(|| {
+                    let mut opts = providers::models(t);
+                    if let Some(ms) = opts["models"].as_array_mut() {
+                        ms.retain(|m| m.as_str().is_some_and(|s| model_key(s) != model_key(lead)));
+                    }
+                    (opts, providers::quota::cached(t))
+                });
+                v["options"] = opts.clone();
+                v["quota"] = quota.clone();
                 v["profile"] = json!(t.profile);
                 v["client"] = json!(t.kind);
             }
@@ -330,6 +343,11 @@ impl Session {
                     digest(&p) == digest(&cached),
                     "stale preview, preview again"
                 );
+                if !p.request.lead {
+                    let memory_home = cfg!(target_os = "linux")
+                        && p.rows.iter().any(|w| w["recipient"]["client"] == "codex");
+                    ar_sandbox::probe_worker(memory_home)?;
+                }
                 let run = RunId::default().0;
                 for w in &mut p.rows {
                     if let Some(limit) = p.request.parallelism {
@@ -797,13 +815,20 @@ impl Invocation {
                 )
             }
             let mut limits = Map::new();
+            let mut memberships = std::collections::BTreeSet::new();
+            let mut include = |key: String, cap: Option<u32>| {
+                memberships.insert(key.clone());
+                if let Some(cap) = cap {
+                    limits.insert(key, cap);
+                }
+            };
             if let Some(k) = r {
                 let route = &c.routes[*k];
-                limits.insert(format!("route/{k}"), route.limit.unwrap_or(u32::MAX));
+                include(format!("route/{k}"), route.limit);
                 if let Some(group) = &p.group {
-                    limits.insert(
+                    include(
                         format!("route/{k}/group/{group}"),
-                        route.groups.get(group).copied().unwrap_or(u32::MAX),
+                        route.groups.get(group).copied(),
                     );
                 }
                 if let Some(max) = route.calls {
@@ -820,11 +845,11 @@ impl Invocation {
             }
             for (k, g) in [(&self.command, top), (&q.workflow, graph)] {
                 if let Some(g) = g {
-                    limits.insert(format!("workflow/{k}"), g.limit.unwrap_or(u32::MAX));
+                    include(format!("workflow/{k}"), g.limit);
                     if let Some(group) = &p.group {
-                        limits.insert(
+                        include(
                             format!("workflow/{k}/group/{group}"),
-                            g.groups.get(group).copied().unwrap_or(u32::MAX),
+                            g.groups.get(group).copied(),
                         );
                     }
                 }
@@ -848,7 +873,7 @@ impl Invocation {
             } else {
                 &p.specialization
             };
-            rows.push(json!({"participant_id":p.id,"name":if p.name.is_empty(){&t.name}else{&p.name},"integration":p.integration,"route":r,"recipient":recipient,"specialization":role,"paths":a.paths,"write_keys":keys,"competing":q.competing,"limits":limits,"participant_revision":digest(p)}));
+            rows.push(json!({"participant_id":p.id,"name":if p.name.is_empty(){&t.name}else{&p.name},"integration":p.integration,"route":r,"recipient":recipient,"specialization":role,"paths":a.paths,"write_keys":keys,"competing":q.competing,"limits":limits,"memberships":memberships,"participant_revision":digest(p)}));
         }
         if q.lead {
             rows.push(json!({"lead":true,"name":host,"model":self.model}))

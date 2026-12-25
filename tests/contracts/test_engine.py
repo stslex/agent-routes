@@ -2,6 +2,7 @@
 
 import json
 import os
+import select
 import shutil
 import subprocess
 import tempfile
@@ -86,6 +87,7 @@ class Engine(unittest.TestCase):
             "PATH": str(home) + ":" + os.environ["PATH"],
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_STATE_HOME": str(home / ".state"),
+            "AGENT_ROUTES_PATH_ONLY": "1",
         }
         self.file = home / ".config/agent-routes/config.json"
         self.file.parent.mkdir(parents=True)
@@ -253,11 +255,51 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         }
         run = a.call("start", **args)["run_id"]
         self.assertEqual(a.call("start", **args)["run_id"], run)
-        for action in ["status", "cancel", "decide", "events"]:
+        for action in ["status", "cancel", "events", "delivery"]:
             b.call(action, run_id=run, error=True)
+        b.call("decide", run_id=run, action="accepted", error=True)
+        b.call("result", run_id=run, worker=1, error=True)
         self.assertEqual(b.call("status")["runs"], [])
         a.call("decide", run_id=run, action="accepted")
         a.call("preview", **req, workflow="review")
+
+    def test_confirmation_does_not_block_status(self):
+        self.cli("init")
+        peer = Peer(self, True)
+        inv = peer.call("open", command_id="team", goal="test")["invocation_id"]
+        peer.send(
+            {
+                "id": 90,
+                "method": "tools/call",
+                "params": {
+                    "name": "routes_authorize",
+                    "arguments": {
+                        "invocation_id": inv,
+                        "purpose": "read sibling",
+                        "folder": str(self.root.parent),
+                    },
+                },
+            }
+        )
+        prompt = json.loads(peer.p.stdout.readline())
+        self.assertEqual(prompt["method"], "elicitation/create")
+        peer.send(
+            {
+                "id": 91,
+                "method": "tools/call",
+                "params": {"name": "routes_status", "arguments": {}},
+            }
+        )
+        try:
+            self.assertTrue(select.select([peer.p.stdout], [], [], 3)[0])
+            status = json.loads(peer.p.stdout.readline())
+            self.assertEqual(status["id"], 91)
+            self.assertEqual(status["result"]["structuredContent"]["runs"], [])
+        finally:
+            peer.send({"id": prompt["id"], "result": {"action": "decline"}})
+        refused = json.loads(peer.p.stdout.readline())
+        self.assertEqual(refused["id"], 90)
+        self.assertTrue(refused["result"]["isError"])
 
     def test_confirm(self):
         self.cli("init")
@@ -1567,6 +1609,72 @@ printf '{"type":"text","part":{"text":"%s"}}\n' "$model"
             self.assertIn("$team", a.prompts[0])
             self.assertIn("investigate", a.prompts[0])
             self.assertEqual(a.call("status")["runs"], [])
+
+    def test_active_opencode_profile(self):
+        self.cli("init")
+        home = Path(self.env["HOME"])
+        config = home / ".config/opencode/opencode.jsonc"
+        config.parent.mkdir()
+        config.write_text("""{
+          // Synthetic local integration
+          "providers":{"office":{"package":"@opencode/ai/providers/openai-compatible",
+            "models":{"demo":{}}, "settings":{"baseURL":"https://office.invalid/v1"},}},
+        }""")
+        store = home / ".local/share/opencode"
+        store.mkdir(parents=True, exist_ok=True)
+        (store / "auth.json").write_text(
+            '{"office":{"type":"api","key":"synthetic-old"}}'
+        )
+        (store / "opencode.db").touch()
+        fake = home / "opencode"
+        shebang = (home / "codex").read_text().splitlines()[0]
+        script = (
+            shebang
+            + """\n[[ "$*" == "auth export office --standalone" ]] || exit 1
+echo '[{"integrationID":"office","active":true,"value":{"type":"key","key":"synthetic-active"}}]'
+"""
+        )
+        fake.write_text(script)
+        args = {
+            "connection": {"kind": "opencode"},
+            "model": "office/demo",
+            "effort": "default",
+        }
+        self.assertIn("error", self.panel("test_connection", **args))
+        fake.chmod(0o700)
+        good = self.panel("test_connection", **args)
+        self.assertNotIn("synthetic", json.dumps(good))
+        self.assertEqual(good["value"]["provider"], "office.invalid")
+        fake.write_text(script.replace("true", "false"))
+        self.assertIn("error", self.panel("test_connection", **args))
+
+    def test_codex_local_catalog_and_efforts(self):
+        self.cli("init")
+        local = self.root.parent / "test-profile"
+        local.mkdir()
+        self.env["CODEX_HOME"] = str(local)
+        (local / "models_cache.json").write_text(
+            json.dumps(
+                {
+                    "models": [
+                        {
+                            "slug": "visible",
+                            "supported_reasoning_levels": [{"effort": "low"}],
+                        },
+                        {"slug": "secret", "hidden": True},
+                        {"slug": "old", "visibility": "hide"},
+                    ]
+                }
+            )
+        )
+        (local / "auth.json").write_text('{"OPENAI_API_KEY":"synthetic"}')
+        self.assertEqual(
+            self.panel("models", key="test")["value"]["models"], ["visible"]
+        )
+        args = {"connection": {"kind": "codex"}, "model": "visible"}
+        self.assertIn("error", self.panel("test_connection", effort="high", **args))
+        good = self.panel("test_connection", effort="low", **args)
+        self.assertEqual(good["value"]["funding"], "API")
 
     def test_account_cache(self):
         self.cli("init")
