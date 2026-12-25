@@ -1440,29 +1440,45 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
                 self.fail("worker process group still alive")
             self.assertEqual((self.root.parent / "private").read_text(), "PRIVATE")
 
-    @unittest.skipUnless(
-        os.uname().sysname == "Darwin" and os.getenv("AR_ISOLATION_TEST"),
-        "requires Darwin sandbox-exec",
-    )
-    def test_darwin_relay_model_ids(self):
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_relay_model_ids(self):
         import socket
 
         self.cli("init")
         home = Path(self.env["HOME"])
         fake = home / "opencode"
         fake.write_text(
-            r"""#!/bin/bash
+            "#!"
+            + (
+                "/bin/bash"
+                if os.uname().sysname == "Darwin"
+                else str(Path(shutil.which("bash")).resolve())
+            )
+            + r"""
 set -eu
 read -r -d '' task || true
 config="$HOME/.config/opencode/opencode.json"
-get() { /usr/bin/plutil -extract "$1" raw -o - "$config"; }
+if [[ "$OSTYPE" == linux* ]]; then
+    [[ -S /model.sock && ! -e "$HOME/.codex/auth.json" ]]
+    # Only read the three unescaped string fields from the controlled fixture.
+    get() { sed -nE 's/.*"'"${1##*.}"'"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$config"; }
+else
+    get() { /usr/bin/plutil -extract "$1" raw -o - "$config"; }
+fi
 [[ "$3" == "-m" && "$4" == "$(get model)" && "$4" == route/* ]]
 base=$(get providers.route.settings.baseURL)
 key=$(get providers.route.settings.apiKey)
-[[ "$base" == http://127.0.0.1:*/v1 && "$key" != synthetic ]]
+[[ "$base" == http://127.0.0.1:*/v1 && -n "$key" && "$key" != synthetic ]]
 for model in "wrong" "${4#route/}"; do
-    /usr/bin/curl -qs --max-time 3 --noproxy '*' -H "Authorization: Bearer $key" \
-        -d "{\"model\":\"$model\"}" "$base/chat/completions" || [[ $? == 52 ]]
+    body="{\"model\":\"$model\"}"
+    if [[ "$OSTYPE" == linux* ]]; then
+        [[ "$base" == http://127.0.0.1:5147/v1 ]]
+        printf 'POST /v1/chat/completions HTTP/1.1\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n%s' \
+            "$key" "${#body}" "$body" | socat -t 3 -T 3 - TCP4:127.0.0.1:5147,retry=10,interval=0.05
+    else
+        /usr/bin/curl -qs --max-time 3 --noproxy '*' -H "Authorization: Bearer $key" \
+            -d "$body" "$base/chat/completions" || [[ $? == 52 ]]
+    fi
 done
 printf '{"type":"text","part":{"text":"%s"}}\n' "$model"
 """
