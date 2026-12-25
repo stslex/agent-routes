@@ -155,6 +155,8 @@ C.Popup {
             if(!value) d.graph.nodes.splice(selected,1)
         }
         n[key]=value
+        if(key==="host_paths" && value) n.writes=[]
+        if((key==="phase" && value!=="implement") || (key==="host_paths" && !value)) delete n.host_paths
         if(key==="effort") n.levels=[]
         if(key==="phase" && value!=="review") n.reviews=null
         if(key==="reviews" && value && !n.requires.includes(value)) n.requires.push(value)
@@ -258,7 +260,7 @@ C.Popup {
         if(op==="demo" || op==="transfer") {
             result.graph.id=library.unique(result.graph.id)
             library.replace({graph:result.graph,layout:result.layout},null,true)
-            if(op==="transfer") report(Skin.t("Fill in each outcome, acceptance criterion and patch path before saving."))
+            if(op==="transfer") report(Skin.t("Fill in outcomes and acceptance criteria. Check patch paths for each implementation."))
         }
     }
     function importDraft(body) { library.guard(()=>request("transfer",body)) }

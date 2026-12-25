@@ -127,6 +127,8 @@ def routes_preview(
     review all filtered files in a Git root, including unchanged code.
     For locally authorized v1 pass one node and one task. Choose one member, or omit members
     for the approved review team. Manual review nodes may specify a smaller team.
+    For host_paths steps choose narrow, disjoint repository-relative files or directories
+    before preview. Set node.writes and task.paths identically. Keep fixed paths unchanged.
     Mandatory review always uses the entire route. Use route coordinator for self/native reservations.
     For ordinary routes choose one or more distinct integration IDs from routes_list in assignment order via members.
     Omit members for the full route. For a second opinion select one reviewer. For independent
@@ -316,6 +318,7 @@ def routes_workflow(project: str, workflow: config.Slug | None = None,
     """Inspect reservations and required reviews in the current Git root.
     For an explicitly requested installed workflow pass its command ID and goal.
     To continue pass run_id instead of goal. Use the returned workflow_id for all nodes.
+    On host_paths steps the host supplies concrete paths per task before preview.
     Stop on mismatches and unknown outcomes. No worker starts here.
     """
     try:
@@ -352,6 +355,7 @@ def routes_check_plan(project: str, graph: process.Graph, choices: dict[config.S
                       accepted: list[config.Slug]) -> dict:
     """Validate a proposed v1 template and hypothetical readiness locally. Choices map task IDs
     to self, native or a single integration. No approval, reservation, workspace or inference.
+    host_paths means the approved host must choose concrete paths before preview.
     Actual start always checks accepted dependencies in the project journal."""
     try:
         return coordination.dry_run(project, host, graph, choices, accepted)

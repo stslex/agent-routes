@@ -207,14 +207,17 @@ def _managed(entry):
     # An older generated command can be safely updated, but it doesn't pass the
     # goal and run ID required for separate tasks in the same project.
     return (
-        entry.skill == hashlib.sha256(_command_bytes(entry.graph.id)).hexdigest()
+        entry.skill == hashlib.sha256(_command_bytes(entry.graph)).hexdigest()
         and _state(entry) == ("owned", "owned")
     )
 
 
-def _command_bytes(slug):
-    from .coordinator import SKILL
+def _command_bytes(graph):
+    from .coordinator import FIXED_PATHS_SKILL, SKILL
 
+    slug = graph.id
+    # Keep already installed fixed-path commands byte-identical.
+    skill = SKILL if any(n.host_paths for n in graph.nodes) else FIXED_PATHS_SKILL
     # Only the validated ASCII slug enters the skill. No graph, prompt, root or grants.
     command = f"""---
 name: workflow-{slug}
@@ -229,7 +232,7 @@ Use only the returned template and the returned workflow_id for each node. Inspe
 existing attempts before continuing. Reuse this ID throughout the task, including
 review and delivery. A manual policy may require local approval of a new run ID.
 
-""" + SKILL.split("---\n", 2)[2].lstrip()
+""" + skill.split("---\n", 2)[2].lstrip()
     return command.encode()
 
 
@@ -242,7 +245,7 @@ def _install(entry, undo):
         "owned" not in state and text.parent.exists() and any(text.parent.iterdir())
     ):
         raise ValueError("Move the edited or unrelated skill aside first.")
-    command = _command_bytes(entry.graph.id)
+    command = _command_bytes(entry.graph)
     for folder in (text.parent, policy.parent):
         if not folder.exists():
             undo.callback(config._remove_empty, folder)

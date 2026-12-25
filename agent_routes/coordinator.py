@@ -27,6 +27,11 @@ from . import (
 )
 
 NAME = "route-coordinator-v1"
+_HOST_PATHS = """When the approved step has host_paths=true, inspect the task and choose the narrowest concrete
+repository-relative files or directories before preview. Use them in both node.writes and task.paths.
+Never use the root or wildcards. Keep parallel writes disjoint. Investigate unclear scope first.
+Keep fixed paths unchanged. Changing the paths requires a new preview.
+"""
 _CHOICES = """For host_choice rows select an approved model per member in node.models, and node.review_models
 for required follow-up reviewers. Choose according to the task, workload and cost. For delegated
 inherit or choose modes use selectable levels in node.effort and node.review_efforts. Omit fixed
@@ -51,7 +56,7 @@ Process completion is distinct from valid full reports and resolved findings. Af
 local verification and renewal of the stale mandatory review. Preview again with a fresh request ID.
 Never claim acceptance based on a report import, agent text or historical review alone. Use routes_check_plan for a dry run.
 Use routes_preview with one typed node and one task. Set task paths equal to node writes.
-""" + _CHOICES + """Use one member per routed implementation or investigation. No competing or repeated investigation.
+""" + _HOST_PATHS + _CHOICES + """Use one member per routed implementation or investigation. No competing or repeated investigation.
 For self/native use route coordinator with no members. Start with preview_id and stable request_id.
 In hybrid mode you may use one built-in read-only subagent for a narrow independent question when
 access and cost permit. Register before spawn_agent. Include [reservation HANDLE] in its message.
@@ -75,10 +80,12 @@ If unavailable or paused do ordinary work yourself. Ordinary routes require expl
 <!-- /agent-routes:coordination-v1 -->
 """
 
-_LEGACY_SKILL_CODEX = SKILL.replace("in the approved host.", "in Codex.")
+FIXED_PATHS_SKILL = SKILL.replace(_HOST_PATHS, "")
+_LEGACY_SKILL_CODEX = FIXED_PATHS_SKILL.replace("in the approved host.", "in Codex.")
 _PREVIOUS_SKILLS = frozenset({
     SKILL.encode(),
-    SKILL.replace(_CHOICES, "").encode(),
+    FIXED_PATHS_SKILL.encode(),
+    FIXED_PATHS_SKILL.replace(_CHOICES, "").encode(),
     _LEGACY_SKILL_CODEX.encode(),
     _LEGACY_SKILL_CODEX.replace(_CHOICES, "").encode(),
 })

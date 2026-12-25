@@ -126,9 +126,22 @@ ColumnLayout {
                     placeholderText: "shared/src, docs"; text: panel.node?.reads.join(", ") || ""
                     onEditingFinished: if (panel.node) panel.set("reads", panel.list(text))
                 }
-                WorkNote { visible: writes.visible; text: Skin.t("Patch paths") }
+                WorkNote { visible: pathMode.visible || writes.visible; text: Skin.t("Patch paths") }
+                WorkChecks {
+                    id: pathMode
+                    objectName: "workflow-path-mode"
+                    visible: panel.node?.phase === "implement"
+                    options: ["Fixed paths", "Host chooses paths"]
+                    values: [panel.node?.host_paths ? "Host chooses paths" : "Fixed paths"]
+                    label: k => Skin.t(k)
+                    onPicked: k => panel.set("host_paths", k === "Host chooses paths")
+                }
+                WorkNote {
+                    visible: pathMode.visible && !!panel.node?.host_paths
+                    text: Skin.t("The host selects files or folders for each task before preview. Parallel edits must use different paths.")
+                }
                 WorkInput {
-                    id: writes; visible: panel.node?.phase === "implement" || !!panel.node?.writes.length
+                    id: writes; visible: (pathMode.visible && !panel.node?.host_paths) || !!panel.node?.writes.length
                     placeholderText: "shared/src/commonMain"; text: panel.node?.writes.join(", ") || ""
                     onEditingFinished: if (panel.node) panel.set("writes", panel.list(text))
                 }

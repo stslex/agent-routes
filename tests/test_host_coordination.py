@@ -201,6 +201,26 @@ class HostCoordinationTests(unittest.TestCase):
             co.Policy(version=1, host="unknown", mode="manual", workflow="w", routes=[], targets={}, groups={})
         self.assertEqual(bad.exception.errors()[0]["loc"], ("host",))
 
+    def test_any_approved_host_can_choose_paths_without_a_codex_dependency(self):
+        args = self._self_args()
+        step = process.Step(
+            id=args["node"].task_id, phase="implement", owners=["self"], host_paths=True,
+            outcome=args["node"].outcome, acceptance=args["node"].acceptance,
+        )
+        graph = process.Graph(version=1, id="edit", nodes=[step])
+        process.save(self.project, graph, {})
+        args["phase"] = "implement"
+        args["node"].writes = ["tracked"]
+        args["tasks"][0].paths = ["tracked"]
+        for host in HOSTS:
+            with self.subTest(host=host), self._without_codex(), patch.object(server, "host", host):
+                self._grant_only([host])
+                co.approve(self.project, self._policy(host, graph=graph.id))
+                plan = server.routes_check_plan(self.project, graph, {step.id: "self"}, [])
+                self.assertTrue(plan["nodes"][0]["host_paths"])
+                self.assertEqual(server.routes_preview(**args)["writes"], ["tracked"])
+        self.launch.assert_not_called()
+
     def _install_local_check(self):
         step = process.Step(
             id="check-self",

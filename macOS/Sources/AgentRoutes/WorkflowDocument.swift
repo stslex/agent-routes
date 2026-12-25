@@ -11,6 +11,7 @@ struct WorkflowStep: Codable, Equatable, Identifiable {
     var requires: [String] = []
     var reads: [String] = []
     var writes: [String] = []
+    var host_paths: Bool?
     var effort = "inherit"
     var levels: [String] = []
     var reviews: String?
@@ -22,8 +23,14 @@ struct WorkflowStep: Codable, Equatable, Identifiable {
         lhs.id == rhs.id && lhs.outcome == rhs.outcome && lhs.acceptance == rhs.acceptance &&
             lhs.phase == rhs.phase && lhs.owners == rhs.owners && lhs.alternatives == rhs.alternatives &&
             lhs.requires == rhs.requires && lhs.reads == rhs.reads && lhs.writes == rhs.writes &&
+            lhs.host_paths == rhs.host_paths &&
             lhs.effort == rhs.effort && lhs.levels == rhs.levels && lhs.reviews == rhs.reviews &&
             lhs.optional == rhs.optional && lhs.models?.mapValues { Array($0.utf8) } == rhs.models?.mapValues { Array($0.utf8) }
+    }
+
+    mutating func chooseHostPaths(_ enabled: Bool) {
+        host_paths = enabled && phase == "implement" ? true : nil
+        if host_paths == true { writes = [] }
     }
 
     mutating func setPrerequisite(_ id: String, enabled: Bool) {

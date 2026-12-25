@@ -21,6 +21,7 @@ class Step(config.Schema):
     requires: list[config.Slug] = Field(default_factory=list)
     reads: list[str] = Field(default_factory=list)
     writes: list[str] = Field(default_factory=list)
+    host_paths: bool = Field(default=False, strict=True)
     effort: Literal["inherit", "fixed", "choose"] = "inherit"
     levels: list[config.Level] = Field(default_factory=list)
     reviews: config.Slug | None = None
@@ -39,6 +40,8 @@ class Step(config.Schema):
         row = handler(self)
         if not self.models:
             row.pop("models", None)
+        if not self.host_paths:
+            row.pop("host_paths", None)  # Keep existing revisions and approvals intact.
         return row
 
 
@@ -47,8 +50,8 @@ class Graph(config.Schema):
     id: config.Slug
     nodes: list[Step] = Field(min_length=1, max_length=100)
 
-    @model_validator(mode="after")
-    def valid(self):
+    def check_scopes(self, assigned):
+        """Check the same dependency boundaries before and after the host chooses paths."""
         index = {n.id: n for n in self.nodes}
         if len(index) != len(self.nodes):
             raise ValueError("Choose distinct node IDs.")
@@ -66,6 +69,21 @@ class Graph(config.Schema):
 
         for node in self.nodes:
             visit(node.id, set())
+        paths = {n.id: assigned.get(n.id, []) if n.host_paths else n.writes for n in self.nodes}
+        for a in self.nodes:
+            for b in self.nodes:
+                if (
+                    a.id < b.id
+                    and b.id not in parents[a.id]
+                    and a.id not in parents[b.id]
+                    and ownership.intersects(paths[a.id], paths[b.id])
+                ):
+                    raise ValueError(f"{a.id} · {b.id} · Parallel writes overlap. Add a dependency.")
+
+    @model_validator(mode="after")
+    def valid(self):
+        self.check_scopes({})
+        for node in self.nodes:
             if len(set(node.requires)) != len(node.requires):
                 raise ValueError(f"Node · {node.id} · Remove duplicate links.")
             if len(set(node.alternatives)) != len(node.alternatives) or len(set(node.owners)) != len(
@@ -82,11 +100,11 @@ class Graph(config.Schema):
                 or (node.phase == "review") != bool(node.reviews)
             ):
                 raise ValueError(f"Node · {node.id} · Select the reviewed result in Links and connect it first.")
-            if (node.phase == "implement") != bool(node.writes) or (
-                "native" in node.owners and node.writes
-            ):
-                if not node.writes:
-                    raise ValueError(f"Node · {node.id} · Enter patch paths for this implementation step.")
+            if node.host_paths and node.writes:
+                raise ValueError(f"Node · {node.id} · Clear fixed paths before letting the host choose.")
+            if node.phase == "implement" and not (node.writes or node.host_paths):
+                raise ValueError(f"Node · {node.id} · Enter patch paths or let the host choose.")
+            if (node.writes or node.host_paths) and (node.phase != "implement" or "native" in node.owners):
                 raise ValueError(f"Node · {node.id} · Only implementation nodes write files. Native nodes are read-only.")
             if any(not workspace.safe(p) for p in node.reads + node.writes):
                 raise ValueError(f"Node · {node.id} · Choose safe relative paths.")
@@ -98,15 +116,6 @@ class Graph(config.Schema):
                 raise ValueError(
                     f"Node · {node.id} · Specify allowed levels for choose, one level for fixed, none for inherit."
                 )
-        for a in self.nodes:
-            for b in self.nodes:
-                if (
-                    a.id < b.id
-                    and b.id not in parents[a.id]
-                    and a.id not in parents[b.id]
-                    and ownership.intersects(a.writes, b.writes)
-                ):
-                    raise ValueError(f"{a.id} · {b.id} · Parallel writes overlap. Add a dependency.")
         return self
 
     @property
@@ -190,12 +199,17 @@ class Graph(config.Schema):
             or step.effort == "choose"
             and any(w["computed"] not in step.levels for w in workers)
             or any(w["integration"] not in step.alternatives for w in workers)
+            or not step.host_paths and step.writes != node.writes
             or any(
                 getattr(step, f) != getattr(node, f)
-                for f in ("requires", "reads", "writes", "reviews", "outcome", "acceptance")
+                for f in ("requires", "reads", "reviews", "outcome", "acceptance")
             )
         ):
             raise permissions.PlanError("Node differs from the approved template.")
+        if step.host_paths and (
+            not node.writes or any(not workspace.safe(p) or "*" in p or "?" in p for p in node.writes)
+        ):
+            raise permissions.PlanError("Choose concrete relative patch paths before preview. Do not use wildcards.")
 
     def dry(self, accepted=(), choices=None):
         rows = []
@@ -219,6 +233,8 @@ class Graph(config.Schema):
                 else "ready"
             )
             rows.append({"task": n.id, "state": state, "missing": missing, "selection": choice})
+            if n.host_paths:
+                rows[-1]["host_paths"] = True
         return {"revision": self.revision, "nodes": rows, "simulation": True}
 
     def portable(self):
@@ -236,6 +252,7 @@ class Graph(config.Schema):
                     "requires": [self.ids.index(k) for k in n.requires],
                     "reviews": self.ids.index(n.reviews) if n.reviews else None,
                     "optional": n.optional,
+                    **({"host_paths": True} if n.host_paths else {}),
                 }
             )
         return {"version": 1, "nodes": nodes}
@@ -319,6 +336,7 @@ class PortableStep(config.Schema):
     requires: list[int]
     reviews: int | None
     optional: bool
+    host_paths: bool = Field(default=False, strict=True)
 
 
 class Portable(config.Schema):
@@ -363,6 +381,7 @@ class Rebind(config.Schema):
                     effort=n.effort,
                     levels=n.levels,
                     optional=n.optional,
+                    host_paths=n.host_paths,
                 )
             )
         return Graph(version=1, id=self.id, nodes=result)

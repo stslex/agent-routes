@@ -5,6 +5,7 @@ extension WorkflowView {
         guard var node = step else { return }
         update(&node)
         node.reconcileAlternatives()
+        if node.phase != "implement" { node.host_paths = nil }
         if node.phase != "review" || !node.requires.contains(node.reviews ?? "") { node.reviews = nil }
         document.edit { $0.replace(selected, with: node) }
     }
@@ -64,7 +65,18 @@ extension WorkflowView {
         TextField(ui("Read hints"), text: paths(\.reads))
         if node.phase == "implement" || !node.writes.isEmpty {
             Text(ui("Patch paths")).font(.callout)
-            TextField(ui("Patch paths"), text: paths(\.writes))
+            if node.phase == "implement" {
+                Toggle(ui("Host chooses paths"), isOn: Binding(
+                    get: { step?.host_paths == true },
+                    set: { enabled in change { $0.chooseHostPaths(enabled) } }
+                ))
+                if node.host_paths == true {
+                    hint("The host selects files or folders for each task before preview. Parallel edits must use different paths.")
+                }
+            }
+            if node.host_paths != true || !node.writes.isEmpty {
+                TextField(ui("Patch paths"), text: paths(\.writes))
+            }
             if node.phase != "implement" { hint("Clear patch paths or choose Implementation.") }
         }
         if node.phase == "review" && node.reviews == nil {

@@ -181,7 +181,7 @@ import SwiftUI
                 case "demo", "transfer":
                     let decoded = try decoder.decode(WorkflowDocument.self, from: data)
                     openDraft(decoded, imported: action == "transfer")
-                    if action == "transfer" { output = ui("Fill in outcomes, acceptance criteria and patch paths.") }
+                    if action == "transfer" { output = ui("Fill in outcomes and acceptance criteria. Check patch paths for each implementation.") }
                 case "library-load":
                     let record = try decoder.decode(WorkflowLibraryRecord.self, from: data)
                     setWorkflow(record.document, name: record.item.name, saved: record.item)

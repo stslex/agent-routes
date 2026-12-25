@@ -465,6 +465,8 @@ def capabilities(project, host, phase):
         row = options(key, target, policy.targets[key], route.level(key, target, phase), levels)
         if step:
             row["task"] = step.id
+            if step.host_paths:
+                row["host_paths"] = True
             if step.effort != "inherit":
                 row["selectable"] = [v for v in row["selectable"] if v in step.levels]
         rows.append(
@@ -557,7 +559,7 @@ def assignment(settings, policy, route, key, phase, requested, host_levels=None)
     }
 
 
-def evaluate(project, host, node, route, phase, tasks, base, competing, members, *, prepare=False):
+def evaluate(project, host, node, route, phase, tasks, base, competing, members, *, prepare=False, journal=None):
     pins = {}
     settings, policy, consent, graph = _access(project, host, node.workflow_id, resolved=pins)
 
@@ -571,6 +573,8 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
         raise Error("One task per result. Match writes to paths. Competing is disabled.")
     if node.owner == "native" and (policy.native != "hybrid" or not HOST_CAPABILITIES[policy.host]["native"]):
         raise Error("Only self and route are allowed.")
+    if phase == "implement" and not node.writes:
+        raise Error("Choose concrete patch paths before preview. Set node.writes and task.paths to the same list.")
     if (phase == "implement") != bool(node.writes) or (phase == "review") != bool(node.reviews):
         raise Error("Implement needs writes. Review needs a reference to the accepted result.")
     if node.recipe and node.recipe not in policy.recipes:
@@ -678,6 +682,18 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
     revision = None
     if graph:
         graph.match(node, phase, workers)
+        if node.writes and any(step.host_paths for step in graph.nodes):
+            # Ownership protects active reservations across runs. Also keep unrelated
+            # branches disjoint from fixed scopes and completed work in this graph.
+            if journal is None:
+                journal = ownership.load(project)
+            view = reviews.View(project, journal, node.workflow_id, consent, host=host)
+            assigned = {key: r["writes"] for key, r in view.latest.items() if r["state"] == "accepted"}
+            assigned[node.task_id] = node.writes
+            try:
+                graph.check_scopes(assigned)
+            except ValueError as exc:
+                raise Error(str(exc)) from exc
         if (
             review
             and review.effort == "choose"
@@ -702,6 +718,8 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
     }
     if review:
         summary["review_task"] = review.id
+    if node.writes:
+        summary["writes"] = node.writes
     return settings, policy, specs, recipients, summary, consent
 
 
@@ -860,7 +878,7 @@ def submit(
             ownership.save(project, journal)
             return receipt["response"]
         ownership.reconcile(journal)
-        settings, policy, specs, recipients, summary, consent = evaluate(*args)
+        settings, policy, specs, recipients, summary, consent = evaluate(*args, journal=journal)
         try:
             key, words, goal = check(project, journal, node, policy, summary, route, consent, tasks[0], host)
         except ownership.Duplicate as exc:
@@ -969,6 +987,7 @@ def verify(batch, info, *, prepare=False, tree=None):
         False,
         info.get("members"),
         prepare=prepare,
+        journal=journal,
     )
     if consent != row["consent"]:
         raise Error("Consent changed after reservation.")

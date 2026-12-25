@@ -241,6 +241,66 @@ class CoordinationTest(CoordinationFixture):
         with self.assertRaisesRegex(ValueError, "consent"):
             self.preview()
 
+    def test_host_paths_preview_binds_scope_and_preserves_parallel_boundaries(self):
+        from agent_routes import process
+
+        self.policy.graph = "plan"
+        build = process.Step(
+            id=self.node.task_id, phase="implement", owners=["route"], alternatives=["one"],
+            outcome=self.node.outcome, acceptance=self.node.acceptance, host_paths=True,
+        )
+        tests = build.model_copy(update={"id": "tests", "outcome": "Verify error messages"})
+        docs = build.model_copy(update={"id": "docs", "outcome": "Update guide", "host_paths": False,
+                                        "writes": ["docs"]})
+        graph = process.Graph(version=1, id="plan", nodes=[build, tests, docs])
+        process.save(self.project, graph, {})
+        co.approve(self.project, self.policy)
+        self.assertTrue(graph.dry()["nodes"][0]["host_paths"])
+        self.assertNotIn("host_paths", graph.dry()["nodes"][2])
+        self.assertTrue(co.capabilities(self.project, "codex", "implement")["destinations"][0]["host_paths"])
+
+        def assign(step, paths):
+            self.args.update(
+                phase="implement", tasks=[jobs.Task(goal="private task", paths=paths)],
+                node=self.node.model_copy(update={"task_id": step.id, "outcome": step.outcome, "writes": paths}),
+            )
+
+        for paths, error in [
+            ([], "before preview"), (["*"], "wildcards"), (["../other"], "relative|private"),
+            (["."], "relative|private"), (["docs/intro"], "Parallel writes overlap"),
+        ]:
+            assign(build, paths)
+            with self.assertRaisesRegex(ValueError, error):
+                self.preview()
+        assign(docs, ["other"])
+        with self.assertRaisesRegex(server.ManagedRefusal, "differs"):
+            self.preview()
+        assign(build, ["tracked"])
+        plan = server.routes_preview(**self.args)
+        self.assertEqual(plan["writes"], ["tracked"])
+        self.args["tasks"][0].paths = ["other"]
+        with self.assertRaisesRegex(server.ManagedRefusal, "Match writes"):
+            self.preview()
+        assign(build, ["other"])
+        with self.assertRaisesRegex(server.ToolError, "Plan changed"):
+            self.start(plan["preview_id"])
+        self.launch.assert_not_called()
+        assign(build, ["tracked"])
+        handle = self.start(plan["preview_id"])
+        assign(tests, ["tracked"])
+        with self.assertRaisesRegex(server.ManagedRefusal, "overlapping writes"):
+            self.preview()
+        assign(tests, ["tests"])
+        self.assertTrue(self.preview())
+        self.assertEqual(self.work(handle)["state"], "done")
+        self.file.write_text("after\n")
+        server.routes_decide(self.project, handle["id"], 1, "route", "accepted")
+        assign(tests, ["TRACKED"])
+        with self.assertRaisesRegex(server.ManagedRefusal, "Parallel writes overlap"):
+            self.preview()
+        assign(tests, ["tests"])
+        self.assertTrue(self.preview())
+
     def test_manual_review_uses_only_the_approved_reviewers(self):
         from types import SimpleNamespace
 

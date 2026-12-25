@@ -248,7 +248,7 @@ def _transfer(project, data):
             id=f"task-{i}",
             outcome="Pending",
             acceptance="Pending",
-            writes=[f"pending-{i}"] if n.phase == "implement" else [],
+            writes=[f"pending-{i}"] if n.phase == "implement" and not n.host_paths else [],
         )
         for i, n in enumerate(template.nodes, 1)
     ]

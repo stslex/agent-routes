@@ -93,6 +93,28 @@ class WorkflowTests(CoordinationFixture):
         action("delete", new)
         self.assertFalse(action("list")["items"])
 
+    def test_host_paths_are_explicit_portable_and_limited_to_implementation(self):
+        step = self.doc["graph"]["nodes"][0]
+        self.assertNotIn("host_paths", step)
+        step["phase"] = "implement"
+        draft = action("save", self.doc)
+        self.assertTrue(draft["draft"])
+        draft["graph"]["nodes"][0]["host_paths"] = True
+        doc = action("save", draft)
+        self.assertFalse(doc["draft"])
+        graph = process.Graph.model_validate(action("load", doc)["graph"])
+        imported = studio.editor("", "transfer", {"text": json.dumps(graph.portable()), "bindings": ["two"]})
+        self.assertTrue(imported["graph"]["nodes"][0]["host_paths"])
+        self.assertEqual(imported["graph"]["nodes"][0]["writes"], [])
+        action("install", doc)
+        self.assertIn("host_paths=true", self.command.read_text())
+        self.assertTrue(workflows.installed(graph.id)[1].nodes[0].host_paths)
+        for update in ({"writes": ["src"]}, {"phase": "investigate"}, {"owners": ["native", "route"]}):
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                process.Graph(version=1, id="invalid", nodes=[graph.nodes[0].model_copy(update=update)])
+        self.assertFalse(coordination.path(self.project).exists())
+        self.launch.assert_not_called()
+
     def test_drafts_do_not_execute(self):
         self.doc["graph"]["nodes"][0]["outcome"] = ""
         doc = action("save", self.doc)

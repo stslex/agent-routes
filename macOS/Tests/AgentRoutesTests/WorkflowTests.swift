@@ -2,6 +2,22 @@ import XCTest
 @testable import AgentRoutes
 
 final class WorkflowTests: XCTestCase {
+    func testHostPathsAreExplicitAndUndoRestoresFixedPaths() throws {
+        let step = WorkflowStep(id: "build", phase: "implement", writes: ["src"])
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(step), as: UTF8.self).contains("host_paths"))
+        var history = WorkflowHistory(WorkflowDocument(graph: WorkflowGraph(nodes: [step])))
+        history.edit { $0.graph.nodes[0].chooseHostPaths(true) }
+        let selected = history.value.graph.nodes[0]
+        XCTAssertEqual(selected.host_paths, true)
+        XCTAssertTrue(selected.writes.isEmpty)
+        XCTAssertEqual(try JSONDecoder().decode(WorkflowStep.self, from: JSONEncoder().encode(selected)), selected)
+        history.undo()
+        XCTAssertEqual(history.value.graph.nodes[0], step)
+        var readOnly = WorkflowStep(id: "read")
+        readOnly.chooseHostPaths(true)
+        XCTAssertNil(readOnly.host_paths)
+    }
+
     func testWorkflowPathsEffortAndSaveNormalization() throws {
         var step = WorkflowStep(id: "build")
         step.writes = ["src", " docs", ""]

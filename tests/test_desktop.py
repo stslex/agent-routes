@@ -958,6 +958,29 @@ class PanelTest(unittest.TestCase):
             server.routes_workflow(root, "notes", goal="Read notes")
         editor.close()
 
+    def test_workflow_host_paths_are_optional_and_undo_restores_fixed_paths(self):
+        from PySide6.QtCore import QObject
+
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        editor.addNode()
+        editor.change("phase", "implement")
+        editor.change("writes", ["src"])
+        control = editor.findChild(QObject, "workflow-path-mode")
+        self.assertIsNotNone(control)
+        control.picked.emit("Host chooses paths")
+        step = self.qml_value(editor, "document")["graph"]["nodes"][0]
+        self.assertTrue(step["host_paths"])
+        self.assertEqual(step["writes"], [])
+        editor.undo()
+        step = self.qml_value(editor, "document")["graph"]["nodes"][0]
+        self.assertNotIn("host_paths", step)
+        self.assertEqual(step["writes"], ["src"])
+        editor.redo()
+        editor.change("phase", "investigate")
+        self.assertNotIn("host_paths", self.qml_value(editor, "document")["graph"]["nodes"][0])
+        editor.close()
+
     def test_workflow_effort_reset_and_delegated_model_label(self):
         from PySide6.QtCore import QObject
         from PySide6.QtTest import QTest
