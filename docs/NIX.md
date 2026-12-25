@@ -26,7 +26,7 @@ cmake --build build/linux
 AGENT_ROUTES_BIN="$PWD/target/debug/agent-routes" build/linux/agent-routes-panel
 ~~~
 
-The flake checks exercise the installed CLI in a disposable home and run a test-only Qt build with two hundred assignments across two editors. Nested sandbox checks run separately on the host.
+The flake checks exercise the installed CLI in a disposable home and run a test-only Qt build with one hundred assignments in each editor. The panel test visits all five tabs in English with the light theme and Russian with the dark theme. It changes one occurrence, reverses the order and verifies both saved catalogs. QML diagnostics fail the test. Nested sandbox checks run separately on a Linux host with working user namespaces.
 
 ~~~sh
 AR_BIN="$PWD/result/bin/agent-routes" AR_ISOLATION_TEST=1 python3 -B tests/contracts/test_engine.py

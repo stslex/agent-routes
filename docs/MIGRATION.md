@@ -13,11 +13,15 @@ This release replaces the runtime with Rust, the Linux Python bridge with C++20 
 
 Old project registrations, host grants, strict pins and global access switches grant no access in 1.0. A new invocation starts at its folder. Additional folders need fresh user approval. Existing configurations retain route order, profile names, explicit choices, phase overrides, old caps, graph links and layout where present. Existing log files remain in place. The v2 supervisor cannot resume old processes.
 
+The preview also detects a standalone `workflows-v1.json` without `config.json`. Project templates with the same name are disambiguated. Previously removed templates stay removed. Command registration updates the selected host configuration separately from catalog migration. A missing integration stays visible for reassignment and blocks execution of the affected graph.
+
 `$workflow-review` becomes `$review` when available. A command conflict retains the prefixed ID, with a unique disambiguator if needed. The notices list shows changed names and edited files. Edited command files are preserved. Inspect them before use because their instructions may still refer to the 0.x server.
 
 ## Rollback
 
 Close v2 clients and stop workers first. `agent-routes migrate --restore` checks managed command files against the migration manifest. It refuses to overwrite a subsequently edited command, saves the current catalog as `backup-v2.json` and restores the original catalog and migrated files. The manifest lives at `$XDG_CONFIG_HOME/agent-routes/backup-v1/manifest.json`, with `~/.config` as the default configuration home. Later additions and host registrations are outside that initial manifest. Restore your previous client launcher when switching binaries. Keep backups private.
+
+After rollback, close or reload any old editors. A save from a stale v2 session fails even if the converted catalog has the same content. If an interrupted migration encounters a file matching neither the saved original nor the intended replacement, recovery stops before overwriting manual changes. Preserve that file and reconcile it against the backup before retrying.
 
 ## Protocol changes
 

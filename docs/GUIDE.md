@@ -46,6 +46,14 @@ Lead steps run in chat. The lead may supply a `report` when accepting a lead ste
 
 Independent steps may run concurrently. Limits apply to route, workflow, group and batch queues. Set `competing: true` for alternative implementations of overlapping paths. To compare alternatives, request another eligible model with `compare: true` and two or more patch inputs. Apply the selected patch in the corresponding checkout, check the result, then use `routes_decide` with the winning `worker`. The engine verifies file contents and executable bits before accepting an implementation. It never applies a patch.
 
+For example, a comparison step depending on `write` can inspect two completed alternatives before integration. Other prerequisites still need acceptance. Choose a comparator whose model differs from the lead and from every author in the batch.
+
+~~~json
+{"name":"routes_preview","arguments":{"invocation_id":"INV","workflow":"build","step":"compare","phase":"review","compare":true,"inputs":[{"run_id":"WRITE","worker":1,"source":"patch"},{"run_id":"WRITE","worker":2,"source":"patch"}],"assignments":[{"participant_id":"COMPARATOR","goal":"Compare both changes against the stated tests."}]}}
+~~~
+
+One acceptance covers the original selection and its retries. Activity keeps the winning attempt ID and the individual outcomes. Starting an earlier graph step again invalidates its dependent decisions. Independent branches retain their results. Call limits count attempts against their applicable route and workflows. Leaving parallelism empty allows unrelated jobs to proceed while conflicting patches queue.
+
 ## User decisions and identity
 
 The command authorizes normal steps. Choose eligible replacements inside the selected command. A last-resort takeover requires `routes_authorize` with `invocation_id`, `purpose`, `phase` and applicable workflow and step. Explicit lead nodes already have a designated executor.
