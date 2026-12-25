@@ -171,18 +171,20 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
             # a failing bwrap first in PATH to reproduce a denied launch.
             raw = BIN.with_name("agent-routes-engine")
             stub = Path(self.env["HOME"]) / "bwrap"
-            stub.write_text(f"#!{shutil.which('bash')}\nexit 1\n")
-            stub.chmod(0o700)
-            denied = json.loads(
-                subprocess.check_output(
-                    [raw if raw.exists() else BIN, "doctor"],
-                    cwd=self.root,
-                    env=self.env,
+            # A zero exit without setting up the requested mounts must fail too.
+            for code in (1, 0):
+                stub.write_text(f"#!{shutil.which('bash')}\nexit {code}\n")
+                stub.chmod(0o700)
+                denied = json.loads(
+                    subprocess.check_output(
+                        [raw if raw.exists() else BIN, "doctor"],
+                        cwd=self.root,
+                        env=self.env,
+                    )
                 )
-            )
-            self.assertTrue(denied["sandbox_installed"])
-            self.assertFalse(denied["sandbox"])
-            self.assertFalse(denied["codex_sandbox"])
+                self.assertTrue(denied["sandbox_installed"])
+                self.assertFalse(denied["sandbox"])
+                self.assertFalse(denied["codex_sandbox"])
         self.assertEqual(self.file.read_bytes(), before)
 
     def test_migration(self):

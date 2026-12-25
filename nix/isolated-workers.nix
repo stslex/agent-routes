@@ -6,6 +6,7 @@ let
     test "$(id -u)" -ne 0
     export AR_BIN=${pkgs.lib.getExe package}
     export AR_ISOLATION_TEST=1
+    printf 'Worker shell: %s, coreutils applet: %s\n' "$(readlink -f "$(type -P bash)")" "$(readlink -f "$(type -P true)")"
     "$AR_BIN" doctor
     exec ${pkgs.python3}/bin/python3 -B ${../tests/contracts/test_engine.py} -v
   '';

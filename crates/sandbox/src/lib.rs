@@ -65,6 +65,14 @@ pub fn preflight() -> Result<()> {
 /// Bound the entire status operation, including the pipe. A child process may
 /// leave stdout open in a descendant or fill it before the parent exits.
 pub fn probe_output(command: &mut Command, limit: u64) -> Result<Vec<u8>> {
+    capture_probe(command, limit, std::process::Stdio::null())
+}
+
+fn capture_probe(
+    command: &mut Command,
+    limit: u64,
+    stderr: std::process::Stdio,
+) -> Result<Vec<u8>> {
     use std::{
         io::{ErrorKind, Read},
         os::fd::AsRawFd,
@@ -79,7 +87,7 @@ pub fn probe_output(command: &mut Command, limit: u64) -> Result<Vec<u8>> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .spawn()?;
     #[cfg(target_os = "macos")]
     let _group = ProcessGroup(child.id());
@@ -128,6 +136,16 @@ pub fn probe_output(command: &mut Command, limit: u64) -> Result<Vec<u8>> {
 /// Test the OS boundary before reserving a paid attempt, including the
 /// staging filesystem used by the selected client.
 pub fn probe_worker(memory_home: bool) -> Result<()> {
+    check_launch(memory_home, std::process::Stdio::null())
+}
+
+/// Only the local diagnostic command can display the sandbox tool's stderr.
+/// Provider account probes and the MCP server keep their stderr private.
+pub fn diagnose_worker(memory_home: bool) -> Result<()> {
+    check_launch(memory_home, std::process::Stdio::inherit())
+}
+
+fn check_launch(memory_home: bool, stderr: std::process::Stdio) -> Result<()> {
     let temp = tempfile::Builder::new()
         .prefix("routes-check-")
         .tempdir_in(if memory_home { "/dev/shm" } else { "/tmp" })?;
@@ -136,14 +154,27 @@ pub fn probe_worker(memory_home: bool) -> Result<()> {
     ar_core::private(&home)?;
     ar_core::private(&work)?;
     #[cfg(target_os = "linux")]
-    let exe = which("true")?;
+    // Resolving a coreutils applet symlink can change its argv[0]. Exercise
+    // the same shell and bind mounts the worker uses, with a positive witness.
+    let (exe, args) = (
+        which("bash")?,
+        vec![
+            "--noprofile".into(),
+            "--norc".into(),
+            "-ec".into(),
+            r#"[[ "$PWD" == /project && "$HOME" == /home/worker ]]
+               printf ready > "$HOME/ready"
+               if (: > /project/forbidden) 2>/dev/null; then exit 1; fi"#
+                .into(),
+        ],
+    );
     #[cfg(target_os = "macos")]
-    let exe = PathBuf::from("/usr/bin/true");
+    let (exe, args) = (PathBuf::from("/usr/bin/true"), vec![]);
     let mut cmd = command(Launch {
         home: &home,
         work: &work,
         exe: &exe,
-        args: vec![],
+        args,
         env: Map::new(),
         edit: false,
         relay: None,
@@ -153,7 +184,12 @@ pub fn probe_worker(memory_home: bool) -> Result<()> {
         keyring: None,
         google_login: false,
     })?;
-    probe_output(&mut cmd, 1024).context("cannot start isolated worker")?;
+    capture_probe(&mut cmd, 1024, stderr).context("cannot start isolated worker")?;
+    #[cfg(target_os = "linux")]
+    ensure!(
+        home.join("ready").is_file() && !work.join("forbidden").try_exists()?,
+        "worker mount check failed"
+    );
     Ok(())
 }
 #[cfg(target_os = "linux")]

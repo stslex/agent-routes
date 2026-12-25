@@ -172,13 +172,13 @@ async fn main() -> Result<()> {
         ),
         Action::Doctor { json: _ } => {
             let installed = ar_sandbox::preflight().is_ok();
-            let ready = installed && ar_sandbox::probe_worker(false).is_ok();
+            let ready = installed && ar_sandbox::diagnose_worker(false).is_ok();
             let mut value = json!({
                 "version": 2,
                 "config": catalog::load().is_ok(),
                 "sandbox_installed": installed,
                 "sandbox": ready,
-                "codex_sandbox": ready && (!cfg!(target_os = "linux") || ar_sandbox::probe_worker(true).is_ok()),
+                "codex_sandbox": ready && (!cfg!(target_os = "linux") || ar_sandbox::diagnose_worker(true).is_ok()),
             });
             for exe in [
                 "git",
