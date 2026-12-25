@@ -28,7 +28,7 @@ struct Workflow: View {
             TextField(p.t("Description","Описание"),text:graph["description"].text,axis:.vertical)
             Toggle(p.t("Install command","Установить команду"),isOn:$entry["installed"].toggle)
             Limits(doc:graph)
-            Button(p.t("Validate","Проверить")) { p.send("check",["graph":entry["graph"]]) }
+            Button(p.t("Validate","Проверить")) { p.send("check",["graph":entry.normalizedPaths["graph"]]) }
             ForEach(entry["variants"].list.indices,id:\.self) { i in
                 HStack {
                     Button(p.t("Variant","Вариант")+" \(i+1)") { p.report = entry["variants"][i].formatted }
@@ -109,7 +109,9 @@ struct NodeFields: View {
             Paths(label:p.t("Read paths","Чтение"),values:$node["reads"])
             if node["phase"].str == "implement" {
                 Toggle(p.t("Lead chooses patch paths","Ведущий выбирает пути патча"),isOn:$node["host_paths"].toggle)
-                Paths(label:p.t("Patch paths","Пути для патча"),values:$node["writes"])
+                if !node["host_paths"].yes {
+                    Paths(label:p.t("Patch paths","Пути для патча"),values:$node["writes"])
+                }
             }
         }
         Participants(rows:$node["participants"])
@@ -133,10 +135,20 @@ struct GraphCanvas: View {
     let nodes: [Doc]
     @Binding var layout: Doc
     @Binding var current: Int
+    @State private var moving: Int?
+    @State private var offset = CGSize.zero
+    static func position(_ origin: CGPoint, by translation: CGSize) -> CGPoint {
+        CGPoint(x:max(68,origin.x+translation.width), y:max(28,origin.y+translation.height))
+    }
+    static func coordinates(_ origin: CGPoint, by translation: CGSize) -> Doc {
+        let end = position(origin, by: translation)
+        return .array([.number(Int(end.x.rounded())-68), .number(Int(end.y.rounded())-28)])
+    }
     func point(_ i: Int) -> CGPoint {
         let coords = layout[nodes[i]["id"].str]
-        guard coords.list.count == 2 else { return CGPoint(x:85+(i%3)*160,y:40+(i/3)*86) }
-        return CGPoint(x:coords[0].int+68,y:coords[1].int+28)
+        let start = coords.list.count == 2 ? CGPoint(x:coords[0].int+68,y:coords[1].int+28)
+            : CGPoint(x:85+(i%3)*160,y:40+(i/3)*86)
+        return Self.position(start, by: moving == i ? offset : .zero)
     }
     var body: some View {
         ScrollView([.horizontal,.vertical]) {
@@ -146,7 +158,15 @@ struct GraphCanvas: View {
                         for parent in nodes[i]["requires"].list {
                             guard let j = nodes.firstIndex(where:{ $0["id"] == parent }) else { continue }
                             var line = Path()
-                            line.move(to:point(j)); line.addLine(to:point(i))
+                            let a = point(j), b = point(i)
+                            line.move(to:a); line.addLine(to:b)
+                            let angle = atan2(b.y-a.y,b.x-a.x)
+                            let edge = min(68/max(0.001,abs(cos(angle))),28/max(0.001,abs(sin(angle)))) + 3
+                            let tip = CGPoint(x:b.x-edge*cos(angle), y:b.y-edge*sin(angle))
+                            for turn in [-0.5, 0.5] {
+                                line.move(to:tip)
+                                line.addLine(to:CGPoint(x:tip.x-9*cos(angle+turn), y:tip.y-9*sin(angle+turn)))
+                            }
                             context.stroke(line,with:.color(.secondary),lineWidth:1.5)
                         }
                     }
@@ -157,9 +177,15 @@ struct GraphCanvas: View {
                         .background(current == i ? RyokuInk.accent.opacity(0.18) : Color.gray.opacity(0.12),in:RoundedRectangle(cornerRadius:12))
                         .background(.background, in: RoundedRectangle(cornerRadius: 12))
                         .onTapGesture { current = i }
-                        .gesture(DragGesture(coordinateSpace:.named("canvas")).onEnded { v in
-                            let x = max(0,Int(v.location.x)-68), y = max(0,Int(v.location.y)-28)
-                            layout[nodes[i]["id"].str] = .array([.number(x),.number(y)])
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { current = i }
+                        .gesture(DragGesture(coordinateSpace:.named("canvas")).onChanged { v in
+                            moving = i
+                            offset = v.translation
+                        }.onEnded { v in
+                            moving = nil
+                            offset = .zero
+                            layout[nodes[i]["id"].str] = Self.coordinates(point(i), by: v.translation)
                             current = i
                         }).position(point(i))
                 }

@@ -15,13 +15,19 @@ import RyokuDesign
     @Published var report = ""
     @Published var tab = CommandLine.arguments.contains("--routes") ? 1 : 0
     @Published var query = ""
-    @Published var language = UserDefaults.standard.string(forKey: "language") ?? "system" {
+    @Published var language = UserDefaults.standard.string(forKey: "language") ?? UserDefaults.standard.string(forKey: "interfaceLanguage") ?? "system" {
         didSet { UserDefaults.standard.set(language, forKey: "language") }
     }
     @Published var theme = UserDefaults.standard.string(forKey: "theme") ?? "system" {
         didSet { UserDefaults.standard.set(theme, forKey: "theme") }
     }
     let engine: PanelPipe
+    let routes = EditorSession("routes")
+    let workflows = EditorSession("workflows")
+    let integrations = EditorSession("targets")
+    var editors: [EditorSession] { [routes, workflows, integrations] }
+    var hasDraft: Bool { editors.contains { $0.dirty || $0.busy } }
+    var canRestart: Bool { !hasDraft && active == 0 && error.isEmpty && revision != .null }
     private var reloadPending = false
     init(engine: PanelPipe = PanelPipe()) { self.engine = engine }
     var active: Int {
@@ -44,9 +50,10 @@ import RyokuDesign
                 reloadPending = false
                 revision = result["revision"]
                 catalog = result["catalog"]
-                let notices = catalog["notices"].list.map(\.str).joined(separator:"\n")
+                let notices = catalog["notices"].list.map { notice($0.str) }.joined(separator:"\n")
                 let wasPending = migrationPending
                 migrationPending = result["migration_pending"].yes
+                for editor in editors { editor.refresh(self) }
                 if migrationPending && !wasPending {
                     report = t("Previewing 0.x. Saving catalog changes or refreshing commands will migrate your settings and create a backup.",
                                "Предпросмотр 0.x. Сохранение изменений в каталоге или обновление команд перенесёт настройки и создаст резервную копию.") + "\n\n" + notices
@@ -91,6 +98,133 @@ import RyokuDesign
 @MainActor final class PanelLifecycle: NSObject, NSApplicationDelegate {
     weak var panel: Panel?
     private var initialLaunch = true
+    private var pollTask: Task<Void, Never>?
+    private var item: NSStatusItem?
+    private var lease: FileHandle?
+    private var smokeStarted = false
+    var reopen: (() -> Void)?
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        do {
+            let env = ProcessInfo.processInfo.environment
+            let root = env["XDG_STATE_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
+                ?? (env["HOME"] ?? NSHomeDirectory()) + "/.local/state"
+            let directory = URL(fileURLWithPath: root).appendingPathComponent("agent-routes")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            let path = directory.appendingPathComponent("panel-v2.lock").path
+            let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+            guard fd >= 0 else { throw Problem("Cannot open panel lock") }
+            lease = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            let center = DistributedNotificationCenter.default()
+            let name = Notification.Name("io.github.stslex.AgentRoutes.showPanel")
+            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+                guard errno == EWOULDBLOCK else { throw Problem("Cannot lock panel") }
+                if !CommandLine.arguments.contains("--tray") {
+                    center.postNotificationName(name, object: path, userInfo: ["routes": CommandLine.arguments.contains("--routes")],
+                                                deliverImmediately: true)
+                }
+                exit(0)
+            }
+            center.addObserver(self, selector: #selector(reveal(_:)), name: name, object: path)
+        } catch {
+            FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+            exit(2)
+        }
+    }
+
+    @objc private func reveal(_ note: Notification) {
+        if note.userInfo?["routes"] as? Bool == true { panel?.tab = 1 }
+        reopen?()
+    }
+
+    func updateTray() {
+        guard let panel, panel.catalog["tray"].yes else {
+            if let item { NSStatusBar.system.removeStatusItem(item) }
+            item = nil
+            return
+        }
+        if item == nil {
+            item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            let button = item?.button
+            button?.image = NSImage(systemSymbolName: "point.3.connected.trianglepath.dotted",
+                                    accessibilityDescription: "Agent Routes")
+            button?.imagePosition = .imageLeading
+            button?.target = self
+            button?.action = #selector(activateTray(_:))
+            button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+        item?.button?.title = panel.active > 0 ? " \(panel.active)" : ""
+        item?.button?.toolTip = "Agent Routes · \(panel.active)"
+    }
+
+    @objc private func activateTray(_ button: NSStatusBarButton) {
+        guard NSApp.currentEvent?.type == .rightMouseUp, let panel else { reopen?(); return }
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Agent Routes", action: #selector(showPanel), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: panel.t("Quit", "Выйти"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height), in: button)
+    }
+
+    @objc private func showPanel() { reopen?() }
+
+    // One polling loop across the window and menu bar. Cancelling a blocked
+    // read disconnects the child. Writes continue to completion exactly once.
+    func setPolling(_ enabled: Bool) {
+        pollTask?.cancel()
+        pollTask = nil
+        guard enabled, let panel else { return }
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await panel.call("activity")
+                self?.updateTray()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    func smoke(_ panel: Panel) {
+        guard !smokeStarted else { return }
+        smokeStarted = true
+        Task {
+            func log(_ text: String) { FileHandle.standardError.write(Data(("Smoke: " + text + "\n").utf8)) }
+            guard panel.catalog["version"].int == 2, panel.error.isEmpty,
+                  panel.migrationPending == CommandLine.arguments.contains("--expect-legacy") else {
+                log("unexpected catalog or panel error")
+                exit(2)
+            }
+            if panel.migrationPending {
+                guard !panel.report.isEmpty else { exit(3) }
+                log("migration notice")
+                try? await Task.sleep(for: .milliseconds(300))
+                panel.report = ""
+            }
+            for page in 0...4 {
+                panel.tab = page
+                try? await Task.sleep(for: .milliseconds(200))
+                log("tab \(page)")
+            }
+            if panel.catalog["tray"].yes {
+                guard let window = NSApp.windows.first(where: { $0.title == "Agent Routes" && $0.isVisible }),
+                      let button = item?.button else { exit(4) }
+                window.performClose(nil)
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !window.isVisible else { exit(5) }
+                log("window closed")
+                button.performClick(nil)
+                for _ in 0..<50 {
+                    if NSApp.windows.contains(where: { $0.title == "Agent Routes" && $0.isVisible }) { break }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                guard NSApp.windows.contains(where: { $0.title == "Agent Routes" && $0.isVisible }) else { exit(6) }
+                log("menu bar restored window")
+            }
+            guard panel.error.isEmpty else { exit(7) }
+            log("completed")
+            NSApp.terminate(nil)
+        }
+    }
 
     func shouldHideOnLaunch(requested: Bool) -> Bool {
         defer { initialLaunch = false }
@@ -100,12 +234,23 @@ import RyokuDesign
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         panel?.catalog["tray"].yes != true
     }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let panel, panel.hasDraft else { return .terminateNow }
+        guard !panel.editors.contains(where: { $0.busy }) else { return .terminateCancel }
+        let alert = NSAlert()
+        alert.messageText = panel.t("Discard unsaved changes and quit?", "Выйти без сохранения изменений?")
+        alert.addButton(withTitle: panel.t("Keep editing", "Продолжить редактирование"))
+        alert.addButton(withTitle: panel.t("Discard and quit", "Выйти без сохранения"))
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
 }
 
 @main struct AgentRoutesApp: App {
     @NSApplicationDelegateAdaptor(PanelLifecycle.self) private var lifecycle
     @StateObject private var panel = Panel()
     @StateObject private var updates = Updates()
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         Window("Agent Routes", id: "panel") {
@@ -113,49 +258,34 @@ import RyokuDesign
                 .ryokuTheme().tint(RyokuInk.accent)
                 .preferredColorScheme(panel.theme == "dark" ? .dark : panel.theme == "light" ? .light : nil)
                 .frame(minWidth: 800, minHeight: 540)
+                .onChange(of: panel.catalog["tray"]) { lifecycle.updateTray() }
+                .onDisappear { lifecycle.setPolling(panel.catalog["tray"].yes) }
                 .task {
                     lifecycle.panel = panel
+                    lifecycle.reopen = {
+                        openWindow(id: "panel")
+                        NSApp.activate()
+                        NSApp.windows.first { $0.title == "Agent Routes" }?.makeKeyAndOrderFront(nil)
+                    }
+                    lifecycle.setPolling(false)
                     await panel.call("load")
                     await panel.call("hosts")
                     await panel.call("activity")
-                    updates.canRestart = { [weak panel = panel] in panel?.active == 0 }
-                    if updates.automatic && !CommandLine.arguments.contains("--smoke") { updates.check() }
+                    guard !Task.isCancelled else { return }
+                    updates.canRestart = { [weak panel = panel] in panel?.canRestart == true }
+                    lifecycle.updateTray()
                     if CommandLine.arguments.contains("--smoke") {
-                        guard panel.catalog["version"].int == 2 && panel.error.isEmpty else { exit(2) }
-                        for page in 0...4 { panel.tab = page; try? await Task.sleep(for: .milliseconds(150)) }
-                        NSApp.terminate(nil)
+                        lifecycle.smoke(panel)
+                        return
                     }
+                    updates.startMonitoring()
                     if lifecycle.shouldHideOnLaunch(requested: CommandLine.arguments.contains("--tray")) {
                         NSApp.windows.first { $0.title == "Agent Routes" }?.orderOut(nil)
                     }
-                    while !Task.isCancelled {
-                        if !panel.catalog["tray"].yes { await panel.call("activity") }
-                        try? await Task.sleep(for: .seconds(2))
-                    }
+                    lifecycle.setPolling(true)
                 }
         }
         .defaultSize(width: 1060, height: 750)
-        MenuBarExtra(isInserted: Binding(get: { panel.catalog["tray"].yes }, set: { _ in })) {
-            Tray(panel: panel)
-        } label: {
-            Label(panel.active == 0 ? "" : String(panel.active), systemImage: "point.3.connected.trianglepath.dotted")
-                .task { await panel.poll() }
-        }
-    }
-}
-
-struct Tray: View {
-    @ObservedObject var panel: Panel
-    @Environment(\.openWindow) var openWindow
-    var body: some View {
-        Button("Agent Routes") {
-            openWindow(id: "panel")
-            NSApp.windows.first { $0.title == "Agent Routes" }?.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-        }
-        Text(panel.t("Active","Активны") + " · \(panel.active)")
-        Divider()
-        Button(panel.t("Quit","Выйти")) { NSApp.terminate(nil) }
     }
 }
 
@@ -184,9 +314,9 @@ struct Dashboard: View {
             Divider()
             ZStack {
                 Activity().ryokuTabPage(active: p.tab == 0)
-                Library(group: "routes").ryokuTabPage(active: p.tab == 1)
-                Library(group: "workflows").ryokuTabPage(active: p.tab == 2)
-                Library(group: "targets").ryokuTabPage(active: p.tab == 3)
+                Library(editor: p.routes).ryokuTabPage(active: p.tab == 1)
+                Library(editor: p.workflows).ryokuTabPage(active: p.tab == 2)
+                Library(editor: p.integrations).ryokuTabPage(active: p.tab == 3)
                 Preferences().ryokuTabPage(active: p.tab == 4)
             }
         }

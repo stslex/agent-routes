@@ -100,16 +100,83 @@ func staleRevisionRefreshesCatalogWithoutReplayingEdit(action: String) async thr
 
 @Test func unresponsivePanelDoesNotBlockReconnect() async throws {
     let engine = try FakePanel("""
-    if [ ! -f "$0.once" ]; then
-        : > "$0.once"
-        trap '' TERM
-        exec /bin/sleep 5
-    fi
-    echo '{"id":2,"version":2,"value":"loaded"}'
-    """, timeout: 500_000_000)
+    case "$line" in
+      *'"action":"warm"'*) echo '{"id":1,"version":2,"value":"ready"}' ;;
+      *'"action":"activity"'*) trap '' TERM; exec /bin/sleep 5 ;;
+      *'"action":"load"'*) echo '{"id":3,"version":2,"value":"loaded"}' ;;
+      *) exit 1 ;;
+    esac
+    """)
     defer { engine.remove() }
-    await #expect(throws: EngineDisconnected.self) { try await engine.pipe.send("activity", [:]) }
+    // Measure a stalled reply separately from the first launch of a fresh executable.
+    let ready = try await engine.pipe.send("warm", [:])
+    try #require(ready == .string("ready"))
+    let start = ContinuousClock.now
+    await #expect(throws: EngineDisconnected.self) {
+        try await engine.pipe.send("activity", [:], deadlineAfter: 500_000_000)
+    }
+    #expect(start.duration(to: .now) < .seconds(1))
     let response = try await engine.pipe.send("load", [:])
     #expect(response == .string("loaded"))
+    #expect(try engine.actions() == ["warm", "activity", "load"])
+}
+
+@MainActor @Test func draftSurvivesDisconnectWithOneSave() async throws {
+    let engine = try FakePanel("""
+    case "$line" in
+      *'"action":"save"'*) exit 1 ;;
+      *'"action":"load"'*) echo '{"id":2,"version":2,"value":{"catalog":{"routes":{"team":{"name":"original"}}},"revision":"next"}}' ;;
+      *) exit 1 ;;
+    esac
+    """)
+    defer { engine.remove() }
+    let panel = Panel(engine: engine.pipe)
+    panel.catalog["routes"]["team"]["name"] = .string("original")
+    panel.revision = .string("start")
+    let editor = panel.routes
+    editor.load("team", panel)
+    editor.draft["name"] = .string("draft")
+    await editor.save(panel, remove: false)
+    #expect(panel.hasDraft && !panel.canRestart)
+    #expect(editor.draft["name"].str == "draft")
+    #expect(try engine.actions() == ["save", "load"])
+    editor.refresh(panel)
+    #expect(editor.revision == .string("next"))
+    panel.revision = .string("rollback")
+    panel.migrationPending = true
+    editor.refresh(panel)
+    #expect(editor.revision == .string("next"))
+    panel.migrationPending = false
+    panel.catalog["routes"]["team"]["name"] = .string("other editor")
+    editor.refresh(panel)
+    #expect(editor.revision == .string("next"))
+    editor.load("team", panel)
+    #expect(editor.draft["name"].str == "other editor")
+}
+
+@MainActor @Test func stoppedChildIsReapedOnWindowClose() async throws {
+    let engine = try FakePanel("""
+    case "$line" in
+      *'"action":"activity"'*) echo $$ > "$0.pid"; kill -STOP $$ ;;
+      *'"action":"load"'*) echo '{"id":2,"version":2,"value":"reopened"}' ;;
+    esac
+    """)
+    defer { engine.remove() }
+    let panel = Panel(engine: engine.pipe)
+    let lifecycle = PanelLifecycle()
+    lifecycle.panel = panel
+    lifecycle.setPolling(true)
+    defer { lifecycle.setPolling(false) }
+    let pidFile = engine.dir.appendingPathComponent("agent-routes.pid")
+    for _ in 0..<200 where !FileManager.default.fileExists(atPath: pidFile.path) {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    let pid = try #require(Int32(String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+    let start = ContinuousClock.now
+    lifecycle.setPolling(false)
+    let response = try await engine.pipe.send("load", [:])
+    #expect(start.duration(to: .now) < .seconds(1))
+    #expect(response.str == "reopened")
+    #expect(kill(pid, 0) == -1 && errno == ESRCH)
     #expect(try engine.actions() == ["activity", "load"])
 }

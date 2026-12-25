@@ -68,10 +68,20 @@ struct Release: Decodable, Sendable {
         guard try app.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true,
               let bundle = Bundle(url: app), bundle.bundleIdentifier == "io.github.stslex.AgentRoutes",
               bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version,
+              bundle.object(forInfoDictionaryKey: "LSMinimumSystemVersion") as? String == "26.0",
               bundle.executableURL?.lastPathComponent == "AgentRoutes" else {
             throw Problem("Wrong application or version in this release.")
         }
         try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
+        for path in ["Contents/MacOS/AgentRoutes", "Contents/Resources/engine/agent-routes"] {
+            let binary = app.appendingPathComponent(path)
+            guard binary.resolvingSymlinksInPath() == binary.standardizedFileURL,
+                  FileManager.default.isExecutableFile(atPath: binary.path) else {
+                throw Problem("Missing or invalid executable.")
+            }
+            try run("/usr/bin/lipo", ["-verify_arch", "arm64", binary.path])
+            try run("/usr/bin/codesign", ["--verify", "--strict", binary.path])
+        }
         // A Developer ID installation must keep satisfying its original designated requirement.
         var existing: SecStaticCode?
         var replacement: SecStaticCode?
@@ -127,12 +137,26 @@ final class Updates: ObservableObject {
     static let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
     @Published var automatic = UserDefaults.standard.object(forKey: "automatic") == nil
         || UserDefaults.standard.bool(forKey: "automatic") {
-        didSet { UserDefaults.standard.set(automatic, forKey: "automatic") }
+        didSet {
+            UserDefaults.standard.set(automatic, forKey: "automatic")
+            if automatic { check() }
+        }
     }
     @Published var available: Release?
     @Published var status = "No check yet"
     @Published var busy = false
-    var canRestart: () -> Bool = { true }
+    var canRestart: () -> Bool = { false }
+    private var monitoring: Task<Void, Never>?
+
+    func startMonitoring() {
+        guard monitoring == nil else { return }
+        monitoring = Task { [weak self] in
+            while !Task.isCancelled {
+                if self?.automatic == true { self?.check() }
+                do { try await Task.sleep(for: .seconds(6 * 3600)) } catch { break }
+            }
+        }
+    }
 
     func check() {
         guard !busy else { return }
@@ -158,7 +182,7 @@ final class Updates: ObservableObject {
                 let staged = try await release.stage(nextTo: current)
                 var keep = false
                 defer { if !keep { try? FileManager.default.removeItem(at: staged.deletingLastPathComponent()) } }
-                guard canRestart() else { throw Problem("Workers are running. Retry after they finish.") }
+                guard canRestart() else { throw Problem("Save edits and finish active work before updating.") }
                 try Release.swap(staged, current)
                 // Wait for this instance to release the panel lock before reopening.
                 let launcher = Process()

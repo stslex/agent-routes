@@ -27,50 +27,89 @@ extension Binding where Value == Doc {
     }
 }
 
-struct Library: View {
-    @EnvironmentObject var p: Panel
+// The panel owns editor sessions. Closing a window or reconnecting the pipe
+// must not discard a draft or make an old revision valid after rollback.
+@MainActor final class EditorSession: ObservableObject {
     let group: String
-    @State private var key = ""
-    @State private var original = ""
-    @State private var draft = Doc.null
-    @State private var saved = Doc.null
-    @State private var revision = Doc.null
-    @State private var deleting = false
-    @State private var discard = false
-    @State private var next = ""
-    @State private var undo: [Doc] = []
-    @State private var redo: [Doc] = []
-    @State private var busy = false
-    var entries: Doc { p.catalog[group] }
+    @Published var key = ""
+    @Published var original = ""
+    @Published var draft = Doc.null
+    @Published var saved = Doc.null
+    @Published var revision = Doc.null
+    @Published var undo: [Doc] = []
+    @Published var redo: [Doc] = []
+    @Published var busy = false
+    private var pending = false
+    init(_ group: String) { self.group = group }
     var dirty: Bool { draft != saved || key != original }
-    var editable: Binding<Doc> {
-        Binding(get: { draft }, set: { value in
-            guard value != draft else { return }
-            if undo.count >= 50 { undo.removeFirst() }
-            undo.append(draft); redo = []; draft = value
-        })
+
+    func refresh(_ panel: Panel) {
+        guard !busy, panel.revision != .null else { return }
+        let entries = panel.catalog[group]
+        if dirty {
+            if pending == panel.migrationPending &&
+                (original.isEmpty ? entries[key] == .null : entries[original] == saved) {
+                revision = panel.revision
+            }
+        } else {
+            load(entries[original] != .null ? original : entries.fields.keys.sorted().first ?? "", panel)
+        }
     }
-    func select(_ id: String) {
-        if dirty { next = id; discard = true } else { load(id) }
-    }
-    func load(_ requested: String) {
-        // Reset may follow a conflict in which another editor deleted this entry.
+
+    func load(_ requested: String, _ panel: Panel) {
+        let entries = panel.catalog[group]
         let id = entries[requested] == .null ? "" : requested
-        key = id; original = id; revision = p.revision; undo = []; redo = []
+        key = id; original = id; revision = panel.revision; pending = panel.migrationPending
+        undo = []; redo = []
         if !id.isEmpty { draft = entries[id] }
         else if group == "routes" { draft = .object(["enabled":.bool(true),"participants":.array([])]) }
         else if group == "targets" { draft = .object(["kind":.string("codex"),"proxy":.string("default")]) }
         else { draft = .object(["key":.id(), "graph":.object(["kind":.string("workflow"),"nodes":.array([]),"workflows":.array([])])]) }
         saved = draft
     }
-    func save(_ remove: Bool) {
+
+    func save(_ panel: Panel, remove: Bool) async {
+        guard !busy, remove ? !original.isEmpty : dirty && !key.isEmpty else { return }
         busy = true
+        defer { busy = false }
         let args: [String:Doc] = ["group":.string(group), "key":.string(remove ? original : key), "original":.string(original),
-            "value":draft,"new":.bool(original.isEmpty),"delete":.bool(remove),"revision":revision]
-        Task {
-            defer { busy = false }
-            await p.call("save",args) { _ in load(remove ? (entries.fields.keys.sorted().first ?? "") : key) }
+            "value":draft.normalizedPaths,"new":.bool(original.isEmpty),"delete":.bool(remove),"revision":revision]
+        await panel.call("save",args) { _ in
+            self.load(remove ? (panel.catalog[self.group].fields.keys.sorted().first ?? "") : self.key, panel)
         }
+    }
+}
+
+struct Library: View {
+    @EnvironmentObject var p: Panel
+    @ObservedObject var editor: EditorSession
+    var group: String { editor.group }
+    var original: String { editor.original }
+    var key: String { editor.key }
+    var dirty: Bool { editor.dirty }
+    var draft: Doc {
+        get { editor.draft }
+        nonmutating set { editor.draft = newValue }
+    }
+    @State private var deleting = false
+    @State private var discard = false
+    @State private var next = ""
+    var entries: Doc { p.catalog[group] }
+    var editable: Binding<Doc> {
+        Binding(get: { draft }, set: { value in
+            guard value != draft else { return }
+            if editor.undo.count >= 50 { editor.undo.removeFirst() }
+            editor.undo.append(draft); editor.redo = []; draft = value
+        })
+    }
+    func select(_ id: String) {
+        if dirty { next = id; discard = true } else { load(id) }
+    }
+    func load(_ requested: String) {
+        editor.load(requested, p)
+    }
+    func save(_ remove: Bool) {
+        Task { await editor.save(p, remove: remove) }
     }
     var body: some View {
         HSplitView {
@@ -95,14 +134,16 @@ struct Library: View {
                 HStack {
                     Text(draft["name"].str).font(RyokuType.title).lineLimit(1)
                     Spacer()
-                    Button { if let last = undo.popLast() { redo.append(draft); draft = last } } label: { Image(systemName: "arrow.uturn.backward") }.disabled(undo.isEmpty)
-                    Button { if let last = redo.popLast() { undo.append(draft); draft = last } } label: { Image(systemName: "arrow.uturn.forward") }.disabled(redo.isEmpty)
+                    Button { if let last = editor.undo.popLast() { editor.redo.append(draft); draft = last } } label: { Image(systemName: "arrow.uturn.backward") }
+                        .disabled(editor.undo.isEmpty).accessibilityLabel(p.t("Undo", "Отменить правку"))
+                    Button { if let last = editor.redo.popLast() { editor.undo.append(draft); draft = last } } label: { Image(systemName: "arrow.uturn.forward") }
+                        .disabled(editor.redo.isEmpty).accessibilityLabel(p.t("Redo", "Повторить правку"))
                     if !original.isEmpty { Button(p.t("Delete","Удалить"),role:.destructive) { deleting = true } }
                     if dirty { Button(p.t("Reset","Сброс")) { load(original) } }
-                    Button(p.t("Save","Сохранить")) { save(false) }.buttonStyle(.borderedProminent).disabled(!dirty || key.isEmpty || busy)
+                    Button(p.t("Save","Сохранить")) { save(false) }.buttonStyle(.borderedProminent).disabled(!dirty || key.isEmpty || editor.busy)
                 }.padding([.top,.horizontal])
                 Form {
-                    TextField("ID", text: $key)
+                    TextField("ID", text: $editor.key)
                     TextField(p.t("Name","Название"), text: editable["name"].text)
                     if group == "routes" {
                         Toggle(p.t("Enabled","Включён"), isOn: editable["enabled"].toggle)
@@ -128,10 +169,7 @@ struct Library: View {
                     } else if draft != .null { Workflow(entry: editable, key: key) }
                 }.formStyle(.grouped).id(original)
             }.frame(minWidth: 480)
-        }.disabled(busy)
-        .onChange(of: p.revision, initial: true) {
-            if !dirty && !busy { load(entries[original] != .null ? original : entries.fields.keys.sorted().first ?? "") }
-        }
+        }.disabled(editor.busy || p.revision == .null)
         .confirmationDialog(p.t("Delete","Удалить")+" "+original+"?", isPresented:$deleting) {
             Button(p.t("Delete","Удалить"),role:.destructive) { save(true) }
         }.confirmationDialog(p.t("Discard changes?","Отменить изменения?"),isPresented:$discard) {
@@ -168,14 +206,15 @@ struct Participants: View {
                     let id = Doc.id()
                     rows.list.append(.object(["id":id,"integration":.string(keys.first ?? "")]))
                     selected = id.str
-                }.disabled(keys.isEmpty)
+                }.disabled(keys.isEmpty).accessibilityLabel(p.t("Add participant", "Добавить участника"))
                 Button(p.t("Duplicate","Копия")) {
                     let i = index
                     rows.duplicate(i); selected = rows[i+1]["id"].str
                 }.disabled(rows.list.isEmpty)
-                Button("↑") { move(-1) }.disabled(index == 0)
-                Button("↓") { move(1) }.disabled(index+1 >= rows.list.count)
+                Button("↑") { move(-1) }.disabled(index == 0).accessibilityLabel(p.t("Move up", "Выше"))
+                Button("↓") { move(1) }.disabled(index+1 >= rows.list.count).accessibilityLabel(p.t("Move down", "Ниже"))
                 Button("−") { rows.list.remove(at:index) }.disabled(rows.list.isEmpty)
+                    .accessibilityLabel(p.t("Remove participant", "Удалить участника"))
             }
             if !rows.list.isEmpty {
                 Picker(p.t("Assignment","Назначение"),selection:Binding(get:{ rows[index]["id"].str },set:{ selected = $0 })) {
@@ -212,15 +251,22 @@ struct ParticipantFields: View {
             }
             Picker(p.t("Effort","Усилие"),selection:$person["effort"].optional) {
                 Text(p.t("Lead decides","Решает ведущий")).tag("")
-                ForEach(options["levels"].list.map(\.str),id:\.self) { Text($0) }
+                ForEach(options["levels"].list.filter { person["levels"].list.isEmpty || person["levels"].list.contains($0) }.map(\.str),id:\.self) { Text($0) }
             }
             if !person["phase_effort"].fields.isEmpty {
                 Text(person["phase_effort"].formatted)
                 Button(p.t("Clear phase overrides","Убрать настройки по этапам")) { person["phase_effort"] = .object([:]) }
             }
             TextField(p.t("Instructions","Инструкции"),text:$person["instructions"].text,axis:.vertical)
-        }.task(id:person["integration"]) {
-            if let result = try? await p.engine.send("models",["key":person["integration"]]), !Task.isCancelled { options = result }
+        }.task(id:[person["integration"], p.revision]) {
+            options = .null
+            guard keys.contains(person["integration"].str) else { return }
+            do {
+                let result = try await p.engine.send("models",["key":person["integration"]])
+                if !Task.isCancelled { options = result }
+            } catch {
+                if !Task.isCancelled { p.error = error.localizedDescription }
+            }
         }
     }
 }

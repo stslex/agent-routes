@@ -47,6 +47,18 @@ enum Doc: Codable, Equatable, Sendable {
         return (try? String(decoding: encoder.encode(self), as: UTF8.self)) ?? ""
     }
     static func id() -> Doc { .string(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")) }
+    var normalizedPaths: Doc {
+        var copy = self
+        for index in self["graph"]["nodes"].list.indices {
+            for key in ["reads", "writes"] {
+                let values = self["graph"]["nodes"][index][key].list
+                copy["graph"]["nodes"][index][key] = .array(values.map {
+                    .string($0.str.trimmingCharacters(in: .whitespacesAndNewlines))
+                }.filter { !$0.str.isEmpty })
+            }
+        }
+        return copy
+    }
     /// Update the node, its incoming references and its position as one undoable edit.
     mutating func updateStep(at index: Int, with replacement: Doc?) {
         var nodes = self["graph"]["nodes"].list
@@ -58,6 +70,8 @@ enum Doc: Codable, Equatable, Sendable {
             if step["phase"] != .string("implement") {
                 step["writes"] = .array([])
                 step["host_paths"] = .bool(false)
+            } else if step["host_paths"].yes {
+                step["writes"] = .array([])
             }
             if step["reviews"] != .null &&
                 (step["phase"] != .string("review") || !step["requires"].list.contains(step["reviews"])) {
@@ -106,10 +120,11 @@ actor PanelPipe {
     private var input: FileHandle?
     private var output: FileHandle?
     private var serial = 0
+    static var bundledEngine: URL { Bundle.main.resourceURL!.appendingPathComponent("engine/agent-routes") }
     private let executable: URL
     private let timeout: UInt64
 
-    init(executable: URL = Bundle.main.resourceURL!.appendingPathComponent("engine/agent-routes"),
+    init(executable: URL = PanelPipe.bundledEngine,
          timeout: UInt64 = 15_000_000_000) {
         self.executable = executable
         self.timeout = timeout
@@ -166,7 +181,7 @@ actor PanelPipe {
         }
     }
 
-    func send(_ action: String, _ args: [String: Doc]) throws -> Doc {
+    func send(_ action: String, _ args: [String: Doc], deadlineAfter: UInt64? = nil) throws -> Doc {
         try Task.checkCancellation()
         serial += 1
         var doc = Doc.object(args)
@@ -177,7 +192,8 @@ actor PanelPipe {
         let reply: Doc
         do {
             if process?.isRunning != true || input == nil { try start() }
-            reply = try exchange(request, polling: action == "activity")
+            reply = try exchange(request, polling: ["activity", "load", "hosts", "models", "events"].contains(action),
+                                 timeout: deadlineAfter ?? timeout)
             guard reply["id"].int == serial, reply["version"].int == 2,
                   reply.fields["value"] != nil || reply["error"] != .null else {
                 throw Problem("Protocol mismatch")
@@ -191,7 +207,7 @@ actor PanelPipe {
         return reply["value"]
     }
 
-    private func exchange(_ request: Data, polling: Bool) throws -> Doc {
+    private func exchange(_ request: Data, polling: Bool, timeout: UInt64) throws -> Doc {
         guard let input, let output else { throw Problem("Missing engine connection.") }
         let deadline = DispatchTime.now().uptimeNanoseconds + timeout
         let line = request + Data([10])

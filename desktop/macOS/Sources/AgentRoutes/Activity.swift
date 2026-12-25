@@ -2,6 +2,20 @@ import SwiftUI
 import RyokuDesign
 
 extension Panel {
+    func notice(_ message: String) -> String {
+        guard t("en", "ru") == "ru" else { return message }
+        return message
+            .replacingOccurrences(of: "Access starts in the invocation folder. Old project grants are inactive.",
+                                  with: "Доступ ограничен папкой вызова. Старые разрешения проектов больше не действуют.")
+            .replacingOccurrences(of: "Edited command preserved", with: "Сохранена изменённая команда")
+            .replacingOccurrences(of: "select a migrated variant", with: "выберите вариант переноса")
+            .replacingOccurrences(of: "choose an executor for legacy native steps", with: "назначьте исполнителя для старых шагов native")
+            .replacingOccurrences(of: "reassign missing integration", with: "замените отсутствующую интеграцию")
+            .replacingOccurrences(of: "Unreadable legacy policy", with: "Не удалось прочитать старые настройки")
+            .replacingOccurrences(of: "Unreadable legacy template", with: "Не удалось прочитать старый шаблон")
+            .replacingOccurrences(of: "Invalid legacy template", with: "Некорректный старый шаблон")
+            .replacingOccurrences(of: "Invalid legacy layout", with: "Некорректные координаты старого графа")
+    }
     func eventMessage(_ message: String) -> String {
         switch message {
         case "result ready": t(message, "Результат готов")
@@ -9,6 +23,7 @@ extension Panel {
         case "timeout, check provider before retry": t(message, "Время истекло. Проверьте провайдера перед повтором.")
         case "lead in current session": t(message, "Ведущий в текущем чате")
         case "supervisor unavailable": t(message, "Процесс управления недоступен")
+        case "Could not persist the worker result.": t(message, "Не удалось записать результат исполнителя.")
         case "Verify provider, assignment and input scope before retrying.":
             t(message, "Проверьте провайдера, назначение и область чтения перед повтором.")
         default: message
@@ -35,7 +50,7 @@ struct Activity: View {
             guard seen.insert(id).inserted, let group = rows[id],
                   lead.isEmpty || row.activityLead == lead,
                   status.isEmpty || group.contains(where: { $0["state"].str == status }),
-                  query.isEmpty || group.contains(where: { $0.formatted.localizedCaseInsensitiveContains(query) })
+                  query.isEmpty || group.contains(where: { $0.matchesActivity(query) })
             else { return nil }
             return group
         }
@@ -51,7 +66,7 @@ struct Activity: View {
     }
     func title(_ r: Doc) -> String { "$" + r["command_id"].str + "   " + r["title"].str }
     var body: some View {
-        let data = Self.groups(p.rows, lead: lead, status: status, query: p.query)
+        let data = Self.groups(p.rows, lead: lead, status: status, query: p.tab == 0 ? p.query : "")
         let current = data.first(where: { $0.firstID == selected }) ?? data.first
         HSplitView {
             VStack {
@@ -103,6 +118,9 @@ struct Activity: View {
                 Label([p.t("Lead","Ведущий"),row.activityLead,row["lead_model"].str].filter { !$0.isEmpty }.joined(separator: "   ·   "), systemImage: "person.crop.circle")
                     .foregroundStyle(RyokuInk.accent).bold().padding().frame(maxWidth: .infinity, alignment: .leading)
                     .background(RyokuInk.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                if row["sequence"].list.count > 1 {
+                    Text(row["sequence"].list.map(\.str).joined(separator:" → ")).font(RyokuType.section)
+                }
                 ForEach(group, id: \.runID) { run in
                     HStack {
                         Text(run.activityHeading(phase: p.label(run["phase"].str))).font(RyokuType.section)
@@ -116,6 +134,10 @@ struct Activity: View {
                         }
                     }
                     let jobs = run["workers"].list
+                    if run["read_scope"] != .null {
+                        Text(p.t("Read", "Чтение") + " · " + run.readScope(p))
+                            .font(RyokuType.detail).textSelection(.enabled)
+                    }
                     ProgressView(value:Double(jobs.filter { $0["state"].str == "completed" }.count), total:Double(max(1,jobs.count)))
                     ForEach(run["workers"].list.indices, id: \.self) { i in worker(run, i) }
                 }
@@ -143,20 +165,48 @@ struct Activity: View {
         let name = w["name"].str.isEmpty ? w["integration"].str : w["name"].str
         return HStack {
             VStack(alignment: .leading) {
-                Text([name.isEmpty ? p.t("Worker","Исполнитель") + " \(number)" : name,
+                Text(["#\(number)", w["lead"].yes ? p.t("Lead","Ведущий") : name,
                       dest["model"].str, dest["effort"].str].filter { !$0.isEmpty }.joined(separator:" · ")).bold()
-                Text([dest["provider"].str,dest["profile"].str,dest["funding"].str,String(w["participant_id"].str.prefix(8))]
+                Text([dest["provider"].str,dest["profile"].str,dest["funding"].str,String(w["participant_id"].str.suffix(8))]
                     .filter { !$0.isEmpty }.joined(separator:" · ")).foregroundStyle(RyokuInk.secondary)
+                if !w["paths"].list.isEmpty {
+                    Text(p.t("Patch", "Патч") + " · " + w["paths"].list.map(\.str).joined(separator:", ")).textSelection(.enabled)
+                }
+                if w["attempt_id"] != .null && run["winner"]["attempt_id"] == w["attempt_id"] {
+                    Label(p.t("Integrated", "Применён"), systemImage:"checkmark.circle")
+                }
             }
             Spacer()
             Text(p.label(w["state"].str))
             if ["running","queued"].contains(w["state"].str) { Button(p.t("Stop","Стоп")) { p.send("stop",args) } }
-            if !w["lead"].yes && w["state"].str == "completed" { Button(p.t("Result","Результат")) { p.send("inspect",args) } }
+            if !w["lead"].yes && w["state"].str == "completed" {
+                Button(p.t("Result","Результат")) { p.send("inspect",args) }.disabled(run.reviewLocked)
+                    .accessibilityLabel(p.t("Result for worker ", "Результат исполнителя ") + String(number))
+            }
         }.padding().background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 extension Array where Element == Doc { var firstID: String { first?.invocationID ?? "" } }
 extension Doc {
+    var reviewLocked: Bool { self["independent"].yes && !self["finished"].yes }
+    func matchesActivity(_ query: String) -> Bool {
+        let fields = ["command_id","title","workspace","host","lead_model","workflow","step","phase","state","run_id"]
+        if fields.contains(where: { self[$0].str.localizedCaseInsensitiveContains(query) }) { return true }
+        return self["workers"].list.contains { row in
+            ["name","participant_id","integration","specialization","state"].contains {
+                row[$0].str.localizedCaseInsensitiveContains(query)
+            } || ["model","effort","profile","provider","funding"].contains {
+                row["recipient"][$0].str.localizedCaseInsensitiveContains(query)
+            }
+        }
+    }
+    @MainActor func readScope(_ panel: Panel) -> String {
+        let scope = self["read_scope"]
+        var files = scope["files"].list.map(\.str)
+        if scope["full_snapshot"].yes { files.append(panel.t("Filtered snapshot", "Отфильтрованный снимок")) }
+        if scope["diff"].yes { files.append("diff") }
+        return files.isEmpty ? panel.t("No files", "Без файлов") : files.joined(separator:", ")
+    }
     var runID: String { self["run_id"].str }
     var invocationID: String { self["invocation_id"].str }
     var activityLead: String { self["host"].str.isEmpty && self["legacy"].yes ? "0.x" : self["host"].str }
@@ -216,11 +266,12 @@ struct Preferences: View {
                         }.disabled(!["available","outdated"].contains(row["state"].str))
                     }
                 }
-                Text("agent-routes mcp").font(.body.monospaced()).textSelection(.enabled)
+                Text(p.t("Custom client · executable and argument", "Другой клиент · программа и аргумент"))
+                Text(verbatim: PanelPipe.bundledEngine.path + "\nmcp").font(.body.monospaced()).textSelection(.enabled)
                 Button(p.migrationPending
                        ? p.t("Migrate and refresh commands","Перенести настройки и обновить команды")
                        : p.t("Refresh commands","Обновить команды")) { p.send("sync", ["revision": p.revision]) }
-                ForEach(p.catalog["notices"].list.indices, id: \.self) { i in Text(p.catalog["notices"][i].str) }
+                ForEach(p.catalog["notices"].list.indices, id: \.self) { i in Text(p.notice(p.catalog["notices"][i].str)) }
             }
             Section(p.t("Updates","Обновления")) {
                 Toggle(p.t("Check automatically","Проверять автоматически"),isOn:$updates.automatic)
@@ -228,7 +279,7 @@ struct Preferences: View {
                     Button(p.t("Check now","Проверить")) { updates.check() }.disabled(updates.busy)
                     Text(updates.status == "No check yet" ? p.t("No check yet", "Проверки ещё не было") : updates.status)
                     if let release = updates.available {
-                        Button(p.t("Install","Установить")) { updates.install(release) }.disabled(updates.busy || p.active > 0)
+                        Button(p.t("Install","Установить")) { updates.install(release) }.disabled(updates.busy || !p.canRestart)
                     }
                 }
             }
