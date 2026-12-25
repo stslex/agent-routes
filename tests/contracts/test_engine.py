@@ -1671,6 +1671,7 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
             + r"""
 set -eu
 read -r -d '' task || true
+[[ "$task" == *"relay stdin marker"* ]]
 config="$HOME/.config/opencode/opencode.json"
 if (: > "$config") 2>/dev/null; then exit 42; fi
 if [[ "$OSTYPE" == linux* ]]; then
@@ -1741,7 +1742,10 @@ printf '%s\n' '{"type":"text","part":{"text":"[{\"severity\":\"low\",\"path\":\"
                     invocation_id=inv["invocation_id"],
                     phase="review",
                     assignments=[
-                        {"participant_id": inv["participants"][0]["id"], "goal": "test"}
+                        {
+                            "participant_id": inv["participants"][0]["id"],
+                            "goal": "relay stdin marker",
+                        }
                     ],
                 )
                 self.assertEqual(plan["workers"][0]["recipient"]["model"], model)

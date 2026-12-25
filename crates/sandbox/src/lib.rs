@@ -301,11 +301,15 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
             relay=$!
             for ((i=0; i<100; i++)); do
                 kill -0 "$relay" 2>/dev/null || exit 1
+                ready=0
                 while read -r slot addr remote state rest; do
                     if [[ "$addr" == 0100007F:141B && "$state" == 0A ]]; then
-                        exec "$@"
+                        ready=1
+                        break
                     fi
                 done < /proc/net/tcp
+                # Only exec after the loop has restored the client's stdin.
+                if ((ready)); then exec "$@"; fi
                 sleep 0.02 || exit 1
             done
             exit 1
