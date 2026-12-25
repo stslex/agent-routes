@@ -14,7 +14,10 @@ RowLayout {
     property string key: ""
     property var draft: null
     property string revision
+    property string baseline
+    property bool migrationPending
     property bool saving: false
+    enabled: !saving
     property bool dirty: false
     property string nextKey: ""
     property var undo: []
@@ -26,9 +29,13 @@ RowLayout {
             discard.open();
             return;
         }
+        if (k && !entries[k])
+            k = "";
         original = k;
         key = k;
         revision = app.revision;
+        migrationPending = app.migrationPending;
+        baseline = k ? JSON.stringify(entries[k]) : "";
         undo = [];
         redo = [];
         draft = k ? JSON.parse(JSON.stringify(entries[k])) : routes ? {
@@ -64,8 +71,11 @@ RowLayout {
         dirty = true;
     }
     function send(remove) {
+        if (saving)
+            return;
         saving = true;
-        app.call("save", {
+        app.call("save-" + group, {
+            action: "save",
             group: group,
             key: remove ? original : key,
             original: original,
@@ -75,11 +85,16 @@ RowLayout {
             revision: revision
         });
     }
-    onEntriesChanged: if (entries && !dirty && !saving && app.loaded) {
-        if (original && entries[original])
+    onEntriesChanged: if (entries && !saving && app.loaded) {
+        if (dirty) {
+            if (migrationPending === app.migrationPending && (original ? JSON.stringify(entries[original]) === baseline : !entries[key]))
+                revision = app.revision;
+        } else if (original && entries[original])
             edit(original);
-        else if (!draft && keys.length)
-            edit(keys[0]);
+        else if (!draft || original)
+            edit(keys[0] || "");
+        else if (migrationPending === app.migrationPending)
+            revision = app.revision;
     }
     Connections {
         target: lib.app
@@ -91,15 +106,14 @@ RowLayout {
     Connections {
         target: native
         function onReply(tag, data, message) {
-            if (tag === "save" && lib.saving) {
+            if (tag === "save-" + lib.group && lib.saving) {
                 lib.saving = false;
                 if (!message) {
                     lib.dirty = false;
                     Qt.callLater(() => {
                         lib.draft = null;
                         let k = lib.entries[lib.key] ? lib.key : lib.keys[0];
-                        if (k)
-                            lib.edit(k);
+                        lib.edit(k || "");
                     });
                 }
             }

@@ -12,6 +12,8 @@ ColumnLayout {
         })
     readonly property var nodes: graph.nodes || []
     property int current: 0
+    onNodesChanged: if (current >= nodes.length)
+        current = 0
     readonly property var node: nodes[current] || ({})
     readonly property bool multi: graph.kind === "multi"
     readonly property var layouts: editor.draft?.layout || ({})
@@ -22,6 +24,8 @@ ColumnLayout {
         }));
     }
     function update(k, v) {
+        if (!nodes[current])
+            return;
         let rows = nodes.slice();
         rows[current] = Object.assign({}, node, {
             [k]: v
@@ -30,8 +34,9 @@ ColumnLayout {
         if (edited.phase !== "implement") {
             edited.writes = [];
             edited.host_paths = false;
-        }
-        if (edited.reviews && (edited.phase !== "review" || !edited.requires.includes(edited.reviews)))
+        } else if (edited.host_paths)
+            edited.writes = [];
+        if (edited.reviews && (edited.phase !== "review" || !(edited.requires || []).includes(edited.reviews)))
             edited.reviews = null;
         put("nodes", rows);
     }
@@ -55,6 +60,8 @@ ColumnLayout {
         current = nodes.length - 1;
     }
     function rename(id) {
+        if (!nodes[current])
+            return;
         let old = node.id;
         if (id !== null && (!id || old === id || nodes.some(n => n.id === id)))
             return;
@@ -344,7 +351,7 @@ ColumnLayout {
             onClicked: flow.update("host_paths", checked)
         }
         TextField {
-            visible: flow.node.phase === "implement"
+            visible: flow.node.phase === "implement" && !flow.node.host_paths
             Layout.fillWidth: true
             text: (flow.node.writes || []).join(", ")
             placeholderText: app.t("Patch paths", "Пути для патча")
@@ -356,6 +363,18 @@ ColumnLayout {
             text: app.t("Independent review", "Независимая проверка")
             checked: flow.node.independent !== false
             onClicked: flow.update("independent", checked)
+        }
+        RowLayout {
+            visible: flow.node.phase === "review" && !!flow.node.requires?.length
+            Label {
+                text: app.t("Review input", "Шаг для проверки")
+            }
+            ComboBox {
+                Layout.fillWidth: true
+                model: [app.t("None", "Нет")].concat(flow.node.requires || [])
+                currentIndex: flow.node.reviews ? model.indexOf(flow.node.reviews) : 0
+                onActivated: flow.update("reviews", currentIndex ? currentText : null)
+            }
         }
         Participants {
             Layout.fillWidth: true

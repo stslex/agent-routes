@@ -10,7 +10,8 @@ in {
     AR_BIN = pkgs.lib.getExe package;
     nativeBuildInputs = [pkgs.python3];
   } ''
-    python3 -B ${../tests/contracts/panel.py}
+    AR_THEME=light AR_LANGUAGE=en python3 -B ${../tests/contracts/panel.py}
+    AR_THEME=dark AR_LANGUAGE=ru python3 -B ${../tests/contracts/panel.py}
     touch "$out"
   '';
 

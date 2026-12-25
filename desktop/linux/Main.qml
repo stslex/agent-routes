@@ -87,19 +87,23 @@ ApplicationWindow {
     Connections {
         target: native
         function onReply(tag, data, message) {
+            if (tag.startsWith("save-"))
+                tag = "save";
             if (message) {
                 if (message === "catalog changed, reload before saving" && ["save", "preferences", "sync"].includes(tag))
                     win.call("load");
-                win.notify(message);
+                win.notify(message === "Engine disconnected" ? win.t(message, "Связь с движком потеряна") :
+                    message === "Engine unavailable" ? win.t(message, "Движок недоступен") :
+                    message === "catalog changed, reload before saving" ? win.t(message, "Каталог изменился. Скопируйте свои правки и нажмите «Сброс».") : message);
                 return;
             }
             if (tag === "load" || tag === "save" || tag === "preferences" || tag === "sync") {
                 win.revision = data.revision;
+                const wasPending = win.migrationPending;
+                win.migrationPending = data.migration_pending === true;
                 win.cfg = data.catalog;
                 win.loaded = true;
                 let notices = (win.cfg.notices || []).join("\n");
-                const wasPending = win.migrationPending;
-                win.migrationPending = data.migration_pending === true;
                 if (win.migrationPending && !wasPending) {
                     const warning = win.t("Previewing 0.x. Saving catalog changes or refreshing commands will migrate your settings and create a backup.", "Предпросмотр 0.x. Сохранение изменений в каталоге или обновление команд перенесёт настройки и создаст резервную копию.");
                     win.showText(win.t("Migration preview", "Предпросмотр миграции"), warning + "\n\n" + notices);

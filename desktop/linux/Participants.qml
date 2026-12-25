@@ -40,9 +40,12 @@ ColumnLayout {
         edited(copy);
     }
     readonly property string key: person.integration || ""
-    onKeyChanged: {
+    readonly property string connection: JSON.stringify(app.cfg.targets[key] || {})
+    onKeyChanged: discover()
+    onConnectionChanged: discover()
+    function discover() {
         options = {};
-        if (key)
+        if (key && app.cfg.targets[key])
             app.call("discover-" + key, {
                 action: "models",
                 key: key
@@ -156,7 +159,7 @@ ColumnLayout {
         ComboBox {
             Layout.fillWidth: true
             Layout.preferredWidth: 1
-            model: [""].concat(team.options.levels || [])
+            model: [""].concat((team.options.levels || []).filter(level => !team.person.levels?.length || team.person.levels.includes(level)))
             currentIndex: model.indexOf(team.person.effort || "")
             onActivated: {
                 team.update("phase_effort", {});

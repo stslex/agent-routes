@@ -21,8 +21,23 @@
 class Bridge : public QObject {
     Q_OBJECT
     QProcess engine;
+    QTimer watchdog;
     QHash<int, QString> pending;
     int serial = 0;
+    void startEngine() {
+        engine.start(qEnvironmentVariable("AGENT_ROUTES_BIN",
+                                          QCoreApplication::applicationDirPath() + "/agent-routes"),
+                     {"_panel"});
+    }
+    void disconnected(const QString &message) {
+        watchdog.stop();
+        const auto abandoned = pending.values();
+        pending.clear();
+        for (const auto &tag : abandoned)
+            emit reply(tag, {}, message);
+        if (abandoned.isEmpty())
+            emit reply("error", {}, message);
+    }
     QSettings preferences{QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) +
                               "/agent-routes/appearance.ini",
                           QSettings::IniFormat};
@@ -31,12 +46,22 @@ class Bridge : public QObject {
     QSystemTrayIcon tray;
     QMenu menu;
     explicit Bridge(QObject *parent) : QObject(parent) {
+        watchdog.setSingleShot(true);
+        watchdog.setInterval(15000);
+        connect(&watchdog, &QTimer::timeout, &engine, &QProcess::kill);
         connect(&engine, &QProcess::readyReadStandardOutput, this, [this] {
             while (engine.canReadLine()) {
                 auto msg = QJsonDocument::fromJson(engine.readLine()).object();
-                const QString tag = pending.take(msg["id"].toInt());
-                if (msg["version"].toInt() != 2 || tag.isEmpty())
-                    continue;
+                const int id = msg["id"].toInt();
+                if (msg["version"].toInt() != 2 || !pending.contains(id)) {
+                    engine.kill();
+                    return;
+                }
+                const QString tag = pending.take(id);
+                if (pending.isEmpty())
+                    watchdog.stop();
+                else
+                    watchdog.start();
                 if (tag == "activity" && msg["value"].isArray()) {
                     int running = 0, waiting = 0;
                     for (const auto r : msg["value"].toArray())
@@ -51,18 +76,18 @@ class Bridge : public QObject {
             }
         });
         connect(&engine, &QProcess::finished, this, [this] {
-            pending.clear();
-            emit reply("error", {}, "Engine disconnected");
+            disconnected("Engine disconnected");
         });
-        connect(&engine, &QProcess::errorOccurred, this,
-                [this] { emit reply("error", {}, "Engine unavailable"); });
-        engine.start(qEnvironmentVariable("AGENT_ROUTES_BIN",
-                                          QCoreApplication::applicationDirPath() + "/agent-routes"),
-                     {"_panel"});
+        connect(&engine, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart)
+                disconnected("Engine unavailable");
+        });
+        startEngine();
         badge(0, 0);
         tray.setContextMenu(&menu);
     }
     ~Bridge() override {
+        engine.disconnect(this);
         engine.closeWriteChannel();
         if (!engine.waitForFinished(700))
             engine.kill();
@@ -86,12 +111,24 @@ class Bridge : public QObject {
         tray.setToolTip(QString("Agent Routes · %1 / %2").arg(n).arg(q));
     }
     Q_INVOKABLE void request(const QString &tag, QVariantMap data) {
+        // Reconnect on a read, never resend a write whose result was lost.
+        if (engine.state() == QProcess::NotRunning) {
+            if (tag != "activity") {
+                emit reply(tag, {}, "Engine disconnected");
+                return;
+            }
+            startEngine();
+            request("load", {});
+            request("hosts", {});
+        }
         if (tag == "activity" && pending.values().contains(tag))
             return;
         data["id"] = ++serial;
         data["version"] = 2;
         if (!data.contains("action"))
             data["action"] = tag;
+        if (pending.isEmpty())
+            watchdog.start();
         pending[serial] = tag;
         engine.write(QJsonDocument::fromVariant(data).toJson(QJsonDocument::Compact) + '\n');
     }

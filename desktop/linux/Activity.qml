@@ -235,6 +235,14 @@ RowLayout {
                             })
                         }
                     }
+                    Label {
+                        readonly property var scope: attempt.modelData.read_scope || ({})
+                        readonly property var inputs: (scope.files || []).concat(scope.full_snapshot ? [app.t("Filtered snapshot", "Отфильтрованный снимок")] : [], scope.diff ? ["diff"] : [])
+                        Layout.fillWidth: true
+                        visible: inputs.length > 0
+                        wrapMode: Text.Wrap
+                        text: app.t("Read", "Чтение") + " · " + inputs.join(", ")
+                    }
                     Rectangle {
                         visible: attempt.jobs.length > 0
                         Layout.fillWidth: true
@@ -256,7 +264,9 @@ RowLayout {
                             required property int index
                             property var dest: modelData.recipient || ({})
                             Layout.fillWidth: true
-                            implicitHeight: 78
+                            readonly property int number: modelData.worker || index + 1
+                            readonly property bool integrated: !!modelData.attempt_id && modelData.attempt_id === attempt.modelData.winner?.attempt_id
+                            implicitHeight: 78 + (modelData.paths?.length ? 24 : 0)
                             radius: 11
                             color: app.group
                             RowLayout {
@@ -268,13 +278,19 @@ RowLayout {
                                         font.bold: true
                                         Layout.fillWidth: true
                                         elide: Text.ElideRight
-                                        text: [worker.modelData.name || worker.modelData.integration || app.t("Lead", "Ведущий"), worker.dest.model, worker.dest.effort].filter(Boolean).join("   ·   ")
+                                        text: ["#" + worker.number, worker.modelData.name || worker.modelData.integration || app.t("Lead", "Ведущий"), worker.dest.model, worker.dest.effort].filter(Boolean).join("   ·   ")
                                     }
                                     Label {
                                         Layout.fillWidth: true
                                         elide: Text.ElideRight
                                         color: app.quiet
-                                        text: [worker.dest.provider, worker.dest.profile, worker.dest.funding, worker.modelData.participant_id?.slice(0, 8)].filter(Boolean).join("  ·  ")
+                                        text: [worker.dest.provider, worker.dest.profile, worker.dest.funding, worker.modelData.participant_id?.slice(-8)].filter(Boolean).join("  ·  ")
+                                    }
+                                    Label {
+                                        visible: !!worker.modelData.paths?.length
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        text: (worker.integrated ? app.t("Integrated", "Применён") : app.t("Patch", "Патч")) + " · " + (worker.modelData.paths || []).join(", ")
                                     }
                                 }
                                 Label {
@@ -283,10 +299,11 @@ RowLayout {
                                 }
                                 ToolButton {
                                     visible: !worker.modelData.lead && ["queued", "running", "completed"].includes(worker.modelData.state)
+                                    enabled: worker.modelData.state !== "completed" || !attempt.modelData.independent || !!attempt.modelData.finished
                                     text: worker.modelData.state === "completed" ? "›" : app.t("Stop", "Стоп")
                                     onClicked: app.call(worker.modelData.state === "completed" ? "inspect" : "stop", {
                                         run_id: attempt.modelData.run_id,
-                                        worker: worker.index + 1
+                                        worker: worker.number
                                     })
                                 }
                             }
