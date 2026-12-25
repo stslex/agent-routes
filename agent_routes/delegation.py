@@ -40,7 +40,9 @@ def options(settings, project, keys, *, workflow=False):
                 target = settings.targets[key].with_model(row["id"])
             except ValueError:
                 continue
-            if permissions.denial(settings, project, key, target=target):
+            # The any-project receipt lists and pins all candidates first.
+            # Each runtime lookup still intersects them with the current root.
+            if not (workflow and project is None) and permissions.denial(settings, project, key, target=target):
                 continue
             if settings.policy_for(project):
                 resolver = permissions.workflow_recipient if workflow else permissions.resolve

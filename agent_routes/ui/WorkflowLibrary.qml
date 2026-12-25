@@ -72,7 +72,7 @@ ColumnLayout {
     }
     function install(item) {
         if(!view.call("library-install",{id:item.id,version:item.version})) return
-        if(current?.id===item.id) current=Object.assign({},current,{installed:true})
+        if(current?.id===item.id) current=Object.assign({},current,{installed:true,needsUpdate:false})
         if(refresh()) view.report(Skin.t("Command installed. Restart your host to use it."))
     }
     function copy(item) {
@@ -188,8 +188,8 @@ ColumnLayout {
                 Button {
                     visible:!row.modelData.draft
                     objectName:"workflow-command-"+row.modelData.id
-                    text:Skin.t(row.modelData.installed ? "Copy command" : "Install command")
-                    onClicked:row.modelData.installed ? library.copy(row.modelData) : library.install(row.modelData)
+                    text:Skin.t(row.modelData.needsUpdate ? "Update command" : row.modelData.installed ? "Copy command" : "Install command")
+                    onClicked:row.modelData.installed && !row.modelData.needsUpdate ? library.copy(row.modelData) : library.install(row.modelData)
                 }
                 Button {
                     objectName:"workflow-open-"+row.modelData.id

@@ -223,21 +223,10 @@ def _preserved(before, after, live):
     return True
 
 
-def current(project, pairs):
+def current(project, pairs, *, source=None):
     """Only credit live files that can still enter the filtered worker tree."""
     try:
-        names = workspace.split(
-            workspace.git(
-                project,
-                "ls-files",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "-z",
-                "--",
-                *(":(literal)" + path for path in pairs),
-            )
-        )
+        names = workspace.listed_files(project, source=source, paths=pairs)
         files = {}
         size = 0
         for path in pairs:
@@ -261,6 +250,6 @@ def preserved(pairs, files):
 
 def integrated(project, row):
     pairs = load(project, row)
-    if not preserved(pairs, current(project, pairs)):
+    if not preserved(pairs, current(project, pairs, source=row["inputs"].get("source"))):
         raise PlanError(ERROR)
     return row["patch_sha256"]

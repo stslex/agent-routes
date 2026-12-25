@@ -3,6 +3,7 @@
 import time
 
 from . import (
+    command_access,
     config,
     coordination,
     coordinator,
@@ -212,6 +213,7 @@ def _overview(project):
     }
     return {
         "status": state["status"],
+        "commandsBlocked": command_access.block_path(project).exists(),
         "host": state["host"],
         "hosts": [
             {
@@ -421,9 +423,58 @@ def _delivery(project, data):
     }
 
 
+def _command_editor(name, action, data):
+    """A local selector, never passed to project or filesystem operations."""
+    if action in ("revoke", "pause", "resume", "review-policy", "confirm-policy"):
+        return command_access.manage(name, action, data)
+    _, graph = workflows.installed(name)
+    members = {key for step in graph.nodes for key in step.alternatives}
+    settings = config.load().saved_grants()
+    if action == "verify-account":
+        if data.get("integration") not in members:
+            raise ValueError("Select exactly the integrations used by this workflow.")
+        return coordinator.verify_account(settings, data)
+    if action != "overview":
+        raise ValueError("Choose a project for this action.")
+    current = command_access.read(name)
+    catalog = coordinator.catalog_rows(settings, None, {}, members=members)
+    budgets = {row["integration"]: row["budget"] for row in catalog}
+    targets, groups = {}, {}
+    for step in graph.nodes:
+        for key in step.alternatives:
+            group = "chatgpt" if budgets.get(key) == "ChatGPT account" else "shared"
+            groups[group] = 1
+            member = targets.setdefault(key, coordination.Binding(
+                group=group, phases=[step.phase], mode=step.effort, levels=step.levels
+            ))
+            if step.phase not in member.phases:
+                member.phases.append(step.phase)
+            if member.mode == step.effort == "choose":
+                member.levels = list(dict.fromkeys(member.levels + step.levels))
+    calls = sum(len(n.alternatives) if n.phase == "review" else int(bool(n.alternatives)) for n in graph.nodes)
+    policy = {
+        "version": 1, "host": "", "mode": "commands", "native": "managed", "routes": [],
+        "workflow": None, "graph": None, "targets": {k: b.model_dump() for k, b in targets.items()},
+        "groups": groups, "parallel": 2, "calls": max(1, calls),
+        "recipes": [],
+    }
+    return {
+        "status": command_access.status(settings, name, current),
+        "commandScope": command_access.SCOPE,
+        "host": current.policy.host if current else None,
+        "hosts": [{"id": spec.id, "name": spec.name, "allowed": True,
+                   "capabilities": coordination.host_capabilities(spec.id)} for spec in hosts.SPECS],
+        "policy": current.policy.model_dump() if current else policy,
+        "catalog": catalog,
+        "runs": [], "workflows": [], "proposals": [],
+    }
+
+
 def editor(project, action, data):
     if action.startswith("library-"):
         return workflows.editor(action, data)
+    if project.startswith(command_access.PREFIX):
+        return _command_editor(project.removeprefix(command_access.PREFIX), action, data)
     if action == "delivery-panel":
         return _delivery(project, data)
     if action == "check":

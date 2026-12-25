@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import get_args
 
 from . import (
+    command_access,
     config,
     coordination,
     delivery,
@@ -244,6 +245,49 @@ def _reservations(journal):
     ]
 
 
+def verify_account(settings, data):
+    key = data["integration"]
+    target = settings.targets.get(key)
+    if not target or not permissions.system_login(target):
+        raise ValueError("Account verification requires Antigravity system sign-in.")
+    return {"integration": key, "keyring_account": asyncio.run(sandbox.backend().verify_account())}
+
+
+def catalog_rows(settings, project, approved, *, members=None):
+    rows = []
+    listings = models.catalog(settings)
+    for key, target in settings.targets.items():
+        if members is not None and key not in members:
+            continue
+        dest = permissions.workflow_recipient(key, target)
+        issue = (project is not None and permissions.denial(settings, project, key, dest)) or dest.issue
+        if not issue and not dest.fingerprint:
+            issue = "Unverified account. Coordination requires a verifiable recipient."
+        if not target.model and key in approved:
+            dest = approved[key]
+            issue = ""
+        elif key in approved and (issue or approved[key].quota_scope != dest.quota_scope):
+            approved.pop(key)
+        choices = listings[key]["choices"]
+        info = models.evidence(key, target)
+        rows.append(
+            {
+                "freshness": info[1],
+                "availability": info[2],
+                "supported": info[0].get("levels", []),
+                "integration": key,
+                "model": target.model,
+                "client": target.kind,
+                "budget": dest.budget if target.model or key in approved else permissions.unbound_budget(target),
+                "quota": quota.summary({key: approved[key]} if key in approved else {}),
+                "canRefreshQuota": bool(key in approved and approved[key].quota_scope),
+                "choices": choices,
+                "issue": issue or ("" if project is None or key in approved else "Not approved in coordination policy"),
+            }
+        )
+    return rows
+
+
 def local(project, action, data, *, expected_host=None):
     if action in ("instructions", "install", "uninstall", "attach", "detach"):
         if "host" in data and data["host"] is not None:
@@ -305,10 +349,16 @@ def local(project, action, data, *, expected_host=None):
     if action in ("release", "retry"):
         return ownership.resolve(project, data["handle"], data["generation"], action, expected_host=expected_host)
     path = coordination.path(project)
-    if action in ("pause", "revoke", "resume"):
+    if action in ("pause", "revoke", "resume", "inherit-commands"):
         with ownership.locked(project, expected_host=expected_host):
             if action == "revoke":
+                # Removing local consent must never expose a broader fallback.
+                config.write_json(command_access.block_path(project), {"blocked": True})
                 path.unlink(missing_ok=True)
+            elif action == "inherit-commands":
+                if path.exists():
+                    raise ValueError("Revoke project coordination first.")
+                command_access.block_path(project).unlink(missing_ok=True)
             else:
                 saved, policy = coordination.read_policy(project)
                 saved["paused"] = action == "pause"
@@ -387,11 +437,7 @@ def local(project, action, data, *, expected_host=None):
     if project not in settings.projects:
         raise ValueError("Register the exact Git root under Projects first.")
     if action == "verify-account":
-        key = data["integration"]
-        target = settings.targets.get(key)
-        if not target or not permissions.system_login(target):
-            raise ValueError("Account verification requires Antigravity system sign-in.")
-        return {"integration": key, "keyring_account": asyncio.run(sandbox.backend().verify_account())}
+        return verify_account(settings, data)
     if action == "import":
         return {"graph": process.Rebind.model_validate(data).graph(settings).model_dump(), "layout": {}}
     if action == "compare":
@@ -443,35 +489,7 @@ def local(project, action, data, *, expected_host=None):
             coordination._access(project, expected_host or coordination.local_host(project), approved=approved)
         except (OSError, ValueError):
             approved.clear()
-        rows = []
-        listings = models.catalog(settings)
-        for key, target in settings.targets.items():
-            dest = permissions.workflow_recipient(key, target)
-            issue = permissions.denial(settings, project, key, dest) or dest.issue
-            if not issue and not dest.fingerprint:
-                issue = "Unverified account. Coordination requires a verifiable recipient."
-            if not target.model and key in approved:
-                dest = approved[key]
-                issue = ""
-            elif key in approved and (issue or approved[key].quota_scope != dest.quota_scope):
-                approved.pop(key)
-            choices = listings[key]["choices"]
-            info = models.evidence(key, target)
-            rows.append(
-                {
-                    "freshness": info[1],
-                    "availability": info[2],
-                    "supported": info[0].get("levels", []),
-                    "integration": key,
-                    "model": target.model,
-                    "client": target.kind,
-                    "budget": dest.budget if target.model or key in approved else permissions.unbound_budget(target),
-                    "quota": quota.summary({key: approved[key]} if key in approved else {}),
-                    "canRefreshQuota": bool(key in approved and approved[key].quota_scope),
-                    "choices": choices,
-                    "issue": issue or ("" if key in approved else "Not approved in coordination policy"),
-                }
-            )
+        rows = catalog_rows(settings, project, approved)
         return {
             "integrations": rows,
             "next": "Bind in Integrations, grant in Projects, then approve locally.",
@@ -519,6 +537,7 @@ def cli(parser):
             "pause",
             "resume",
             "revoke",
+            "inherit-commands",
             "instructions",
             "install",
             "uninstall",

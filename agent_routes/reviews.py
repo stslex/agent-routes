@@ -95,13 +95,7 @@ def inspect(project, row, *, host=None):
         ):
             reasons.append("wrong_attempt")
             return result
-        base_tree = (
-            workspace.git(
-                project, "rev-parse", "--verify", row["inputs"]["base"] + "^{tree}"
-            )
-            .decode()
-            .strip()
-        )
+        base_tree = workspace.review_tree(project, row["inputs"]["base"])
         for i, (w, expected) in enumerate(
             zip(run["workers"], row["workers"], strict=True), 1
         ):
@@ -181,11 +175,11 @@ def inspect(project, row, *, host=None):
 class View:
     """One selection for dependencies, calls, decisions and presentation."""
 
-    def __init__(self, project, journal, workflow, consent, *, host=None):
+    def __init__(self, project, journal, workflow, consent, *, host=None, source=None):
         if host is None:
             from . import coordination
 
-            host = coordination.local_host(project)
+            host = coordination.local_host(project, workflow)
         self.project = project
         self.host = host
         self.rows = [
@@ -194,6 +188,7 @@ class View:
             if r["workflow"] == workflow and r["consent"] == consent and _matches_host(r, host)
         ]
         self.latest = {r["task"]: r for r in self.rows}
+        self.source = source or (self.rows[-1].get("inputs", {}).get("source") if self.rows else None)
         self.base_inputs = {}
         self.details = {}
         self.integrations = {}
@@ -225,7 +220,7 @@ class View:
 
     @cached_property
     def tree(self):
-        return workspace.inputs(Path(self.project))
+        return workspace.inputs(Path(self.project), source=self.source)
 
     def status(self, row):
         if row["handle"] not in self.details:

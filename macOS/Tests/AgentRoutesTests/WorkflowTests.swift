@@ -2,6 +2,18 @@ import XCTest
 @testable import AgentRoutes
 
 final class WorkflowTests: XCTestCase {
+    func testAnyProjectIsScopedToAnInstalledCommand() {
+        func item(_ id: String, draft: Bool = false, installed: Bool = true) -> WorkflowLibraryItem {
+            WorkflowLibraryItem(id: id, key: "key", name: id, count: 1, version: "v1",
+                                draft: draft, issue: nil, installed: installed, needsUpdate: false)
+        }
+        XCTAssertNil(item("draft", draft: true).anyProjectSelection)
+        XCTAssertNil(item("local", installed: false).anyProjectSelection)
+        XCTAssertEqual(item("first").anyProjectSelection, "@workflow:first")
+        XCTAssertNotEqual(item("first").anyProjectSelection, item("second").anyProjectSelection)
+        XCTAssertEqual(InterfaceCatalog.shared.ru["Any project"], "Любой проект")
+    }
+
     func testHostPathsAreExplicitAndUndoRestoresFixedPaths() throws {
         let step = WorkflowStep(id: "build", phase: "implement", writes: ["src"])
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(step), as: UTF8.self).contains("host_paths"))

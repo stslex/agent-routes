@@ -178,6 +178,22 @@ class WorkflowTests(CoordinationFixture):
         action("delete", doc)
         self.assertEqual(self.command.read_text(), "Personal skill")
 
+    def test_git_only_instructions_remain_usable_until_local_update(self):
+        doc = action("save", self.doc)
+        action("install", doc)
+        lib = workflows.read()
+        entry = lib.items["first"]
+        previous = workflows._command_bytes(entry.graph, legacy=True)
+        self.command.write_bytes(previous)
+        entry.skill = hashlib.sha256(previous).hexdigest()
+        config.write_json(workflows._path(), lib.model_dump())
+        self.assertTrue(action("load", doc)["needsUpdate"])
+        self.assertEqual(workflows.installed("first")[0], doc["key"])
+        self.assertEqual(self.command.read_bytes(), previous)
+        action("install", doc)
+        self.assertFalse(action("load", doc)["needsUpdate"])
+        self.assertIn("standalone code folder", self.command.read_text())
+
     def test_older_owned_command_offers_an_explicit_update(self):
         doc = action("save", self.doc)
         action("install", doc)

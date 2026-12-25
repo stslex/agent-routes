@@ -1026,6 +1026,17 @@ async def _dispatch(batch, info, jobs, workers):
 
 def prepare_snapshot(batch, info):
     project = info["project"]
+    if "managed" in info:
+        from . import coordination
+
+        managed = info["managed"]
+        _, policy, stamp = coordination.access(project, info["host"], managed["workflow"])
+        if stamp != managed["consent"] or managed.get("source", "git") != (policy._source or "git"):
+            raise permissions.PlanError("Access or source changed. Preview a new run.")
+        if policy._source in ("folder", "unborn"):
+            base = workspace.FULL_REVIEW if info["phase"] == "review" else None
+            kind = "folder" if policy._source == "folder" else "git"
+            return workspace.prepare(batch, Path(project), base, source=kind)
     if source := info.get("source"):
         if not config.load().allow_all or source != workspace.source_kind(project):
             raise permissions.PlanError("Access or source changed. Preview a new run.")

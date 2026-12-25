@@ -49,6 +49,7 @@ class Entry(config.Schema):
             return None
 
     def summary(self):
+        installed = bool(self.skill and _managed(self))
         return {
             "id": self.graph.id,
             "key": self.key,
@@ -56,7 +57,8 @@ class Entry(config.Schema):
             "version": self.version,
             "count": len(self.graph.nodes),
             "draft": self.ready() is None,
-            "installed": bool(self.skill and _managed(self)),
+            "installed": installed,
+            "needsUpdate": installed and self.skill != hashlib.sha256(_command_bytes(self.graph)).hexdigest(),
         }
 
     def document(self):
@@ -204,30 +206,39 @@ def _state(entry):
 
 
 def _managed(entry):
-    # An older generated command can be safely updated, but it doesn't pass the
-    # goal and run ID required for separate tasks in the same project.
+    # Keep Git-only commands with run IDs working until their owner updates
+    # the instructions. Older commands without run IDs still need reinstallation.
     return (
-        entry.skill == hashlib.sha256(_command_bytes(entry.graph)).hexdigest()
+        any(entry.skill == hashlib.sha256(_command_bytes(entry.graph, legacy=old)).hexdigest()
+            for old in (False, True))
         and _state(entry) == ("owned", "owned")
     )
 
 
-def _command_bytes(graph):
+def _command_bytes(graph, *, legacy=False):
     from .coordinator import FIXED_PATHS_SKILL, SKILL
 
     slug = graph.id
-    # Keep already installed fixed-path commands byte-identical.
     skill = SKILL if any(n.host_paths for n in graph.nodes) else FIXED_PATHS_SKILL
+    if legacy:
+        root = "Git\nroot"
+        project = "current Git root"
+        guidance = ""
+    else:
+        root = "Git root or standalone code folder"
+        project = "absolute current project root"
+        guidance = f"""Pass workflow="{slug}" to routes_capabilities for this command's choices. Without a Git
+baseline, review covers the full filtered snapshot. Check scope first.
+"""
     # Only the validated ASCII slug enters the skill. No graph, prompt, root or grants.
     command = f"""---
 name: workflow-{slug}
 description: Run the saved {slug} workflow on explicit request in an approved project.
 ---
 
-Use only when the user explicitly selects $workflow-{slug}. Use the current task's Git
-root. Never pick another project or change permissions. For a new task call
-routes_workflow(project=<current Git root>, workflow="{slug}", goal=<user task>).
-To resume, pass run_id=<previous workflow_id> instead of goal. Stop on any error.
+Use only when the user explicitly selects $workflow-{slug}. Use the current task's {root}. Never pick another project or change permissions. For a new task call
+routes_workflow(project=<{project}>, workflow="{slug}", goal=<user task>).
+{guidance}To resume, pass run_id=<previous workflow_id> instead of goal. Stop on any error.
 Use only the returned template and the returned workflow_id for each node. Inspect
 existing attempts before continuing. Reuse this ID throughout the task, including
 review and delivery. A manual policy may require local approval of a new run ID.
@@ -257,6 +268,11 @@ def _install(entry, undo):
 def _remove(entry, undo):
     if not entry.skill:
         return
+    from . import command_access
+
+    approval = command_access.path(entry.graph.id)
+    if approval.exists():
+        config._update_file(undo, approval, None)
     text, policy = _files(entry.graph.id)
     skill_state, policy_state = _state(entry)
     if skill_state == "owned":

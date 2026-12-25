@@ -1,16 +1,18 @@
 """Opt-in Coordination v1. Only local management can create or change consent."""
 
 import hashlib
+import os
 import time
 import uuid
 from pathlib import Path
 from typing import Literal
 
-from pydantic import ConfigDict, Field, model_serializer, model_validator
+from pydantic import ConfigDict, Field, PrivateAttr, model_serializer, model_validator
 
 from . import (
     advice,
     clients,
+    command_access,
     config,
     delegation,
     discovery,
@@ -132,6 +134,8 @@ class Binding(config.Schema):
 
 
 class Policy(config.Schema):
+    # Resolved from the live root, never accepted from a policy or MCP payload.
+    _source: str | None = PrivateAttr(default=None)
     version: Literal[1]
     host: discovery.HostId
     mode: Literal["manual", "auto", "commands"]
@@ -189,11 +193,13 @@ def read_policy(project) -> tuple[dict, Policy]:
         raise Error("Saved coordination policy is invalid. Review and approve locally.") from exc
 
 
-def local_host(project) -> discovery.HostId:
+def local_host(project, workflow=None) -> discovery.HostId:
     """Local CLI/desktop management only. Never accept an MCP-supplied host here."""
     try:
         return read_policy(project)[1].host
     except FileNotFoundError as exc:
+        if workflow:
+            return command_access.run_host(project, workflow)
         raise Error("Coordination is off for this project.") from exc
 
 
@@ -273,7 +279,12 @@ def _template(project, policy):
 
 def seal(settings, project, policy, *, resolved=None, labels=None, graph=None, approved=None):
     settings = settings.saved_grants()
-    if not settings.host_allowed(project, policy.host) or str(Path(project).resolve()) != project:
+    # None is reserved for inspecting one installed command locally. Execution
+    # always computes an additional seal for the actual directory and its grants.
+    if project is None:
+        if not graph or not policy.library or policy.mode != "commands":
+            raise Error("Choose an installed workflow.")
+    elif not settings.host_allowed(project, policy.host) or str(Path(project).resolve()) != project:
         host_label = hosts.BY_ID[policy.host].name.split(" · ")[0]
         raise Error(f"Choose a registered canonical root and grant {host_label} access.")
     routes = {}
@@ -313,7 +324,7 @@ def seal(settings, project, policy, *, resolved=None, labels=None, graph=None, a
                 raise Error(f"{pin} · Verify the Antigravity account in workflow policy before approval.")
         elif binding.keyring_account:
             raise Error(f"{pin} · Account verification requires Antigravity system sign-in.")
-        reason = item.issue or permissions.denial(scoped, project, key, item)
+        reason = item.issue or (project is not None and permissions.denial(scoped, project, key, item))
         if not item.fingerprint or reason:
             reason = reason or "Unverified account. Coordination requires a verifiable recipient."
             raise Error(f"{pin} · Could not verify the recipient or project grant. · {reason}")
@@ -334,8 +345,10 @@ def seal(settings, project, policy, *, resolved=None, labels=None, graph=None, a
         pins[pin].append(levels)
         if labels is not None:
             labels[pin] += " · Host chooses model"
-    grant = settings.policies.get(project)
-    access = grant.model_dump() if grant else [settings.projects[project], settings.access.get(project)]
+    access = None
+    if project is not None:
+        grant = settings.policies.get(project)
+        access = grant.model_dump() if grant else [settings.projects[project], settings.access.get(project)]
     return digest(
         [policy.model_dump(), project, routes, pins, access, settings.timeout_minutes, SCOPE, revision]
     )
@@ -388,11 +401,15 @@ def _run_command(settings, policy, project, run, consent, pins, *, cache=None):
     return scoped, graph
 
 
-def _access(project, host, workflow=None, *, resolved=None, approved=None):
+def _access(project, host, workflow=None, *, resolved=None, approved=None, command=None):
     if host not in hosts.BY_ID:
         raise Error("Managed coordination is off for this host and project.")
     try:
         data, policy = read_policy(project)
+    except FileNotFoundError as exc:
+        if os.path.lexists(path(project)) or not (workflow or command):
+            raise Error("Managed coordination is off for this host and project.") from exc
+        return command_access.resolve(project, host, workflow, command, resolved, approved)
     except (OSError, Error) as exc:
         raise Error("Managed coordination is off for this host and project.") from exc
     if host != policy.host:
@@ -453,9 +470,17 @@ def options(key, target, binding, default, host_levels=None):
     }
 
 
-def capabilities(project, host, phase):
-    approved = {}
-    settings, policy, consent, graph = _access(project, host, approved=approved)
+def capabilities(project, host, phase, command=None):
+    if command is None and not os.path.lexists(path(project)):
+        return command_access.available(project, host)
+    approved, pins = {}, {}
+    settings, policy, consent, graph = _access(
+        project, host, approved=approved, command=command, resolved=pins
+    )
+    if command is not None and policy.mode == "commands" and not graph:
+        policy, graph = _command(settings, policy, project, command, pins)
+    if command is not None and (not policy.library or policy.graph != command):
+        raise Error("This policy does not allow that workflow.")
     rows = []
     permitted = {}
     for name, key, scoped, step, levels in destinations(settings, policy, graph, project, phase):
@@ -508,7 +533,7 @@ def capabilities(project, host, phase):
         "parallel": policy.parallel,
         "calls": policy.calls,
         "quota": quota.summary(permitted),
-        "scope": SCOPE,
+        "scope": command_access.SCOPE if policy._source else SCOPE,
         "destinations": rows,
     }
 
@@ -701,7 +726,7 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
         ):
             raise Error("The mandatory review effort differs from the template.")
         revision = graph.revision
-    inputs = workspace.inputs(Path(project), base, phase == "review")
+    inputs = workspace.inputs(Path(project), base, phase == "review", source=policy._source)
     request = [node.model_dump(), route, phase, tasks[0].model_dump(), base, members]
     proof = ".".join(digest(x)[:32] for x in ([request, workers, follow, consent, revision], inputs))
     summary = {
@@ -720,6 +745,11 @@ def evaluate(project, host, node, route, phase, tasks, base, competing, members,
         summary["review_task"] = review.id
     if node.writes:
         summary["writes"] = node.writes
+    if policy._source:
+        summary["source"] = policy._source
+        summary["scope"] = command_access.SCOPE
+        if phase == "review" and policy._source in ("folder", "unborn"):
+            summary["review_scope"] = "Full filtered snapshot, including unchanged files."
     return settings, policy, specs, recipients, summary, consent
 
 
@@ -947,6 +977,7 @@ def submit(
                 members=members,
                 run_id=handle,
                 managed={
+                    **({"source": summary["source"]} if "source" in summary else {}),
                     "host": host,
                     "generation": generation,
                     "workflow": node.workflow_id,
@@ -1000,9 +1031,7 @@ def verify(batch, info, *, prepare=False, tree=None):
     if saved["source_sha256"] != summary["inputs"]["source_sha256"]:
         raise Error("Prepared files differ from preview.")
     if info["phase"] == "review":
-        base_tree = (
-            workspace.git(project, "rev-parse", summary["inputs"]["base"] + "^{tree}").decode().strip()
-        )
+        base_tree = workspace.review_tree(project, summary["inputs"]["base"])
         if (
             saved["base_tree"] != base_tree
             or hashlib.sha256((batch / "changes.diff").read_bytes()).hexdigest() != saved["diff_sha256"]
@@ -1018,7 +1047,7 @@ async def admitted(job, info):
 
     try:
         while not jobs._cancelled(job):
-            _, policy, stamp = access(info["project"], info["host"])
+            _, policy, stamp = access(info["project"], info["host"], info["managed"]["workflow"])
             if stamp != info["managed"]["consent"] or not matches_host(info["managed"], info["host"]):
                 raise Error("Consent changed while queued.")
             group = info["spec"]["decision"]["group"]
@@ -1077,11 +1106,11 @@ def progress(project, host, *, light=False, workflow=None, goal=None, run_id=Non
         raise Error("Choose a workflow and supply either a new goal or an existing run ID.")
     with ownership.locked(project):
         pins = {}
-        settings, policy, consent, graph = _access(project, host, resolved=pins)
+        settings, policy, consent, graph = _access(project, host, resolved=pins, command=workflow)
         journal = ownership.load(project)
         before = digest(journal)
         if workflow is not None:
-            if policy.mode == "commands":
+            if policy.mode == "commands" and not graph:
                 policy, graph = _command(settings, policy, project, workflow, pins)
             elif not policy.library or policy.graph != workflow:
                 raise Error("This policy does not allow that workflow. Review Installed commands in Policy.")
@@ -1170,6 +1199,7 @@ def progress(project, host, *, light=False, workflow=None, goal=None, run_id=Non
                     step["reason"] = "Optional and not selected"
     return {
         "template": graph.model_dump() if graph else None,
+        **({"source": policy._source, "scope": command_access.SCOPE} if policy._source else {}),
         **({"workflow_id": run_id} if run_id is not None else {}),
         "stages": stages,
         "attempts": [
@@ -1199,15 +1229,15 @@ def progress(project, host, *, light=False, workflow=None, goal=None, run_id=Non
 
 def transition(project, host, handle, generation, owner, action, useful=None):
     with ownership.locked(project):
-        pins = {}
-        settings, policy, consent, _ = _access(project, host, resolved=pins)
+        if os.path.lexists(path(project)):
+            access(project, host)
+        else:
+            command_access.available(project, host)
         journal = ownership.load(project)
         row = ownership.lookup(journal, handle, generation)
+        _, _, consent, _ = _access(project, host, row["workflow"])
         if row["owner"] != owner or row["consent"] != consent or not matches_host(row, host):
             raise Error("Wrong owner or expired consent.")
-        if policy.mode == "commands":
-            run = journal.get("commands", {}).get(row["workflow"])
-            _run_command(settings, policy, project, run, consent, pins)
         ownership.reconcile(journal)
         view = reviews.View(project, journal, row["workflow"], consent, host=host)
         if view.latest.get(row["task"]) is not row:
@@ -1276,8 +1306,8 @@ def transition(project, host, handle, generation, owner, action, useful=None):
 
 def dry_run(project, host, graph, choices, accepted):
     verified, pins = {}, {}
-    settings, policy, _, approved = _access(project, host, approved=verified, resolved=pins)
-    if policy.mode == "commands":
+    settings, policy, _, approved = _access(project, host, approved=verified, resolved=pins, command=graph.id)
+    if policy.mode == "commands" and not approved:
         policy, approved = _command(settings, policy, project, graph.id, pins)
     if not approved and any(s.models for s in graph.nodes):
         raise Error("Save and approve the template before checking model overrides.")
@@ -1355,7 +1385,7 @@ def dry_run(project, host, graph, choices, accepted):
 def review_action(project, workflow, handle, generation, *, finding=None, reason=None, host=None):
     """Local only. Authorize one replacement, never dispatch or refund a review."""
     with ownership.locked(project):
-        host = host or local_host(project)
+        host = host or local_host(project, workflow)
         _, policy, consent, graph = _access(project, host, workflow)
         journal = ownership.load(project)
         ownership.reconcile(journal)
@@ -1412,7 +1442,7 @@ def review_action(project, workflow, handle, generation, *, finding=None, reason
                     "Workflow call limit exhausted. Review the budget locally and start a new workflow."
                 )
             row["renew_for_delivery"] = mapped
-            row["renew"] = workspace.inputs(Path(project), row["inputs"]["base"], True)
+            row["renew"] = workspace.inputs(Path(project), row["inputs"]["base"], True, source=policy._source)
         ownership.save(project, journal)
         return {
             "previous": reviews.reference(row),

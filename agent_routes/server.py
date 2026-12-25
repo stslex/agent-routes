@@ -303,10 +303,12 @@ def routes_cancel(run_id: RunID, worker: Worker | None = None) -> dict:
 
 
 @server.tool(annotations=read)
-def routes_capabilities(project: str, phase: config.Phase, policy: Literal[1] = 1) -> dict:
-    """Coordination v1 only. List locally approved choices for the selected host. Never infer quota or grant access."""
+def routes_capabilities(project: str, phase: config.Phase, policy: Literal[1] = 1,
+                        workflow: config.Slug | None = None) -> dict:
+    """List locally approved choices. In commands mode pass workflow for the explicitly
+    selected installed command's destinations. Never infer quota or grant access."""
     try:
-        return coordination.capabilities(project, host, phase)
+        return coordination.capabilities(project, host, phase, workflow)
     except permissions.PlanError as exc:
         raise ManagedRefusal(str(exc)) from exc
 
@@ -315,7 +317,9 @@ def routes_capabilities(project: str, phase: config.Phase, policy: Literal[1] = 
 def routes_workflow(project: str, workflow: config.Slug | None = None,
                     goal: Annotated[str, Field(min_length=1, max_length=16000)] | None = None,
                     run_id: config.Slug | None = None) -> dict:
-    """Inspect reservations and required reviews in the current Git root.
+    """Inspect reservations and required reviews in the current project.
+    Any-project commands accept the current Git root or standalone code folder.
+    With no Git baseline, review covers the full filtered snapshot.
     For an explicitly requested installed workflow pass its command ID and goal.
     To continue pass run_id instead of goal. Use the returned workflow_id for all nodes.
     On host_paths steps the host supplies concrete paths per task before preview.

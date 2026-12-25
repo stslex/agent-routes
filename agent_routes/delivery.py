@@ -512,8 +512,8 @@ def _edited_checks(db, old, data):
 def local(project, action, data, *, host=None):
     workflow = data["workflow"]
     with ownership.locked(project):
-        active_host = coordination.local_host(project) if host is None else host
-        _, _, consent, graph = coordination._access(project, active_host, workflow)
+        active_host = coordination.local_host(project, workflow) if host is None else host
+        _, policy, consent, graph = coordination._access(project, active_host, workflow)
         db = evidence.load(project, workflow, consent)
         if action == "spec":
             return requirements.propose(project, data["path"])
@@ -554,7 +554,7 @@ def local(project, action, data, *, host=None):
             evidence.save(project, consent, db)
         journal = ownership.load(project)
         ownership.reconcile(journal)
-        view = reviews.View(project, journal, workflow, consent, host=active_host)
+        view = reviews.View(project, journal, workflow, consent, host=active_host, source=policy._source)
         result = summary(project, db, graph, view)
         if action == "decision":
             if data["proof"] != result["proof"]:

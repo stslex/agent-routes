@@ -37,6 +37,8 @@ C.Popup {
     property var accepted: []
     property var simulation: null
     property string root: ""
+    readonly property bool anyProject: root.startsWith("@workflow:")
+    readonly property bool canUseAnyProject: library.ready && !!library.current?.installed
     readonly property var nodes: document.graph.nodes
     readonly property var node: nodes[selected] || null
     readonly property var targets: Object.keys(app.cfg.targets)
@@ -288,7 +290,12 @@ C.Popup {
         policy=null; overview={}; inspection=null; simulation=null
         if(opened) refresh(true)
     }
-    onTabChanged: { report(""); if(tab>0) browsing=false; if(tab>1) refresh() }
+    onTabChanged: {
+        if(tab!==2 && anyProject) root=""
+        report(""); if(tab>0) browsing=false; if(tab>1) refresh()
+    }
+    onCanUseAnyProjectChanged: if(!canUseAnyProject && anyProject) root=""
+    onSavedIDChanged: if(anyProject && root!=="@workflow:"+savedID) root=""
     contentItem: ColumnLayout {
         spacing: 9
         WorkflowLibrary {
@@ -329,8 +336,8 @@ C.Popup {
             visible:!view.browsing && view.tab===0
             Button {
                 objectName:"workflow-install"; visible:library.ready
-                text:Skin.t(library.current?.installed ? "Copy command" : "Install command")
-                onClicked:library.current.installed ? library.copy(library.current) : library.install(library.current)
+                text:Skin.t(library.current?.needsUpdate ? "Update command" : library.current?.installed ? "Copy command" : "Install command")
+                onClicked:library.current.installed && !library.current.needsUpdate ? library.copy(library.current) : library.install(library.current)
             }
             Type {
                 visible:!library.ready
@@ -366,7 +373,9 @@ C.Popup {
             Select {
                 objectName:"workflow-access-project"
                 Layout.fillWidth:true
-                model:[Skin.t("Choose a root")].concat(Object.keys(view.app.cfg.projects).sort())
+                model:[Skin.t("Choose a root")].concat(Object.keys(view.app.cfg.projects).sort(),
+                    view.tab===2 && view.canUseAnyProject ? ["@workflow:"+view.savedID] : [])
+                label:k=>String(k).startsWith("@workflow:") ? Skin.t("Any project") : k
                 currentIndex:view.root ? model.indexOf(view.root) : 0
                 onActivated:i=>view.root=i>0 ? model[i] : ""
             }

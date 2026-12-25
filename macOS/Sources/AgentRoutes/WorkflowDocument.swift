@@ -214,6 +214,8 @@ struct WorkflowOverview: Decodable {
         let body: [String: String]
     }
     let status: String
+    let commandsBlocked: Bool?
+    let commandScope: String?
     let host: String?
     let hosts: [HostOption]?
     let policy: WorkflowPolicy

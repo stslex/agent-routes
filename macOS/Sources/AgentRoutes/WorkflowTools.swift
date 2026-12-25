@@ -38,7 +38,8 @@ extension WorkflowView {
     }
 
     @ViewBuilder private var destination: some View {
-        let options = Array(Set(targets + Array(policy.targets.keys))).sorted()
+        let candidates = anyProject ? (overview?.catalog.map(\.integration) ?? []) : targets
+        let options = Array(Set(candidates + Array(policy.targets.keys))).sorted()
         let info = overview?.catalog.first { $0.integration == recipient }
         ForEach(options, id: \.self) { key in
             let member = policy.targets[key]
@@ -110,13 +111,17 @@ extension WorkflowView {
             Stepper(ui("Preference") + " · \(member.preference)", value: binding(\.preference, 0), in: 0...100)
             effort(binding(\.mode, "inherit"), binding(\.levels, []))
         }
-        Text(ui("Create and refresh saved models under Integrations. Authorize recipients in Projects.")).foregroundStyle(.secondary)
+        if !anyProject {
+            Text(ui("Create and refresh saved models under Integrations. Authorize recipients in Projects.")).foregroundStyle(.secondary)
+        }
     }
 
     private func describe(_ value: WorkflowPolicy?) -> String {
         guard let value else { return ui("Off") }
         let scope: String
-        if value.mode == "commands" {
+        if anyProject {
+            scope = ui("Any project") + " · " + (readyWorkflow?.command ?? "")
+        } else if value.mode == "commands" {
             scope = ui("Installed commands only, including future installations. Project limits still apply.")
         } else if let graph = value.graph {
             scope = value.library != nil ? ui("Library") + " · $workflow-" + graph : ui("Project template") + " · " + graph
@@ -192,22 +197,29 @@ extension WorkflowView {
                     }
                 }
                 if policy.host.isEmpty {
-                    Text(ui("Choose one approved host for this project before reviewing changes."))
+                    Text(ui(anyProject ? "Choose one coordinating host." :
+                        "Choose one approved host for this project before reviewing changes."))
                         .foregroundStyle(.secondary)
                 } else if overview?.hosts?.first(where: { $0.id == policy.host })?.allowed == false {
                     Text(ui("Grant this host access in Projects before approving."))
                         .foregroundStyle(.secondary)
                 }
-                Picker(ui("Mode"), selection: Binding(get: { policy.mode }, set: { mode in
-                    policy.mode = mode
-                    policy.workflow = mode == "manual" ? "workflow" : nil
-                    if mode == "commands" { policy.graph = nil; policy.library = nil }
-                })) {
-                    Text(ui("Installed commands")).tag("commands")
-                    Text(ui("Manual")).tag("manual")
-                    Text(ui("Automatic for future tasks")).tag("auto")
+                if !anyProject {
+                    Picker(ui("Mode"), selection: Binding(get: { policy.mode }, set: { mode in
+                        policy.mode = mode
+                        policy.workflow = mode == "manual" ? "workflow" : nil
+                        if mode == "commands" { policy.graph = nil; policy.library = nil }
+                    })) {
+                        Text(ui("Installed commands")).tag("commands")
+                        Text(ui("Manual")).tag("manual")
+                        Text(ui("Automatic for future tasks")).tag("auto")
+                    }
                 }
-                if policy.mode == "commands" {
+                if anyProject {
+                    Text(verbatim: readyWorkflow?.command ?? "").font(.headline)
+                    Text(ui(overview?.commandScope ?? ""))
+                        .foregroundStyle(.secondary)
+                } else if policy.mode == "commands" {
                     Text(ui("Installed commands only, including future installations. Project limits still apply."))
                         .foregroundStyle(.secondary)
                 }
@@ -236,20 +248,31 @@ extension WorkflowView {
                 }
                 TextField(ui("Concurrent workers"), value: $policy.parallel, format: .number)
                 TextField(ui("Calls per workflow"), value: $policy.calls, format: .number)
-                HStack {
-                    Button(ui("Pause")) { request("pause") }
-                    Button(ui("Resume")) { request("resume") }
-                    Button(ui("Revoke"), role: .destructive) { request("revoke") }
+                if overview?.status != "off" {
+                    HStack {
+                        Button(ui("Pause")) { request("pause") }
+                        Button(ui("Resume")) { request("resume") }
+                        Button(ui("Revoke"), role: .destructive) { request("revoke") }
+                    }
+                } else if !anyProject {
+                    if overview?.commandsBlocked == true {
+                        Button(ui("Allow any-project commands again")) { request("inherit-commands") }
+                    } else {
+                        Button(ui("Block any-project commands")) { request("revoke") }
+                    }
                 }
             }
             Section(ui("Allowed routes")) {
                 checks(Array(Set(catalog.routes.keys).union(policy.routes)).sorted(), $policy.routes) { k in
-                    k + " · " + uiLabel(catalog.routes[k]?.review_policy ?? "missing")
+                    k + " · " + (catalog.routes[k]?.enabled == false ? ui("Disabled") :
+                        uiLabel(catalog.routes[k]?.review_policy ?? "missing"))
                 }
             }
             Section(ui("Recipients and limits")) { destination }
-            Section(ui("Approved recipes")) {
-                checks(Array(Set(overview?.proposals.filter { $0.active == true }.map(\.scope) ?? []).union(policy.recipes)).sorted(), $policy.recipes)
+            if !anyProject {
+                Section(ui("Approved recipes")) {
+                    checks(Array(Set(overview?.proposals.filter { $0.active == true }.map(\.scope) ?? []).union(policy.recipes)).sorted(), $policy.recipes)
+                }
             }
             HStack {
                 Button(ui("Reload")) { request("overview") }
@@ -410,7 +433,11 @@ extension WorkflowView {
                     }
                 }
             }
-            else if overview == nil { Text(ui("Choose a registered project first.")) }
+            else if overview == nil {
+                Text(ui(tab != "Policy" ? "Choose a registered project first." :
+                        readyWorkflow?.installed == true ? "Choose Any project or a registered root." :
+                        "Choose a registered root or install this workflow command to use Any project."))
+            }
             else if tab == "Policy" { policyEditor }
             else {
                 Button(ui("Reload")) { request("overview") }

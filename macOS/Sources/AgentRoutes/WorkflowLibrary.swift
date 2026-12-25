@@ -8,8 +8,10 @@ struct WorkflowLibraryItem: Decodable, Identifiable {
     let draft: Bool
     let issue: String?
     var installed: Bool
+    var needsUpdate: Bool?
 
     var command: String { "$workflow-" + id }
+    var anyProjectSelection: String? { installed && !draft ? "@workflow:" + id : nil }
     var revision: [String: Any] { ["id": id, "version": version] }
 }
 
@@ -105,6 +107,7 @@ extension WorkflowView {
             if let saved = workflow?.saved,
                let listed = libraryItems.first(where: { $0.id == saved.id && $0.version == saved.version }) {
                 workflow?.saved?.installed = listed.installed
+                workflow?.saved?.needsUpdate = listed.needsUpdate
             }
         } catch {
             guard libraryRefresh == refresh.revision, store.session == session, !Task.isCancelled else { return }
@@ -213,8 +216,8 @@ extension WorkflowView {
     }
 
     private func commandButton(_ item: WorkflowLibraryItem) -> some View {
-        Button(ui(item.installed ? "Copy command" : "Install command")) {
-            if item.installed {
+        Button(ui(item.needsUpdate == true ? "Update command" : item.installed ? "Copy command" : "Install command")) {
+            if item.installed && item.needsUpdate != true {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(item.command, forType: .string)
                 failed = false
@@ -325,6 +328,9 @@ extension WorkflowView {
             if ["Policy", "Runs", "Recipes"].contains(tab) {
                 Picker(ui("Project access"), selection: $project) {
                     Text(ui("Choose a root")).tag("")
+                    if tab == "Policy", let selector = readyWorkflow?.anyProjectSelection {
+                        Text(ui("Any project")).tag(selector)
+                    }
                     ForEach(catalog.projects.keys.sorted(), id: \.self) { Text($0) }
                 }
             } else if tab == "Graph", let item = readyWorkflow {

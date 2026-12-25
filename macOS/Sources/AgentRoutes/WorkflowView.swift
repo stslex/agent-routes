@@ -19,6 +19,7 @@ import SwiftUI
     @State var workflow: WorkflowLibraryEdit?
     @State var document = WorkflowHistory()
     @State var project = ""
+    var anyProject: Bool { project.hasPrefix("@workflow:") }
     @State var selected = ""
     @State var rename = ""
     @State var source = ""
@@ -108,6 +109,7 @@ import SwiftUI
         if project.isEmpty { return }
         let text = try await send("overview", [:], project: project, session: session)
         let updated = try JSONDecoder().decode(WorkflowOverview.self, from: Data(text.utf8))
+        guard self.project == project else { throw CancellationError() }
         delivery = nil
         overview = updated
         simulation = nil
@@ -197,6 +199,7 @@ import SwiftUI
                 case "library-install":
                     if let id = args["id"] as? String, workflow?.saved?.id == id, workflow?.saved?.version == args["version"] as? String {
                         workflow?.saved?.installed = true
+                        workflow?.saved?.needsUpdate = false
                     }
                     libraryRefresh += 1
                     output = ui("Command installed. Restart your host to use it.")
@@ -366,7 +369,13 @@ import SwiftUI
                 }
             }
         }
-        .onChange(of: tab) { _, _ in delivery = nil }
+        .onChange(of: tab) { _, next in
+            delivery = nil
+            if next != "Policy" && anyProject { project = "" }
+        }
+        .onChange(of: readyWorkflow?.anyProjectSelection) { _, selector in
+            if anyProject && selector != project { project = "" }
+        }
         .onChange(of: nodes.flatMap(\.alternatives), initial: true) { _, ids in
             InterfaceSettings.shared.assignWorkflowColors(to: ids)
         }

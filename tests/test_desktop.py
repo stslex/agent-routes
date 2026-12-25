@@ -905,6 +905,53 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(self.qml_value(editor, "document"), document)
         editor.close()
 
+    def test_any_project_approval_is_specific_to_an_installed_command(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+
+        from agent_routes import process, server, workflows
+
+        root = self.home / "sample"
+        root.mkdir()
+        (root / "notes").write_text("Example")
+        step = process.Step(
+            id="read", outcome="Open notes", acceptance="Confirm", phase="investigate", owners=["self"]
+        )
+        graph = process.Graph(version=1, id="notes", nodes=[step])
+        workflows.editor("library-save", {"name": "Notes", "graph": graph.model_dump()})
+        self.root.openWorkflow()
+        editor = self.root.findChild(QObject, "workflow-editor")
+        content = editor.property("contentItem")
+
+        def press(name):
+            QTest.qWait(40)
+            self.find_item("workflow-" + name, content).clicked.emit()
+
+        press("open-notes")
+        self.assertFalse(editor.property("canUseAnyProject"))
+        press("install")
+        press("tab-2")
+        self.assertTrue(editor.property("canUseAnyProject"))
+        self.find_item("workflow-access-project", content).activated.emit(1)
+        QTest.qWait(40)
+        self.assertTrue(editor.property("anyProject"))
+        self.assertFalse(self.find_item("workflow-mode", content).isVisible())
+        press("host-opencode")
+        press("inspect")
+        self.assertIn("$workflow-notes", self.find_item("workflow-policy-preview", content).property("text"))
+        with patch.object(server, "host", "opencode"):
+            with self.assertRaises(ValueError):
+                server.routes_workflow(str(root), "notes", goal="Read notes")
+            press("approve")
+            self.assertEqual(server.routes_workflow(str(root), "notes", goal="Read notes")["source"], "folder")
+            press("revoke")
+            with self.assertRaises(ValueError):
+                server.routes_workflow(str(root), "notes", goal="Read notes")
+        press("tab-3")
+        self.assertEqual(editor.property("root"), "")
+        self.assertFalse(config.load().projects)
+        editor.close()
+
     def test_installed_commands_require_explicit_project_consent_and_revocation_clears_plan(self):
         from PySide6.QtCore import QObject
         from PySide6.QtTest import QTest
@@ -1337,7 +1384,11 @@ class PanelTest(unittest.TestCase):
         self.panel.settings.policies[root] = config.ProjectPolicy(hosts=[])
         config.save(self.panel.settings)
         self.panel.catalogChanged.emit()
-        press("revoke")
+        self.assertTrue(self.qml_value(editor, "overview")["commandsBlocked"])
+        press("inherit-commands")
+        self.assertFalse(self.qml_value(editor, "overview")["commandsBlocked"])
+        press("block-commands")
+        self.assertTrue(self.qml_value(editor, "overview")["commandsBlocked"])
         self.assertEqual(self.qml_value(editor, "policy")["host"], "")
         press("inspect")
         self.assertIn("Choose one coordinating host", editor.property("feedback"))

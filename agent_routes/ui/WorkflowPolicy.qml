@@ -10,7 +10,8 @@ RowLayout {
     property string target: ""
     readonly property var binding: policy?.targets[target] || null
     readonly property var info: view.overview.catalog?.find(t=>t.integration===target)
-    readonly property var destinations: Array.from(new Set(view.targets.concat(Object.keys(policy?.targets || {}))))
+    readonly property var destinations: Array.from(new Set((view.anyProject ?
+        (view.overview.catalog || []).map(r=>r.integration) : view.targets).concat(Object.keys(policy?.targets || {}))))
     function update(key,value) {
         const d=view.clone(policy)
         d[key]=value
@@ -46,6 +47,7 @@ RowLayout {
             Skin.t("Host") + " · " + (page.view.hostName(value.host) || Skin.t("None")),
             [Skin.label(value.mode), value.workflow, Skin.label(value.native)].filter(Boolean).join(" · "),
             Skin.t("Simultaneous workers") + " · " + value.parallel + "     " + Skin.t("Calls per workflow") + " · " + value.calls,
+            view.anyProject ? Skin.t("Any project")+" · $workflow-"+view.savedID :
             value.mode==="commands" ? Skin.t("Installed commands only, including future installations. Project limits still apply.") :
             value.library ? Skin.t("Library")+" · $workflow-"+value.graph :
                 value.graph ? Skin.t("Project template")+" · "+value.graph : Skin.t("Any valid plan"),
@@ -98,7 +100,11 @@ RowLayout {
         signal changed(int value)
         onTextEdited:changed(acceptableInput ? Number(text) : 0)
     }
-    WorkNote { visible:!page.policy; text:Skin.t("Choose a registered project first.") }
+    WorkNote {
+        visible:!page.policy
+        text:Skin.t(page.view.canUseAnyProject ? "Choose Any project or a registered root." :
+            "Choose a registered root or install this workflow command to use Any project.")
+    }
     C.ScrollView {
         id:left
         visible:!!page.policy; clip:true; contentWidth:availableWidth
@@ -121,13 +127,15 @@ RowLayout {
             }
             WorkNote {
                 visible:!page.policy?.host
-                text:Skin.t("Choose one approved host for this project before reviewing changes.")
+                text:Skin.t(page.view.anyProject ? "Choose one coordinating host." :
+                    "Choose one approved host for this project before reviewing changes.")
             }
             WorkNote {
                 visible:!!page.policy?.host && !!(page.view.overview.hosts || []).find(h=>h.id===page.policy.host && !h.allowed)
                 text:Skin.t("Grant this host access in Projects before approving.")
             }
             WorkChecks {
+                visible:!page.view.anyProject
                 objectName:"workflow-mode"; label:k=>Skin.label(k); options:["commands","manual","auto"]; values:[page.policy?.mode]
                 onPicked:k=>{ if(k!==page.policy.mode) page.update("mode",k) }
             }
@@ -140,7 +148,8 @@ RowLayout {
                     onTextEdited:page.update("workflow",text)
                 }
             }
-            WorkNote {text:Skin.t(page.policy?.mode==="commands" ? "Installed commands only, including future installations. Project limits still apply." :
+            WorkNote {text:page.view.anyProject ? "$workflow-"+page.view.savedID+" · "+Skin.t(page.view.overview.commandScope || "") :
+                Skin.t(page.policy?.mode==="commands" ? "Installed commands only, including future installations. Project limits still apply." :
                 page.policy?.mode==="auto" ? "Future tasks for this root and the selected host until paused or revoked." : "Use a new run ID for a different task. The workflow command stays the same.")}
             WorkChecks {
                 objectName:"workflow-native"
@@ -158,19 +167,34 @@ RowLayout {
             WorkChecks {
                 options:Array.from(new Set(Object.keys(page.view.app.cfg.routes).concat(values)))
                 values:page.policy?.routes || []
-                label:k=>k+" · "+Skin.label(page.view.app.cfg.routes[k]?.review_policy || "missing")
+                label:k=>k+" · "+(page.view.app.cfg.routes[k]?.enabled===false ?
+                    Skin.t("Disabled") : Skin.label(page.view.app.cfg.routes[k]?.review_policy || "missing"))
                 onPicked:k=>page.update("routes",page.view.toggle(values,k))
             }
-            WorkNote { text:Skin.t("Approved project recipes") }
+            WorkNote { visible:!page.view.anyProject; text:Skin.t("Approved project recipes") }
             WorkChecks {
+                visible:!page.view.anyProject
                 values:page.policy?.recipes || []
                 options:Array.from(new Set((page.view.overview.proposals || []).filter(r=>r.active).map(r=>r.scope).concat(values)))
                 onPicked:k=>page.update("recipes",page.view.toggle(values,k))
             }
             RowLayout {
+                visible:page.view.overview.status!=="off"
                 Button { text:Skin.t("Pause"); onClicked:page.control("pause") }
                 Button { text:Skin.t("Resume"); onClicked:page.control("resume") }
                 Button { objectName:"workflow-revoke"; text:Skin.t("Revoke"); danger:true; onClicked:page.control("revoke") }
+            }
+            Button {
+                objectName:"workflow-block-commands"
+                visible:!page.view.anyProject && !page.view.overview.commandsBlocked && page.view.overview.status==="off"
+                text:Skin.t("Block any-project commands")
+                onClicked:page.control("revoke")
+            }
+            Button {
+                objectName:"workflow-inherit-commands"
+                visible:!!page.view.overview.commandsBlocked && page.view.overview.status==="off"
+                text:Skin.t("Allow any-project commands again")
+                onClicked:page.control("inherit-commands")
             }
         }
     }
@@ -217,7 +241,7 @@ RowLayout {
                     RowLayout {
                         Button {text:Skin.t("+ Integration"); onClicked:page.view.editSettings("targets","")}
                         Button {text:Skin.t("Edit defaults"); enabled:!!page.info; onClicked:page.view.editSettings("targets",page.target)}
-                        Button {text:Skin.t("Grants"); onClicked:page.view.editSettings("projects",page.view.root)}
+                        Button {visible:!page.view.anyProject; text:Skin.t("Grants"); onClicked:page.view.editSettings("projects",page.view.root)}
                     }
                     Button {
                         objectName:"workflow-include"; visible:!!page.target

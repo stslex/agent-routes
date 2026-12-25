@@ -259,9 +259,12 @@ def resolve(project, handle, generation, action, *, expected_host=None):
 
             try:
                 saved, policy = coordination.read_policy(project)
-            except FileNotFoundError as exc:
-                raise Error("Coordination is off for this project.") from exc
-            saved_consent = permissions.digest({**saved, "paused": False})
+            except FileNotFoundError:
+                _, policy, saved_consent = coordination.access(
+                    project, expected_host or row.get("host", "codex"), row["workflow"]
+                )
+            else:
+                saved_consent = permissions.digest({**saved, "paused": False})
             if row["consent"] != saved_consent or not matches_host(row, policy.host):
                 raise Error("Cannot approve retry for an attempt from a previous host or consent.")
             row["retry_approved"] = True

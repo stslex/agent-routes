@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unicodedata
 from functools import cache
 from pathlib import Path
@@ -190,6 +191,24 @@ def source_kind(project):
     return "folder"
 
 
+def command_source(project):
+    """Only explicit any-project commands can use a standalone snapshot."""
+    kind = source_kind(project)
+    if kind == "git":
+        try:
+            git(project, "rev-parse", "--verify", "HEAD^{commit}")
+        except ValueError:
+            # A new repository has a symbolic HEAD but no commits. Do not
+            # silently switch a damaged checkout to a full-tree review.
+            ref = git(project, "symbolic-ref", "-q", "HEAD").strip()
+            if not ref.startswith(b"refs/heads/") or git(project, "rev-list", "--all", "--max-count=1").strip():
+                raise ValueError("Check the Git repository and current branch.") from None
+            return "unborn"
+    if kind not in ("git", "folder"):
+        raise ValueError("Select the Git repository root")
+    return kind
+
+
 def _index_repo(root):
     repo = root / "index.git"
     if not repo.exists():
@@ -197,24 +216,47 @@ def _index_repo(root):
     return str(repo)
 
 
+@cache
+def _empty_tree():
+    # The per-run index is removed before the host accepts a review. Recreate
+    # its empty base using the same private repository format, outside the project.
+    with tempfile.TemporaryDirectory() as tmp:
+        return git(tmp, "mktree", data=b"", env={"GIT_DIR": _index_repo(Path(tmp))}).decode().strip()
+
+
+def review_tree(project, base):
+    if base == FULL_REVIEW:
+        return _empty_tree()
+    return git(project, "rev-parse", "--verify", "--end-of-options", base + "^{tree}").decode().strip()
+
+
+def listed_files(project, *, source="git", paths=(), index_root=None):
+    """Share ignore rules across preview, snapshot and integration checks."""
+    args = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]
+    if paths:
+        args.extend(["--", *(":(literal)" + path for path in paths)])
+    if source == "folder":
+        if index_root is None:
+            with tempfile.TemporaryDirectory() as tmp:
+                return listed_files(project, source=source, paths=paths, index_root=Path(tmp))
+        env = {"GIT_DIR": _index_repo(index_root), "GIT_WORK_TREE": str(project)}
+        return set(split(git(project, *args, env=env)))
+    return set(split(git(project, *args)))
+
+
 def snapshot(project: Path | None, dest: Path, *, source="git"):
     dest.mkdir()
     if source == "prompt":
         return
-    env = None
-    if source == "folder":
-        # A private index honors nested .gitignore files and skips embedded
-        # repositories without initializing or writing to the selected folder.
-        env = {"GIT_DIR": _index_repo(dest.parent), "GIT_WORK_TREE": str(project)}
-    elif source == "git":
+    if source == "git":
         if Path(os.fsdecode(git(project, "rev-parse", "--show-toplevel")).strip()).resolve() != project:
             raise ValueError("Select the Git repository root")
-    elif source != "subfolder":
+    elif source not in ("subfolder", "folder"):
         raise ValueError("Unknown snapshot source.")
     # From a subfolder Git lists only that subtree and honors ancestor exclusions.
-    names = git(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z", env=env)
+    names = listed_files(project, source=source, index_root=dest.parent)
     in_store = _store_filter(project)
-    for name in set(names.decode().split("\0")):
+    for name in names:
         if not safe(name):
             continue
         src = project / name
@@ -265,11 +307,7 @@ def prepare(batch, project, review_base, *, source="git"):
         if source != "git" or review_base == FULL_REVIEW:
             base_tree = git(batch, "mktree", data=b"", env=env).decode().strip()
         else:
-            base_tree = (
-                git(project, "rev-parse", "--verify", "--end-of-options", review_base + "^{tree}")
-                .decode()
-                .strip()
-            )
+            base_tree = review_tree(project, review_base)
             env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = (
                 git(project, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
             )
@@ -341,10 +379,22 @@ def _raw(tree, names, digest=None):
     return digest.hexdigest()
 
 
-def inputs(project, base="HEAD", review=False, *, tree=None):
+def inputs(project, base="HEAD", review=False, *, tree=None, source=None):
     """Fingerprint exactly what snapshot can copy, without staging or running filters."""
     from .permissions import PlanError
 
+    source = source or (tree or {}).get("source")
+    if source in ("folder", "unborn"):
+        if base not in ("HEAD", FULL_REVIEW):
+            raise PlanError("This project has no Git base. Review the filtered snapshot.")
+        if command_source(str(project)) != source:
+            raise PlanError("Project source changed. Preview again.")
+        if tree:
+            return tree
+        # Match snapshot() including nested ignore rules, without copying files
+        # or creating Git metadata in the selected directory.
+        names = listed_files(project, source=source)
+        return {**_fingerprint(project, names), "head": FULL_REVIEW, "base": FULL_REVIEW, "source": source}
     try:
         root = Path(os.fsdecode(git(project, "rev-parse", "--show-toplevel").removesuffix(b"\n"))).resolve()
     except (OSError, ValueError) as exc:
@@ -361,10 +411,14 @@ def inputs(project, base="HEAD", review=False, *, tree=None):
         ).decode().strip()
     except ValueError as exc:
         raise PlanError("The Git base does not resolve to a commit. Check the branch or commit ID.") from exc
-    names = set(split(git(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z")))
+    names = listed_files(project)
     if review:
         # A symlink replacing a deleted base file also changes diff inclusion.
         names.update(split(git(project, "ls-tree", "-r", "--name-only", "-z", commit)))
+    return {"head": head, "base": commit, **_fingerprint(project, names, tree)}
+
+
+def _fingerprint(project, names, tree=None):
     files = []
     skipped = hashlib.sha256()
     in_store = _store_filter(project)
@@ -378,7 +432,7 @@ def inputs(project, base="HEAD", review=False, *, tree=None):
             kind = ("link" if path.is_symlink() or path.resolve() != path else
                     "directory" if path.is_dir() else "other" if path.exists() else "missing")
             skipped.update(name.encode() + b"\0" + kind.encode() + b"\0")
-    return {"head": head, "base": commit, "source_sha256": tree["source_sha256"] if tree else _raw(project, files), "exclusions": skipped.hexdigest()}
+    return {"source_sha256": tree["source_sha256"] if tree else _raw(project, files), "exclusions": skipped.hexdigest()}
 
 
 def _store_filter(project):

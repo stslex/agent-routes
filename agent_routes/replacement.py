@@ -129,7 +129,7 @@ def _plan(project, journal, view, row, policy, settings, graph, host):
     ):
         raise PlanError("Choose an accepted managed patch.")
     pairs = integration.load(project, row)
-    current = integration.current(project, pairs)
+    current = integration.current(project, pairs, source=policy._source)
     if integration.preserved(pairs, current):
         raise PlanError(
             "No replacement needed. Keep the integrated patch and refresh its evidence."
@@ -242,7 +242,7 @@ def _plan(project, journal, view, row, policy, settings, graph, host):
 def local(project, data, *, accept, host=None):
     workflow = data["workflow"]
     with ownership.locked(project):
-        host = host or coordination.local_host(project)
+        host = host or coordination.local_host(project, workflow)
         settings, policy, consent, graph = coordination._access(project, host, workflow)
         journal = ownership.load(project)
         ownership.reconcile(journal)
@@ -277,7 +277,7 @@ def local(project, data, *, accept, host=None):
             or coordination.access(project, host, workflow)[2] != consent
         ):
             raise PlanError("Replacement changed. Inspect a fresh preview-replacement.")
-        live = integration.current(project, integration.load(project, row))
+        live = integration.current(project, integration.load(project, row), source=policy._source)
         if any(live[path] != current for path, (_, current) in pairs.items()):
             raise PlanError("Replacement changed. Inspect a fresh preview-replacement.")
         successor = {

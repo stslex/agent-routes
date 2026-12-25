@@ -87,8 +87,8 @@ def execute(project, spec, argv, *, imported=False, host=None):
     request = digest([spec.model_dump(), argv, imported])
     key = spec.request_id or uuid.uuid4().hex
     with ownership.locked(project):
-        host = host or coordination.local_host(project)
-        _, _, consent, graph = coordination._access(project, host, spec.workflow)
+        host = host or coordination.local_host(project, spec.workflow)
+        _, policy, consent, graph = coordination._access(project, host, spec.workflow)
         db = load(project, spec.workflow, consent)
         for previous in db["checks"]:
             if previous["id"] == key:
@@ -137,7 +137,7 @@ def execute(project, spec, argv, *, imported=False, host=None):
         if paths:
             lock = (ownership.folder(project) / "host-reports.lock").open("a")
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        row["tree"] = workspace.inputs(Path(project))
+        row["tree"] = workspace.inputs(Path(project), source=policy._source)
         row["external"] = extra(project, spec.inputs, spec.env)
         before = {} if imported else test_reports.collect(project, paths)[0]
         if not imported:
@@ -149,7 +149,7 @@ def execute(project, spec, argv, *, imported=False, host=None):
                 stderr=subprocess.DEVNULL,
                 check=False,
             ).returncode
-        row["after"] = workspace.inputs(Path(project))
+        row["after"] = workspace.inputs(Path(project), source=policy._source)
         row["external_after"] = extra(project, spec.inputs, spec.env)
         if imported:
             row["state"] = "unverified"
