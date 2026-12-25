@@ -28,15 +28,18 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
-      - name: Test shared engine and isolation
+      - name: Test shared engine
         run: |
           test "$(uname -m)" = arm64
           export MACOSX_DEPLOYMENT_TARGET=26.0
           rustup default stable
           cargo test --workspace --locked
           cargo build --locked
-          AR_ISOLATION_TEST=1 python3 -B tests/contracts/test_engine.py
-          swift test --package-path desktop/macOS
+      - name: Test macOS isolation with offline providers
+        run: AR_ISOLATION_TEST=1 python3 -B tests/contracts/test_engine.py -v
+      - name: Test SwiftUI client
+        if: ${{ !cancelled() }}
+        run: swift test --package-path desktop/macOS
       - name: Build and verify the app
         env:
           MACOS_CERTIFICATE: ${{ github.event_name == 'push' && secrets.MACOS_CERTIFICATE || '' }}

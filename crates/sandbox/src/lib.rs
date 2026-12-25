@@ -164,9 +164,10 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
  (allow mach-lookup (global-name "com.apple.system.logger"))
  (allow process-exec (literal (param "EXE")) (subpath "/usr/bin") (subpath "/bin"))
  (allow file-read-metadata)
- (allow file-read* (literal (param "EXE")) (subpath (param "WORK")) (subpath (param "PRIVATE"))
+ (allow file-read* (literal "/") (literal (param "EXE")) (subpath (param "WORK")) (subpath (param "PRIVATE"))
  (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/usr/bin") (subpath "/bin") (subpath "/dev") (subpath "/private/etc/ssl") (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/etc/localtime") (subpath "/private/var/db/timezone"))
  (allow file-write* (subpath (param "PRIVATE")) (literal "/dev/null"))
+ (allow file-ioctl (literal "/dev/null"))
  "#,
     );
     for (k, v) in [("PRIVATE", l.home), ("WORK", l.work), ("EXE", l.exe)] {
