@@ -1,0 +1,351 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+RowLayout {
+    id: lib
+    required property var app
+    required property string group
+    readonly property bool routes: group === "routes"
+    readonly property bool graphs: group === "workflows"
+    readonly property var entries: app.cfg[group]
+    readonly property var keys: Object.keys(entries).filter(k => (k + " " + entries[k].name).toLowerCase().includes(app.search))
+    property string original: ""
+    property string key: ""
+    property var draft: null
+    property string revision
+    property bool saving: false
+    property bool dirty: false
+    property string nextKey: ""
+    property var undo: []
+    property var redo: []
+    property var kinds: ["codex", "hermes", "opencode", "zai", "agy"]
+    function edit(k) {
+        if (dirty) {
+            nextKey = k;
+            discard.open();
+            return;
+        }
+        original = k;
+        key = k;
+        revision = app.revision;
+        undo = [];
+        redo = [];
+        draft = k ? JSON.parse(JSON.stringify(entries[k])) : routes ? {
+            enabled: true,
+            participants: []
+        } : graphs ? {
+            key: app.uuid(),
+            graph: {
+                kind: "workflow",
+                nodes: [],
+                workflows: []
+            },
+            layout: {},
+            installed: false
+        } : {
+            kind: "codex",
+            proxy: "default"
+        };
+    }
+    function change(k, v) {
+        if (!draft || draft[k] === v)
+            return;
+        changeFields({
+            [k]: v
+        });
+    }
+    function changeFields(values) {
+        if (graphs) {
+            undo = undo.slice(-49).concat([draft]);
+            redo = [];
+        }
+        draft = Object.assign({}, draft, values);
+        dirty = true;
+    }
+    function send(remove) {
+        saving = true;
+        app.call("save", {
+            group: group,
+            key: remove ? original : key,
+            original: original,
+            new: !original,
+            delete: remove,
+            value: draft,
+            revision: revision
+        });
+    }
+    onEntriesChanged: if (entries && !dirty && !saving && app.loaded) {
+        if (original && entries[original])
+            edit(original);
+        else if (!draft && keys.length)
+            edit(keys[0]);
+    }
+    Connections {
+        target: lib.app
+        function onLoadedChanged() {
+            if (!lib.draft && lib.keys.length)
+                lib.edit(lib.keys[0]);
+        }
+    }
+    Connections {
+        target: native
+        function onReply(tag, data, message) {
+            if (tag === "save" && lib.saving) {
+                lib.saving = false;
+                if (!message) {
+                    lib.dirty = false;
+                    Qt.callLater(() => {
+                        lib.draft = null;
+                        let k = lib.entries[lib.key] ? lib.key : lib.keys[0];
+                        if (k)
+                            lib.edit(k);
+                    });
+                }
+            }
+        }
+    }
+    Dialog {
+        id: discard
+        title: app.t("Discard changes?", "Отменить изменения?")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        onAccepted: {
+            lib.dirty = false;
+            lib.edit(lib.nextKey);
+        }
+    }
+    Dialog {
+        id: remove
+        title: app.t("Delete", "Удалить") + " " + lib.original + "?"
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        onAccepted: lib.send(true)
+    }
+    spacing: 0
+    ColumnLayout {
+        Layout.preferredWidth: Math.min(295, lib.width * .28)
+        Layout.maximumWidth: Layout.preferredWidth
+        Layout.fillHeight: true
+        Layout.margins: 12
+        Button {
+            text: "+   " + app.t("New", "Создать")
+            Layout.fillWidth: true
+            onClicked: lib.edit("")
+        }
+        ListView {
+            Layout.fillHeight: true
+            Layout.fillWidth: true
+            model: lib.keys
+            clip: true
+            spacing: 4
+            delegate: ItemDelegate {
+                required property string modelData
+                property var entry: lib.entries[modelData] || ({})
+                width: ListView.view.width
+                height: 64
+                onClicked: lib.edit(modelData)
+                background: Rectangle {
+                    radius: 10
+                    color: lib.original === modelData ? app.chosen : app.group
+                }
+                contentItem: ColumnLayout {
+                    Label {
+                        Layout.fillWidth: true
+                        font.bold: true
+                        elide: Text.ElideRight
+                        text: entry.name || modelData
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        color: app.quiet
+                        elide: Text.ElideRight
+                        text: (entry.kind ? entry.kind + "  ·  " : "$") + (entry.conflict_name || modelData)
+                    }
+                }
+            }
+        }
+    }
+    Rectangle {
+        implicitWidth: 1
+        Layout.fillHeight: true
+        color: app.line
+    }
+    ColumnLayout {
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        Layout.margins: 16
+        Label {
+            visible: !lib.draft
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            text: app.t("Create your first entry", "Создайте первую запись")
+            color: app.quiet
+        }
+        RowLayout {
+            visible: !!lib.draft
+            Label {
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                font.bold: true
+                font.pixelSize: 20
+                text: lib.draft?.name || lib.key || app.t("New", "Новая запись")
+            }
+            ToolButton {
+                visible: !!lib.original
+                text: app.t("Delete", "Удалить")
+                onClicked: remove.open()
+            }
+            ToolButton {
+                visible: lib.dirty
+                text: app.t("Reset", "Сброс")
+                onClicked: {
+                    lib.dirty = false;
+                    lib.edit(lib.original);
+                }
+            }
+            Button {
+                highlighted: true
+                text: app.t("Save", "Сохранить")
+                enabled: lib.dirty && !lib.saving && !!lib.key
+                onClicked: lib.send(false)
+            }
+        }
+        ScrollView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: availableWidth
+            clip: true
+            ColumnLayout {
+                visible: !!lib.draft
+                width: parent.width - 12
+                spacing: 10
+                RowLayout {
+                    TextField {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        text: lib.key
+                        placeholderText: "ID"
+                        onTextEdited: {
+                            lib.key = text;
+                            lib.dirty = true;
+                        }
+                    }
+                    TextField {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        text: lib.draft?.name || ""
+                        placeholderText: app.t("Name", "Название")
+                        onTextEdited: lib.change("name", text)
+                    }
+                }
+                Loader {
+                    Layout.fillWidth: true
+                    active: !!lib.draft
+                    sourceComponent: lib.graphs ? graph : lib.routes ? team : connection
+                }
+                Item {
+                    implicitHeight: 14
+                }
+            }
+        }
+    }
+    Component {
+        id: graph
+        Workflow {
+            app: lib.app
+            editor: lib
+        }
+    }
+    Component {
+        id: team
+        ColumnLayout {
+            CheckBox {
+                text: app.t("Enabled", "Включён")
+                checked: !!lib.draft?.enabled
+                onClicked: lib.change("enabled", checked)
+            }
+            RowLayout {
+                Label {
+                    text: app.t("Parallel limit", "Параллельно")
+                }
+                SpinBox {
+                    from: 0
+                    to: 100
+                    value: lib.draft?.limit || 0
+                    onValueModified: lib.change("limit", value || null)
+                }
+                Label {
+                    text: app.t("0 · lead decides", "0 · решает ведущий")
+                    color: app.quiet
+                }
+            }
+            RowLayout {
+                Label {
+                    text: app.t("Call limit", "Лимит вызовов")
+                }
+                SpinBox {
+                    from: 0
+                    to: 10000
+                    value: lib.draft?.calls || 0
+                    onValueModified: lib.change("calls", value || null)
+                }
+            }
+            TextField {
+                Layout.fillWidth: true
+                text: lib.draft?.public_instructions || ""
+                placeholderText: app.t("Shared instructions", "Общие инструкции")
+                onTextEdited: lib.change("public_instructions", text)
+            }
+            Participants {
+                Layout.fillWidth: true
+                app: lib.app
+                rows: lib.draft?.participants || []
+                onEdited: result => lib.change("participants", result)
+            }
+        }
+    }
+    Component {
+        id: connection
+        ColumnLayout {
+            ComboBox {
+                Layout.fillWidth: true
+                model: lib.kinds
+                currentIndex: model.indexOf(lib.draft?.kind)
+                onActivated: {
+                    lib.change("kind", currentText);
+                    lib.change("google_login", false);
+                    lib.change("codex_login", false);
+                }
+            }
+            TextField {
+                visible: lib.draft?.kind === "hermes"
+                Layout.fillWidth: true
+                placeholderText: app.t("Hermes profile", "Профиль Hermes")
+                text: lib.draft?.profile || ""
+                onTextEdited: lib.change("profile", text)
+            }
+            CheckBox {
+                visible: lib.draft?.kind === "hermes"
+                text: app.t("Use Codex login", "Вход через Codex")
+                checked: !!lib.draft?.codex_login
+                onClicked: lib.change("codex_login", checked)
+            }
+            TextField {
+                Layout.fillWidth: true
+                text: lib.draft?.proxy || ""
+                placeholderText: app.t("Proxy name", "Имя прокси")
+                onTextEdited: lib.change("proxy", text)
+            }
+            Button {
+                text: app.t("Available models", "Доступные модели")
+                enabled: !!lib.original && !lib.dirty
+                onClicked: app.call("models", {
+                    key: lib.key
+                })
+            }
+        }
+    }
+}

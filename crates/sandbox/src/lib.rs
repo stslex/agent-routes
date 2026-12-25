@@ -1,0 +1,283 @@
+//! OS boundaries. There is deliberately no unconfined worker mode.
+use anyhow::{Context, Result, ensure};
+use ar_core::Map;
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::Command,
+};
+pub fn which(name: &str) -> Result<PathBuf> {
+    ensure!(!name.contains('/'), "binary name required");
+    let p = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(name))
+        .find(|p| p.is_file());
+    #[cfg(target_os = "macos")]
+    let p = p.or_else(|| {
+        (name == "codex")
+            .then(|| PathBuf::from("/Applications/Codex.app/Contents/Resources/codex"))
+            .filter(|p| p.is_file())
+    });
+    p.with_context(|| format!("{name} unavailable"))
+}
+pub struct Launch<'a> {
+    pub home: &'a Path,
+    pub work: &'a Path,
+    pub exe: &'a Path,
+    pub args: Vec<String>,
+    pub env: Map<String>,
+    pub edit: bool,
+    pub relay: Option<&'a Path>,
+    pub port: Option<u16>,
+    pub skills: Option<&'a Path>,
+    pub keyring: Option<&'a Path>,
+    pub google_login: bool,
+}
+pub fn preflight() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        which("bwrap")?;
+    }
+    #[cfg(target_os = "macos")]
+    ensure!(
+        Path::new("/usr/bin/sandbox-exec").is_file(),
+        "sandbox-exec unavailable"
+    );
+    Ok(())
+}
+#[cfg(target_os = "linux")]
+pub fn command(l: Launch<'_>) -> Result<Command> {
+    let mut c = Command::new(which("bwrap")?);
+    c.env_clear().args([
+        "--unshare-all",
+        "--die-with-parent",
+        "--new-session",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+        "--tmpfs",
+        "/home",
+        "--dir",
+        "/run/user",
+        "--setenv",
+        "XDG_RUNTIME_DIR",
+        "/run/user",
+        "--setenv",
+        "HOME",
+        "/home/worker",
+        "--setenv",
+        "LANG",
+        "C.UTF-8",
+        "--setenv",
+        "USER",
+        "worker",
+    ]);
+    for dir in ["/nix/store", "/usr", "/bin", "/lib", "/lib64"] {
+        if Path::new(dir).is_dir() {
+            c.args(["--ro-bind", dir, dir]);
+        }
+    }
+    let mut path = vec!["/usr/bin".to_string(), "/bin".to_string()];
+    for name in ["git", "bash", "env", "ls", "grep", "sed", "socat"] {
+        if let Ok(p) = which(name) {
+            path.push(p.canonicalize()?.parent().unwrap().display().to_string())
+        }
+    }
+    c.args(["--setenv", "PATH", &path.join(":"), "--bind"])
+        .arg(l.home)
+        .arg("/home/worker")
+        .arg(if l.edit { "--bind" } else { "--ro-bind" })
+        .arg(l.work)
+        .args(["/project", "--chdir", "/project"]);
+    for (k, v) in l.env {
+        c.args(["--setenv", &k, &v]);
+    }
+    if let Some(skills) = l.skills {
+        c.arg("--ro-bind")
+            .arg(skills)
+            .arg("/home/worker/.hermes/profiles/work/skills");
+    }
+    if let Some(keyring) = l.keyring {
+        c.arg("--ro-bind").arg(keyring).args([
+            "/keyring",
+            "--setenv",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "unix:path=/keyring",
+        ]);
+    }
+    let auth = l.home.join(".codex/auth.json");
+    if auth.exists() {
+        c.arg("--ro-bind")
+            .arg(auth)
+            .arg("/home/worker/.codex/auth.json");
+    }
+    let exe = l.exe.canonicalize()?;
+    // Single-file clients outside system paths get just their executable, never its parent.
+    let bin = if ["/usr", "/bin", "/nix/store"]
+        .iter()
+        .any(|d| exe.starts_with(d))
+    {
+        exe
+    } else {
+        c.arg("--ro-bind").arg(exe).arg("/client");
+        PathBuf::from("/client")
+    };
+    if let Some(sock) = l.relay {
+        which("socat")?;
+        c.arg("--ro-bind").arg(sock).args(["/model.sock","--","bash","-c","socat TCP-LISTEN:5147,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/model.sock & exec \"$@\"","worker"]);
+    } else {
+        c.arg("--share-net");
+        for file in [
+            "/etc/resolv.conf",
+            "/etc/hosts",
+            "/etc/ssl/certs",
+            "/etc/nsswitch.conf",
+        ] {
+            if Path::new(file).exists() {
+                c.args(["--ro-bind", file, file]);
+            }
+        }
+        c.arg("--");
+    }
+    c.arg(bin).args(l.args);
+    Ok(c)
+}
+#[cfg(target_os = "macos")]
+pub fn command(l: Launch<'_>) -> Result<Command> {
+    use std::os::unix::process::CommandExt;
+    preflight()?;
+    let mut c = Command::new(env::current_exe()?);
+    c.arg("_guard")
+        .arg("/usr/bin/sandbox-exec")
+        .env_clear()
+        .env("HOME", l.home)
+        .env("TMPDIR", l.home)
+        .env("PATH", "/usr/bin:/bin")
+        .envs(l.env);
+    let mut profile = String::from(
+        r#"(version 1)
+ (deny default)
+ (allow process-fork sysctl-read)
+ (allow mach-lookup (global-name "com.apple.system.logger"))
+ (allow process-exec (literal (param "EXE")) (subpath "/usr/bin") (subpath "/bin"))
+ (allow file-read-metadata)
+ (allow file-read* (literal (param "EXE")) (subpath (param "WORK")) (subpath (param "PRIVATE"))
+ (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/usr/bin") (subpath "/bin") (subpath "/dev") (subpath "/private/etc/ssl") (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/etc/localtime") (subpath "/private/var/db/timezone"))
+ (allow file-write* (subpath (param "PRIVATE")) (literal "/dev/null"))
+ "#,
+    );
+    for (k, v) in [("PRIVATE", l.home), ("WORK", l.work), ("EXE", l.exe)] {
+        c.arg(format!("-D{k}={}", v.canonicalize()?.display()));
+    }
+    if l.google_login {
+        let status=Command::new("/usr/bin/codesign").args(["--verify","--strict",r#"-R=anchor apple generic and certificate leaf[subject.OU] = EQHXZ8M8AV and identifier "cli""#])
+            .arg(l.exe).output()?;
+        ensure!(
+            status.status.success(),
+            "Google login requires a signed Antigravity client"
+        );
+        let account = ar_core::home();
+        c.env("HOME", &account);
+        for (k, name) in [
+            (
+                "SCOPE",
+                "Library/Application Support/Antigravity/credential-user-scope",
+            ),
+            ("LOGIN", "Library/Keychains/login.keychain-db"),
+        ] {
+            let p = account.join(name);
+            ensure!(
+                p.is_file() && p.canonicalize()? == p,
+                "verify Antigravity login"
+            );
+            c.arg(format!("-D{k}={}", p.display()));
+        }
+        profile.push_str(
+            r#"
+        (allow file-read* (literal (param "SCOPE")))
+        (with-filter (process-path "/usr/bin/security")
+         (allow mach-lookup (global-name "com.apple.SecurityServer"))
+         (allow file-read* (literal (param "LOGIN"))))
+        "#,
+        )
+    }
+    if l.args.first().is_some_and(|s| s == "acp") {
+        profile.push_str(r#"(allow network-bind network-inbound (local tcp "localhost:*"))"#);
+    }
+    if l.port.is_none() {
+        profile.push_str(r#"
+        (allow file-read* (subpath "/Library/Keychains/System.keychain") (subpath "/Library/Security"))
+        (allow mach-lookup (global-name "com.apple.trustd.agent") (global-name "com.apple.trustd")
+          (global-name "com.apple.dnssd.service") (global-name "com.apple.SystemConfiguration.configd"))
+        "#)
+    }
+    if l.edit {
+        profile.push_str("(allow file-write* (subpath (param \"WORK\")))\n")
+    }
+    if let Some(p) = l.skills {
+        profile.push_str("(allow file-read* (subpath (param \"SKILLS\")))\n");
+        c.arg(format!("-DSKILLS={}", p.display()));
+    }
+    if let Some(p) = l.port {
+        profile.push_str(&format!(
+            "(allow network-outbound (remote tcp \"localhost:{p}\"))"
+        ))
+    } else {
+        profile.push_str("(allow network-outbound (remote tcp \"*:443\") (literal \"/private/var/run/mDNSResponder\"))")
+    }
+    c.arg("-p")
+        .arg(profile)
+        .arg(l.exe)
+        .args(l.args)
+        .current_dir(l.work)
+        .process_group(0);
+    Ok(c)
+}
+#[cfg(target_os = "macos")]
+pub fn guard(args: Vec<String>) -> Result<()> {
+    use std::time::Duration;
+    ensure!(
+        args.first().is_some_and(|a| a == "/usr/bin/sandbox-exec"),
+        "invalid helper"
+    );
+    // Both the guard and sandboxed process must stay in the same private group.
+    let group = unsafe { libc::getpgrp() };
+    ensure!(
+        group == std::process::id() as i32,
+        "guard requires a private process group"
+    );
+    let parent = unsafe { libc::getppid() };
+    let mut c = Command::new(&args[0]).args(&args[1..]).spawn()?;
+    loop {
+        if let Some(status) = c.try_wait()? {
+            std::process::exit(status.code().unwrap_or(1))
+        }
+        if parent == 1 || unsafe { libc::getppid() } != parent {
+            unsafe {
+                libc::kill(-group, libc::SIGKILL);
+            }
+            let _ = c.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub struct ProcessGroup(pub u32);
+#[cfg(target_os = "macos")]
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        // Group is created with process_group(0) before exec. Reap descendants on
+        // cancellation, timeout, protocol failure and normal ACP disconnect alike.
+        if self.0 > 1 {
+            unsafe {
+                libc::kill(-(self.0 as i32), libc::SIGKILL);
+            }
+        }
+    }
+}

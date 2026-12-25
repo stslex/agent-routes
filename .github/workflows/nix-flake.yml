@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+            version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
             [[ "$GITHUB_REF_NAME" =~ ^nix-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
             [[ "$GITHUB_REF_NAME" == "nix-v$version" ]]
           fi

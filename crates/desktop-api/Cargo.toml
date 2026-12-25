@@ -1,0 +1,19 @@
+[package]
+name = "ar-desktop-api"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ar-core.workspace = true
+ar-runtime.workspace = true
+ar-catalog.workspace = true
+ar-workflows.workspace = true
+ar-storage.workspace = true
+ar-providers.workspace = true
+ar-insights.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

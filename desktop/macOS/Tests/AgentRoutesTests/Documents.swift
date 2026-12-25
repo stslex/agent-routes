@@ -1,0 +1,81 @@
+import Foundation
+import Testing
+@testable import AgentRoutes
+
+@Test func repeatedAssignments() throws {
+    let rows = Doc.array((0..<100).map { i in
+        .object(["id":.id(),"integration":.string("test"),"model":i % 2 == 0 ? .string("test") : .null])
+    })
+    for var list in [Doc.object(["participants":rows]),Doc.object(["graph":.object(["nodes":.array([.object(["participants":rows])])])])] {
+        let route = list["participants"] != .null
+        var members = route ? list["participants"] : list["graph"]["nodes"][0]["participants"]
+        members[49]["effort"] = .string("high")
+        members.duplicate(49)
+        #expect(members[50]["id"] != members[49]["id"])
+        members.list.remove(at:50)
+        members.list.reverse()
+        if route { list["participants"] = members } else { list["graph"]["nodes"][0]["participants"] = members }
+        let decoded = try JSONDecoder().decode(Doc.self, from: JSONEncoder().encode(list))
+        #expect(decoded == list)
+        #expect(members[50]["id"] == rows[49]["id"])
+        #expect(Set(members.list.map { $0["id"].str }).count == 100)
+        #expect(members[49] == rows[50])
+    }
+}
+@Test func unsupportedArchive() {
+    #expect(Release.arch == "macos26-arm64")
+    #expect(Release.components("1.0.0") == [1,0,0])
+}
+
+@Test func stepReferencesFollowEdits() {
+    let source = Doc.object(["id":.string("a"), "phase":.string("implement")])
+    let review = Doc.object(["id":.string("b"), "phase":.string("review"),
+                             "requires":.array([.string("a")]), "reviews":.string("a")])
+    let point = Doc.array([.number(5), .number(7)])
+    var entry = Doc.object(["layout":.object(["a":point]),
+                            "graph":.object(["nodes":.array([source, review])])])
+    var renamed = source
+    renamed["id"] = .string("updated")
+    entry.updateStep(at: 0, with: renamed)
+    #expect(entry["graph"]["nodes"][1]["requires"] == .array([.string("updated")]))
+    #expect(entry["graph"]["nodes"][1]["reviews"] == .string("updated"))
+    #expect(entry["layout"] == .object(["updated":point]))
+    entry.updateStep(at: 0, with: nil)
+    #expect(entry["graph"]["nodes"][0]["requires"] == .array([]))
+    #expect(entry["graph"]["nodes"][0]["reviews"] == .null)
+    #expect(entry["layout"] == .object([:]))
+}
+
+@Test func panelRecoversAfterLostReply() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let script = dir.appendingPathComponent("engine")
+    try """
+    #!/bin/sh
+    read -r line || exit 1
+    echo "$line" >> "$0.log"
+    if [ ! -f "$0.once" ]; then
+        : > "$0.once"
+        exit 1
+    fi
+    echo '{"version":2,"id":2,"value":"loaded"}'
+    """.write(to: script, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+    let pipe = PanelPipe(executable: script)
+    var disconnected = false
+    do { _ = try await pipe.send("save", [:]) }
+    catch is EngineDisconnected { disconnected = true }
+    #expect(disconnected)
+    let result = try await pipe.send("load", [:])
+    #expect(result == .string("loaded"))
+    let log = try String(contentsOf: script.appendingPathExtension("log"), encoding: .utf8)
+    #expect(log.components(separatedBy: "save").count == 2)
+    try "#!/bin/sh\nread -r line\nread -r again\n".write(to: script, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+    let stalled = PanelPipe(executable: script, timeout: 500_000_000)
+    var timedOut = false
+    do { _ = try await stalled.send("load", [:]) }
+    catch let error as EngineDisconnected { timedOut = error.localizedDescription.contains("stopped responding") }
+    #expect(timedOut)
+}

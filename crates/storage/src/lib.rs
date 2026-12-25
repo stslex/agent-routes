@@ -1,0 +1,316 @@
+//! Interprocess coordination. Every claim and idempotency receipt is committed before dispatch.
+use anyhow::{Context, Result, ensure};
+use ar_core::*;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::path::{Path, PathBuf};
+pub struct Db(Connection);
+pub fn folder(run: &str) -> Result<PathBuf> {
+    ensure!(id(run), "invalid run");
+    Ok(state().join("v2").join(run))
+}
+pub fn job(run: &str, worker: usize) -> Result<PathBuf> {
+    ensure!(worker > 0, "invalid worker");
+    Ok(folder(run)?.join(worker.to_string()))
+}
+fn decoded(s: String) -> Result<Value> {
+    Ok(serde_json::from_str(&s)?)
+}
+pub fn active(s: &str) -> bool {
+    matches!(s, "queued" | "running" | "cancelling")
+}
+impl Db {
+    pub fn open() -> Result<Self> {
+        let dir = state().join("v2");
+        private(&dir)?;
+        let file = dir.join("history.sqlite3");
+        ensure!(!file.is_symlink(), "unsafe database");
+        let c = Connection::open(file)?;
+        c.busy_timeout(std::time::Duration::from_secs(8))?;
+        c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+ CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,owner TEXT NOT NULL,request TEXT NOT NULL, fingerprint TEXT NOT NULL, info TEXT NOT NULL,created INTEGER NOT NULL,decision TEXT, UNIQUE(owner,request));
+ CREATE TABLE IF NOT EXISTS jobs(run TEXT REFERENCES runs(id),worker INTEGER,attempt TEXT UNIQUE,state TEXT,meta TEXT,updated INTEGER,PRIMARY KEY(run,worker));
+ CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,run TEXT, worker INTEGER,at INTEGER,body TEXT);
+ CREATE INDEX IF NOT EXISTS by_run ON events(run,seq);
+ CREATE INDEX IF NOT EXISTS by_state ON jobs(state);
+ CREATE TABLE IF NOT EXISTS marks(run TEXT,key TEXT,value TEXT,PRIMARY KEY(run,key));")?;
+        Ok(Self(c))
+    }
+    pub fn receipt(&self, owner: &str, req: &str, fingerprint: &str) -> Result<Option<String>> {
+        let pair = self
+            .0
+            .query_row(
+                "SELECT id,fingerprint FROM runs WHERE owner=? AND request=?",
+                params![owner, req],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        if let Some((id, d)) = pair {
+            ensure!(d == fingerprint, "request_id conflict");
+            Ok(Some(id))
+        } else {
+            Ok(None)
+        }
+    }
+    pub fn register(
+        &mut self,
+        owner: &str,
+        req: &str,
+        fp: &str,
+        info: &Value,
+        workers: &[Value],
+    ) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let run = info["run_id"].as_str().context("run ID")?;
+        tx.execute(
+            "INSERT INTO runs(id,owner,request,fingerprint,info,created) VALUES(?,?,?,?,?,?)",
+            params![run, owner, req, fp, info.to_string(), now()],
+        )?;
+        for (i, w) in workers.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO jobs VALUES(?,?,?,?,?,?)",
+                params![
+                    run,
+                    i + 1,
+                    w["attempt_id"].as_str(),
+                    "queued",
+                    w.to_string(),
+                    now()
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn status(&self, owner: Option<&str>, run: &str) -> Result<Value> {
+        let (info, created, decision) = self
+            .0
+            .query_row(
+                "SELECT info,created,decision FROM runs WHERE id=? AND (? IS NULL OR owner=?)",
+                params![run, owner, owner],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+            .context("unknown run")?;
+        let mut row = decoded(info)?;
+        row["created"] = json!(created);
+        row["decision"] = json!(decision);
+        let mut st = self
+            .0
+            .prepare("SELECT worker,state,meta,updated FROM jobs WHERE run=? ORDER BY worker")?;
+        let mut cursor = st.query([run])?;
+        let mut workers = vec![];
+        let mut done = true;
+        while let Some(r) = cursor.next()? {
+            let mut w = decoded(r.get(2)?)?;
+            let state: String = r.get(1)?;
+            done &= !active(&state);
+            w["state"] = json!(state);
+            w["worker"] = json!(r.get::<_, usize>(0)?);
+            w["updated"] = json!(r.get::<_, i64>(3)?);
+            workers.push(w)
+        }
+        row["finished"] = json!(done);
+        row["workers"] = json!(workers);
+        Ok(row)
+    }
+    pub fn recent(&self, owner: Option<&str>, limit: usize) -> Result<Vec<Value>> {
+        let mut st=self.0.prepare("SELECT id FROM runs WHERE (? IS NULL OR owner=?) ORDER BY EXISTS(SELECT 1 FROM jobs WHERE run=runs.id AND state IN ('queued','running','cancelling')) DESC,created DESC LIMIT ?")?;
+        let rows = st.query_map(params![owner, owner, limit], |r| r.get::<_, String>(0))?;
+        rows.map(|id| self.status(owner, &id?)).collect()
+    }
+    pub fn event(&self, run: &str, n: usize, body: Value) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO events(run,worker,at,body) VALUES(?,?,?,?)",
+            params![run, n, now(), body.to_string()],
+        )?;
+        Ok(())
+    }
+    pub fn events(&self, run: &str, after: i64) -> Result<Value> {
+        let mut st = self.0.prepare(
+            "SELECT seq,worker,at,body FROM events WHERE run=? AND seq>? ORDER BY seq LIMIT 200",
+        )?;
+        let mut cursor = st.query(params![run, after])?;
+        let mut items = vec![];
+        let mut seq = after;
+        while let Some(r) = cursor.next()? {
+            seq = r.get(0)?;
+            items.push(json!({"seq":seq,"worker":r.get::<_,usize>(1)?,"time":r.get::<_,i64>(2)?,"data":decoded(r.get(3)?)?}));
+        }
+        Ok(json!({"events":items,"cursor":seq}))
+    }
+    pub fn cancel(&self, owner: Option<&str>, run: &str, n: Option<usize>) -> Result<Value> {
+        self.status(owner, run)?;
+        let count=self.0.execute("UPDATE jobs SET state=CASE state WHEN 'queued' THEN 'cancelled' ELSE 'cancelling' END,updated=? WHERE run=? AND (? IS NULL OR worker=?) AND state IN ('queued','running')",params![now(),run,n,n])?;
+        Ok(json!({"cancelled":count}))
+    }
+    pub fn state(&self, run: &str, n: usize) -> Result<String> {
+        Ok(self.0.query_row(
+            "SELECT state FROM jobs WHERE run=? AND worker=?",
+            params![run, n],
+            |r| r.get(0),
+        )?)
+    }
+    pub fn finish(&self, run: &str, n: usize, state: &str, msg: &str) -> Result<()> {
+        self.0.execute("UPDATE jobs SET state=CASE state WHEN 'cancelling' THEN 'cancelled' ELSE ? END,updated=? WHERE run=? AND worker=? AND state IN ('queued','running','cancelling')",params![state,now(),run,n])?;
+        self.event(run, n, json!({"state":self.state(run,n)?,"message":msg}))
+    }
+    pub fn claim(&mut self, run: &str, n: usize) -> Result<bool> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some((index, j)) = tx
+            .query_row(
+                "SELECT rowid,meta FROM jobs WHERE run=? AND worker=? AND state='queued'",
+                params![run, n],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+        else {
+            return Ok(false);
+        };
+        let job = decoded(j)?;
+        let mut limits = serde_json::from_value::<Map<u32>>(job["limits"].clone())?;
+        {
+            let mut st=tx.prepare("SELECT run,meta FROM jobs WHERE state IN ('running','cancelling') OR (state='queued' AND rowid<?)")?;
+            let mut cursor = st.query([index])?;
+            while let Some(r) = cursor.next()? {
+                let other = decoded(r.get(1)?)?;
+                for (key, left) in &mut limits {
+                    if other["limits"].get(key).is_some() {
+                        if *left <= 1 {
+                            return Ok(false);
+                        }
+                        *left -= 1
+                    }
+                }
+                if !(job["competing"] == true && r.get::<_, String>(0)? == run)
+                    && interferes(&job["write_keys"], &other["write_keys"])
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        tx.execute(
+            "UPDATE jobs SET state='running',updated=? WHERE rowid=?",
+            params![now(), index],
+        )?;
+        tx.commit()?;
+        self.event(run, n, json!({"state":"running"}))?;
+        Ok(true)
+    }
+    pub fn decide(&self, run: &str, action: &str) -> Result<()> {
+        ensure!(self.0.execute("UPDATE runs SET decision=? WHERE id=? AND decision IS NULL AND NOT EXISTS(SELECT 1 FROM jobs WHERE run=? AND state IN ('queued','running','cancelling'))",params![action,run,run])?==1,"running or decided");
+        Ok(())
+    }
+    pub fn mark(&self, run: &str, key: &str, v: &Value) -> Result<()> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO marks VALUES(?,?,?)",
+            params![run, key, v.to_string()],
+        )?;
+        Ok(())
+    }
+    pub fn marks(&self, run: &str) -> Result<Value> {
+        let mut st = self.0.prepare("SELECT key,value FROM marks WHERE run=?")?;
+        let mut rows = st.query([run])?;
+        let mut out = json!({});
+        while let Some(r) = rows.next()? {
+            out[r.get::<_, String>(0)?] = decoded(r.get(1)?)?;
+        }
+        Ok(out)
+    }
+    pub fn reconcile(&self) -> Result<()> {
+        let mut st=self.0.prepare("SELECT DISTINCT run FROM jobs WHERE state IN ('queued','running','cancelling') AND updated<?")?;
+        let ids = st
+            .query_map([now() - 10000], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for run in ids {
+            let p = folder(&run)?.join("running");
+            if let Ok(file) = std::fs::File::open(p)
+                && file.try_lock().is_err()
+            {
+                continue;
+            }
+            self.0.execute("UPDATE jobs SET state='interrupted',updated=? WHERE run=? AND state IN ('queued','running','cancelling')",params![now(),run])?;
+        }
+        Ok(())
+    }
+}
+pub fn interferes(a: &Value, b: &Value) -> bool {
+    a.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|x| {
+            b.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(|y| Path::new(x).starts_with(y) || Path::new(y).starts_with(x))
+        })
+}
+/// Read the v1 archive without changing it or granting an MCP connection access.
+/// Keep a slot for a missing status so that worker numbers still point to the right results.
+pub fn legacy_status(run: &str) -> Result<Value> {
+    ensure!(run.len() == 16 && id(run), "unknown run");
+    let archive = state().join("runs");
+    let path = archive.join(run);
+    ensure!(
+        !archive.is_symlink() && !path.is_symlink(),
+        "unsafe history"
+    );
+    let mut row = read(&path.join("run.json"))?;
+    ensure!(row.is_object(), "invalid history");
+    row["run_id"] = json!(run);
+    row["invocation_id"] = json!(run);
+    row["legacy"] = json!(true);
+    row["finished"] = json!(true);
+    row["command_id"] = row["route"].clone();
+    row["workspace"] = row["project"].clone();
+    row["title"] = row["name"].clone();
+    row["created"] = json!((row["created"].as_f64().unwrap_or_default() * 1000.) as i64);
+    let mut workers = Vec::new();
+    for i in 1..=row["count"].as_u64().unwrap_or(0).min(1000) {
+        let dir = path.join(i.to_string());
+        let mut w = (!dir.is_symlink())
+            .then(|| read(&dir.join("status.json")).ok())
+            .flatten()
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        w["worker"] = json!(i);
+        w["state"] = match w["state"].as_str() {
+            Some("done" | "completed") => json!("completed"),
+            Some("failed" | "cancelled") => w["state"].clone(),
+            _ => json!("interrupted"),
+        };
+        w["recipient"] = json!({"model":w["model"],"effort":w["effort"],"provider":w["kind"],
+                               "profile":w["profile"], "funding":w["budget"]});
+        workers.push(w);
+    }
+    row["workers"] = json!(workers);
+    Ok(row)
+}
+
+pub fn history(limit: usize) -> Result<Vec<Value>> {
+    let db = Db::open()?;
+    db.reconcile()?;
+    let mut rows = db.recent(None, limit)?;
+    if rows.len() < limit
+        && let Ok(entries) = std::fs::read_dir(state().join("runs"))
+    {
+        let mut old = entries
+            .flatten()
+            .filter_map(|dir| legacy_status(dir.file_name().to_str()?).ok())
+            .collect::<Vec<_>>();
+        old.sort_by_key(|r| std::cmp::Reverse(r["created"].as_i64()));
+        rows.extend(old.into_iter().take(limit - rows.len()));
+    }
+    Ok(rows)
+}

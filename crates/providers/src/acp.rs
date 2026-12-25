@@ -1,0 +1,157 @@
+use super::*;
+use tokio::{
+    io::Lines,
+    process::{ChildStdin, ChildStdout},
+};
+struct Client<'a> {
+    input: &'a mut ChildStdin,
+    lines: &'a mut Lines<BufReader<ChildStdout>>,
+    id: usize,
+    report: String,
+    selected: Map<String>,
+}
+impl Client<'_> {
+    async fn send(&mut self, frame: Value) -> Result<()> {
+        self.input
+            .write_all(format!("{frame}\n").as_bytes())
+            .await?;
+        self.input.flush().await?;
+        Ok(())
+    }
+    fn verify(&self, options: &Value) -> Result<()> {
+        for (k, value) in &self.selected {
+            ensure!(
+                options
+                    .as_array()
+                    .context("missing ACP options")?
+                    .iter()
+                    .any(|o| o["id"] == *k && o["currentValue"] == *value),
+                "ACP selection changed"
+            );
+        }
+        Ok(())
+    }
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.id += 1;
+        self.send(json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}))
+            .await?;
+        while let Some(line) = self.lines.next_line().await? {
+            ensure!(line.len() < 32 * 1024 * 1024, "oversized frame");
+            let frame: Value = serde_json::from_str(&line)?;
+            if frame["method"] == "session/update" {
+                let u = &frame["params"]["update"];
+                if u["sessionUpdate"] == "agent_message_chunk"
+                    && let Some(s) = u["content"]["text"].as_str()
+                {
+                    self.report.push_str(s);
+                    ensure!(self.report.len() < 2 * 1024 * 1024, "report too large")
+                }
+                if u["sessionUpdate"] == "config_option_update" {
+                    self.verify(&u["configOptions"])?
+                }
+            } else if frame["method"].is_string() && !frame["id"].is_null() {
+                let response = if frame["method"] == "session/request_permission" {
+                    json!({"jsonrpc":"2.0","id":frame["id"],"result":{"outcome":{"outcome":"cancelled"}}})
+                } else {
+                    json!({"jsonrpc":"2.0","id":frame["id"],"error":{"code":-32601,"message":"Unsupported"}})
+                };
+                self.send(response).await?;
+            } else if frame["id"] == self.id {
+                ensure!(frame["error"].is_null(), "ACP request failed");
+                return Ok(frame["result"].clone());
+            }
+        }
+        bail!("ACP session closed")
+    }
+}
+pub async fn run(
+    input: &mut ChildStdin,
+    lines: &mut Lines<BufReader<ChildStdout>>,
+    t: &Integration,
+    model: &str,
+    level: &str,
+    edit: bool,
+    (cwd, prompt): (&str, &str),
+) -> Result<String> {
+    let mut client = Client {
+        input,
+        lines,
+        id: 0,
+        report: String::new(),
+        selected: Map::new(),
+    };
+    client.call("initialize",json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"agent-routes","version":"1.0.0"}})).await?;
+    let session = client
+        .call("session/new", json!({"cwd":cwd,"mcpServers":[]}))
+        .await?;
+    let sid = text(&session["sessionId"])?;
+    let mut options = session["configOptions"].clone();
+    let wire = if t.kind == "agy" {
+        model.into()
+    } else if t.codex_login {
+        format!("openai-codex:{model}")
+    } else {
+        format!("custom:route:{model}")
+    };
+    if t.kind == "hermes" && options.as_array().is_none_or(|a| a.is_empty()) {
+        ensure!(
+            session["models"]["currentModelId"] == format!("custom:{model}")
+                || session["models"]["currentModelId"] == wire,
+            "unconfirmed model"
+        );
+        if edit {
+            client
+                .call(
+                    "session/set_mode",
+                    json!({"sessionId":sid,"modeId":"accept_edits"}),
+                )
+                .await?;
+        }
+    } else {
+        for (category, value) in [
+            ("model", wire.as_str()),
+            ("thought_level", level),
+            (
+                "mode",
+                if t.kind == "agy" {
+                    "accept-edits"
+                } else {
+                    "workspace_session"
+                },
+            ),
+        ] {
+            if category == "mode" && !edit {
+                continue;
+            }
+            let opt = options
+                .as_array()
+                .context("missing config options")?
+                .iter()
+                .find(|o| o["category"] == category)
+                .context("missing ACP selector")?;
+            let key = text(&opt["id"])?.to_string();
+            if opt["currentValue"] != value {
+                options = client
+                    .call(
+                        "session/set_config_option",
+                        json!({"sessionId":sid,"configId":key,"value":value}),
+                    )
+                    .await?["configOptions"]
+                    .clone();
+            }
+            client.selected.insert(key, value.into());
+            client.verify(&options)?;
+        }
+    }
+    let response = client
+        .call(
+            "session/prompt",
+            json!({"sessionId":sid,"prompt":[{"type":"text","text":prompt}]}),
+        )
+        .await?;
+    ensure!(
+        response["stopReason"] == "end_turn" && !client.report.is_empty(),
+        "incomplete ACP result"
+    );
+    Ok(client.report)
+}

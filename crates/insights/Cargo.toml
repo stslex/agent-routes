@@ -1,0 +1,17 @@
+[package]
+name = "ar-insights"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ar-core.workspace = true
+ar-storage.workspace = true
+ar-workspace.workspace = true
+roxmltree = "0.21"
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

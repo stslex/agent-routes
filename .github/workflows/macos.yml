@@ -15,19 +15,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  VERSION: 0.5.${{ github.run_number }}
+  VERSION: 1.0.${{ github.run_number }}
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-26
-            arch: arm64
-          - runner: macos-26-intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -38,11 +30,13 @@ jobs:
           python-version: '3.13'
       - name: Test shared engine and isolation
         run: |
-          test "$(uname -m)" = "${{ matrix.arch }}"
-          python -m venv .venv
-          .venv/bin/python -m pip install . 'pyinstaller>=6.15,<7' ruff
-          .venv/bin/ruff check agent_routes tests macOS/scripts
-          .venv/bin/python -m unittest discover -s tests
+          test "$(uname -m)" = arm64
+          export MACOSX_DEPLOYMENT_TARGET=26.0
+          rustup default stable
+          cargo test --workspace --locked
+          cargo build --locked
+          AR_ISOLATION_TEST=1 python3 -B tests/contracts/test_engine.py
+          swift test --package-path desktop/macOS
       - name: Build and verify the app
         env:
           MACOS_CERTIFICATE: ${{ github.event_name == 'push' && secrets.MACOS_CERTIFICATE || '' }}
@@ -52,21 +46,26 @@ jobs:
           MACOS_ISSUER: ${{ github.event_name == 'push' && secrets.MACOS_ISSUER || '' }}
         run: |
           if [[ -n "$MACOS_CERTIFICATE" ]]; then
-            macOS/scripts/sign-build.sh "$VERSION"
+            desktop/macOS/scripts/sign-build.sh "$VERSION"
           else
-            macOS/scripts/build.sh "$VERSION"
+            desktop/macOS/scripts/build.sh "$VERSION"
           fi
       - name: Exercise the archived app
         run: |
-          archive="AgentRoutes-$VERSION-${{ matrix.arch }}.zip"
+          archive="AgentRoutes-$VERSION-macos26-arm64.zip"
           (cd dist && shasum -a 256 -c "$archive.sha256")
           ditto -x -k "dist/$archive" "$RUNNER_TEMP/installed"
           export TEST_APP="$RUNNER_TEMP/installed/Agent Routes.app"
-          swift test --package-path macOS
-          .venv/bin/python macOS/scripts/smoke.py "$TEST_APP"
+          export HOME=$(mktemp -d)
+          unset XDG_CONFIG_HOME XDG_STATE_HOME
+          export AR_BIN="$TEST_APP/Contents/Resources/engine/agent-routes"
+          "$AR_BIN" init
+          "$AR_BIN" doctor
+          "$TEST_APP/Contents/MacOS/AgentRoutes" --smoke
+          AR_ISOLATION_TEST=1 python3 -B tests/contracts/test_engine.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: macos-${{ matrix.arch }}
+          name: macos-26-arm64
           path: |
             dist/*.zip
             dist/*.zip.sha256
@@ -91,12 +90,10 @@ jobs:
           SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
         run: |
           tag="macos-v$VERSION"
-          for arch in arm64 x86_64; do
-            sha256sum --check "AgentRoutes-$VERSION-$arch.zip.sha256"
-          done
+          sha256sum --check "AgentRoutes-$VERSION-macos26-arm64.zip.sha256"
           cat ./*.zip.sha256 > SHA256SUMS
           note='Ad hoc signed. This build is not notarized by Apple.'
           if [[ "$SIGNED" == true ]]; then note='Developer ID signed and notarized.'; fi
           gh release create "$tag" ./*.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --latest=false --title "Agent Routes for macOS $VERSION" \
-            --notes "macOS 14 or newer. Choose arm64 for Apple Silicon or x86_64 for Intel. Move Agent Routes.app to Applications before installing MCP. $note [Setup and updates](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/MACOS.md). Built from $GITHUB_SHA."
+            --notes "Requires macOS 26 or newer and Apple Silicon. See the migration guide before upgrading. Move Agent Routes.app to Applications before installing MCP. $note [Setup and updates](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/MACOS.md). Built from $GITHUB_SHA."

@@ -11,6 +11,9 @@
       package = import ./default.nix { inherit pkgs; };
     in
     {
+      devShells.${system}.default = pkgs.mkShell {
+        packages = with pkgs; [ cargo rustc clippy rustfmt cmake ninja qt6.qtbase qt6.qtdeclarative qt6.qtwayland qt6.wrapQtAppsHook python3 ] ++ package.tools;
+      };
       packages.${system} = {
         agent-routes = package;
         default = package;

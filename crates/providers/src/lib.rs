@@ -1,0 +1,390 @@
+use anyhow::{Context, Result, bail, ensure};
+use ar_core::*;
+use ar_sandbox::{Launch, which};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::Command,
+};
+mod acp;
+mod antigravity;
+pub mod quota;
+mod relay;
+fn text(v: &Value) -> Result<&str> {
+    v.as_str()
+        .filter(|s| !s.is_empty())
+        .context("incomplete provider configuration")
+}
+fn login() -> Result<Value> {
+    let p = env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".codex"))
+        .join("auth.json");
+    let v = read(&p)?;
+    ensure!(
+        v["tokens"]["access_token"].is_string() || v["OPENAI_API_KEY"].is_string(),
+        "sign into Codex"
+    );
+    Ok(v)
+}
+fn binary(t: &Integration) -> &str {
+    if t.kind == "zai" { "opencode" } else { &t.kind }
+}
+fn executable(t: &Integration) -> Result<PathBuf> {
+    let path = which(binary(t))?.canonicalize()?;
+    if t.kind == "agy" {
+        return antigravity::executable(path);
+    }
+    Ok(path)
+}
+fn levels(t: &Integration) -> Vec<&'static str> {
+    if t.kind == "zai" {
+        vec!["default"]
+    } else if t.kind == "codex" || t.codex_login {
+        vec!["low", "medium", "high", "xhigh"]
+    } else {
+        vec!["low", "medium", "high", "xhigh", "max", "default"]
+    }
+}
+pub fn models(t: &Integration) -> Value {
+    let mut names = std::collections::BTreeSet::new();
+    if t.kind == "hermes" && !t.codex_login {
+        if let Ok(doc) = relay::profile(t) {
+            let x = &doc["model"];
+            let k = x["provider"]
+                .as_str()
+                .unwrap_or("")
+                .trim_start_matches("custom:");
+            let p = &doc["providers"][k];
+            for v in [&x["default"], &p["model"]] {
+                if let Some(id) = v.as_str() {
+                    names.insert(id.to_string());
+                }
+            }
+            if let Some(obj) = p["models"].as_object() {
+                names.extend(obj.keys().cloned())
+            }
+        }
+    } else if t.kind == "opencode" {
+        if let Ok(doc) = relay::opencode() {
+            for (provider, entry) in doc["providers"].as_object().into_iter().flatten() {
+                for model in entry["models"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, _)| k)
+                {
+                    names.insert(format!("{provider}/{model}"));
+                }
+            }
+        }
+    } else if (t.kind == "codex" || t.codex_login)
+        && let Ok(doc) = read(
+            &env::var_os("CODEX_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home().join(".codex"))
+                .join("models_cache.json"),
+        )
+    {
+        for m in doc["models"].as_array().into_iter().flatten() {
+            if let Some(k) = m["slug"].as_str() {
+                names.insert(k.to_string());
+            }
+        }
+    }
+    json!({"models":names,"levels":levels(t),"available":which(binary(t)).is_ok()})
+}
+pub fn resolve(t: &Integration, model: &str, level: &str) -> Result<Value> {
+    ensure!(
+        !model.is_empty()
+            && model.len() <= 100
+            && model
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._/+:-".contains(&b))
+            && !model.starts_with('-')
+            && levels(t).contains(&level),
+        "invalid model or effort"
+    );
+    let path = executable(t)?;
+    ar_sandbox::preflight()?;
+    let (provider, funding, marker) = match t.kind.as_str() {
+        "codex" => {
+            let v = login()?;
+            (
+                "OpenAI".into(),
+                "Codex login",
+                digest((
+                    &v["tokens"]["account_id"],
+                    &v["OPENAI_API_KEY"],
+                    &v["tokens"]["access_token"],
+                )),
+            )
+        }
+        "agy" => {
+            if cfg!(target_os = "macos") && !t.google_login {
+                ("Gemini".into(), "API", hash(env::var("GEMINI_API_KEY")?))
+            } else {
+                (
+                    "Google".into(),
+                    "Google login",
+                    antigravity::account(&path, t)?,
+                )
+            }
+        }
+        "hermes" | "zai" | "opencode" => {
+            let r = relay::Relay::resolve(t, model, level)?;
+            (
+                reqwest::Url::parse(&r.url)?.host_str().unwrap().to_string(),
+                if t.codex_login {
+                    "Codex login"
+                } else if model.starts_with("zai-coding-plan/") {
+                    "Coding Plan"
+                } else {
+                    "API"
+                },
+                digest((&r.url, &r.secret, &r.ca, &r.proxy, &r.account)),
+            )
+        }
+        _ => bail!("unknown client"),
+    };
+    let meta = path.metadata()?;
+    Ok(
+        json!({"provider":provider,"funding":funding,"profile":t.profile,"client":t.kind,"identity":digest((t,marker,path,meta.len(),meta.modified()?))}),
+    )
+}
+fn skills(t: &Integration) -> Result<Option<PathBuf>> {
+    if t.kind != "hermes"
+        || t.codex_login
+        || env::var("AGENT_ROUTES_NO_PROFILE_SKILLS").is_ok_and(|s| s == "1")
+    {
+        return Ok(None);
+    }
+    let dir = relay::hermes_dir(t).join("skills");
+    if !dir.exists() {
+        return Ok(None);
+    }
+    ensure!(
+        dir.is_dir() && dir.canonicalize()? == dir,
+        "unsafe profile skills"
+    );
+    Ok(Some(dir))
+}
+pub async fn execute(
+    t: &Integration,
+    model: &str,
+    level: &str,
+    work: &Path,
+    edit: bool,
+    prompt: &str,
+) -> Result<Value> {
+    let tmp = tempfile::Builder::new().prefix("routes-").tempdir_in(
+        if cfg!(target_os = "linux") && t.kind == "codex" {
+            "/dev/shm"
+        } else {
+            "/tmp"
+        },
+    )?;
+    let dir = tmp.path().canonicalize()?;
+    let private_home = dir.join("home");
+    private(&private_home)?;
+    let exe = executable(t)?;
+    let mut vars = Map::new();
+    let sock = dir.join("model.sock");
+    let mut server = None;
+    let mut port = None;
+    let mut proxy = None;
+    let bus = dir.join("keyring");
+    let skills = skills(t)?;
+    let project = if cfg!(target_os = "linux") {
+        "/project"
+    } else {
+        work.to_str().context("project path")?
+    };
+    let home_name = if cfg!(target_os = "linux") {
+        "/home/worker".to_owned()
+    } else {
+        private_home.display().to_string()
+    };
+    let args = match t.kind.as_str() {
+        "codex" => {
+            save(&private_home.join(".codex/auth.json"), login()?)?;
+            let access = if edit { "write" } else { "read" };
+            let rules = format!(
+                "permissions.worker.filesystem={{\":root\"=\"read\",{}=\"deny\",{}=\"{access}\"}}",
+                json!(format!("{home_name}/.codex")),
+                json!(project)
+            );
+            [
+                "exec",
+                "--json",
+                "--ephemeral",
+                "--ignore-user-config",
+                "--skip-git-repo-check",
+                "-m",
+                model,
+                "-c",
+                &format!("model_reasoning_effort=\"{level}\""),
+                "-c",
+                "default_permissions=\"worker\"",
+                "-c",
+                &rules,
+                "-c",
+                "approval_policy=\"never\"",
+                "-c",
+                "web_search=\"disabled\"",
+                "--disable",
+                "multi_agent",
+                "--disable",
+                "shell_snapshot",
+                "--disable",
+                "apps",
+                "--disable",
+                "plugins",
+                "--disable",
+                "browser_use",
+                "-",
+            ]
+            .map(String::from)
+            .to_vec()
+        }
+        "agy" => {
+            proxy = antigravity::bus(&bus)?;
+            vars.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into());
+            let mut args = vec![
+                "acp".into(),
+                "--include-default-customizations=false".into(),
+                "--disable-telemetry".into(),
+            ];
+            if cfg!(target_os = "macos") {
+                if t.google_login {
+                    args.extend([
+                        "--gemini-dir".into(),
+                        private_home.join(".gemini").display().to_string(),
+                    ]);
+                } else {
+                    vars.insert("GEMINI_API_KEY".into(), env::var("GEMINI_API_KEY")?);
+                    save(
+                        &private_home.join(".gemini/antigravity-cli/settings.json"),
+                        json!({"modelProvider":"gemini"}),
+                    )?;
+                }
+            }
+            args
+        }
+        _ => {
+            let relay = relay::Relay::resolve(t, model, level)?;
+            let token = relay.token.clone();
+            let responses = relay.responses;
+            let (p, stop) = relay.start(&sock).await?;
+            port = Some(p);
+            server = Some(stop);
+            let base = format!("http://127.0.0.1:{p}/v1");
+            if t.kind == "hermes" {
+                let prof = private_home.join(".hermes/profiles/work");
+                vars.insert("ROUTE_KEY".into(), token);
+                let tools = if skills.is_some() {
+                    vec!["file", "skills", "no_mcp"]
+                } else {
+                    vec!["file", "no_mcp"]
+                };
+                let mut settings = json!({"model":{"provider":"route","default":model,"base_url":base},"providers":{"route":{"name":"route","model":model,"base_url":base,"key_env":"ROUTE_KEY","api_mode":if responses{"codex_responses"}else{"chat_completions"},"discover_models":false}},"agent":{"reasoning_effort":level},"auxiliary":{"title_generation":{"enabled":false}},"platform_toolsets":{"acp":tools},"memory":{"memory_enabled":false,"user_profile_enabled":false}});
+                if t.codex_login {
+                    settings["model"]["provider"] = json!("openai-codex");
+                    vars.insert("HERMES_CODEX_BASE_URL".into(), base.clone());
+                }
+                save(&prof.join("config.yaml"), settings)?;
+                if cfg!(target_os = "macos")
+                    && let Some(skills) = &skills
+                {
+                    std::os::unix::fs::symlink(skills, prof.join("skills"))?
+                }
+                vec!["-p".into(), "work".into(), "acp".into()]
+            } else {
+                let mut perms = vec![json!({"action":"*","resource":"*","effect":"deny"})];
+                for act in ["read", "glob", "grep", "edit"] {
+                    if act != "edit" || edit {
+                        perms.push(json!({"action":act,"resource":"*","effect":"allow"}))
+                    }
+                }
+                let wire = relay::wire_model(&t.kind, model)?;
+                save(
+                    &private_home.join(".config/opencode/opencode.json"),
+                    json!({"model":format!("route/{wire}"),"share":"disabled","providers":{"route":{"package":"@opencode/ai/providers/openai-compatible","name":"Route","models":{(wire):{"name":wire}},"settings":{"baseURL":base,"apiKey":token}}},"permissions":perms}),
+                )?;
+                vec![
+                    "run".into(),
+                    "--standalone".into(),
+                    "-m".into(),
+                    format!("route/{wire}"),
+                    "--format".into(),
+                    "json".into(),
+                ]
+            }
+        }
+    };
+    let command = ar_sandbox::command(Launch {
+        home: &private_home,
+        work,
+        exe: &exe,
+        args,
+        env: vars,
+        edit,
+        relay: server.as_ref().map(|_| sock.as_path()),
+        port,
+        skills: skills.as_deref(),
+        google_login: t.google_login,
+        keyring: proxy.as_ref().map(|_| bus.as_path()),
+    })?;
+    let mut child = Command::from(command)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    #[cfg(target_os = "macos")]
+    let _group = ar_sandbox::ProcessGroup(child.id().context("missing guard PID")?);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    if matches!(t.kind.as_str(), "hermes" | "agy") {
+        let report = acp::run(
+            &mut stdin,
+            &mut lines,
+            t,
+            model,
+            level,
+            edit,
+            (project, prompt),
+        )
+        .await?;
+        let _ = child.kill().await;
+        return Ok(json!({"report":report}));
+    }
+    stdin.write_all(prompt.as_bytes()).await?;
+    drop(stdin);
+    let mut report = String::new();
+    let mut usage = Value::Null;
+    while let Some(line) = lines.next_line().await? {
+        ensure!(line.len() < 32 * 1024 * 1024, "oversized frame");
+        let frame: Value = serde_json::from_str(&line)?;
+        match frame["type"].as_str().unwrap_or_default() {
+            "item.completed" if frame["item"]["type"] == "agent_message" => {
+                report = text(&frame["item"]["text"])?.to_string()
+            }
+            "turn.completed" => usage = frame["usage"].clone(),
+            "text" => report.push_str(text(&frame["part"]["text"])?),
+            "step_finish" => usage = frame["part"]["tokens"].clone(),
+            "error" | "turn.failed" => bail!("provider error"),
+            _ => {}
+        }
+        ensure!(report.len() < 2 * 1024 * 1024, "oversize report");
+    }
+    ensure!(
+        child.wait().await?.success() && !report.is_empty(),
+        "worker failed or empty result"
+    );
+    Ok(json!({"report":report,"usage":usage}))
+}

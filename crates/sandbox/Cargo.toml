@@ -1,0 +1,13 @@
+[package]
+name = "ar-sandbox"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ar-core.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

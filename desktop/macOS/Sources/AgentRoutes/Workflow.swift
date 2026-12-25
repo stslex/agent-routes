@@ -1,0 +1,151 @@
+import SwiftUI
+import RyokuDesign
+
+struct Workflow: View {
+    @EnvironmentObject var p: Panel
+    @Binding var entry: Doc
+    let key: String
+    @State private var current = 0
+    var graph: Binding<Doc> { $entry["graph"] }
+    var nodes: [Doc] { entry["graph"]["nodes"].list }
+    var node: Binding<Doc> {
+        let index = current
+        return Binding(get: { entry["graph"]["nodes"][index] },
+                       set: { entry.updateStep(at: index, with: $0) })
+    }
+    var multi: Bool { entry["graph"]["kind"].str == "multi" }
+    var body: some View {
+        Section {
+            Picker(p.t("Type","Тип"),selection:graph["kind"].text) {
+                Text(p.t("Workflow","Сценарий")).tag("workflow")
+                Text(p.t("Multi-workflow","Набор сценариев")).tag("multi")
+            }.disabled(!nodes.isEmpty || !entry["graph"]["workflows"].list.isEmpty)
+            TextField(p.t("Description","Описание"),text:graph["description"].text,axis:.vertical)
+            Toggle(p.t("Install command","Установить команду"),isOn:$entry["installed"].toggle)
+            Limits(doc:graph)
+            Button(p.t("Validate","Проверить")) { p.send("check",["graph":entry["graph"]]) }
+            ForEach(entry["variants"].list.indices,id:\.self) { i in
+                HStack {
+                    Button(p.t("Variant","Вариант")+" \(i+1)") { p.report = entry["variants"][i].formatted }
+                    Button(p.t("Keep this one","Оставить этот")) {
+                        var next = entry
+                        next["graph"] = entry["variants"][i]
+                        next["variants"] = .array([])
+                        entry = next
+                    }
+                }
+            }
+        }
+        if multi {
+            Section(p.t("Allowed workflows","Доступные сценарии")) {
+                ForEach(p.catalog["workflows"].fields.keys.sorted(),id:\.self) { id in
+                    if id != key && p.catalog["workflows"][id]["graph"]["kind"].str == "workflow" {
+                        Toggle("$"+id,isOn:graph["workflows"].includes(id))
+                    }
+                }
+            }
+        } else {
+            Section {
+                HStack {
+                    Button(p.t("Add step","Добавить шаг")) {
+                        var n = nodes.count+1
+                        while nodes.contains(where:{ $0["id"].str == "step-\(n)" }) { n += 1 }
+                        entry["graph"]["nodes"].list.append(.object(["id":.string("step-\(n)"),"phase":.string("investigate"),"independent":.bool(true)]))
+                        current = nodes.count - 1
+                    }
+                    Button(p.t("Remove step","Удалить шаг")) {
+                        entry.updateStep(at: current, with: nil)
+                        current = 0
+                    }.disabled(!nodes.indices.contains(current))
+                }
+                GraphCanvas(nodes:nodes,layout:$entry["layout"],current:$current)
+            }
+            if nodes.indices.contains(current) {
+                NodeFields(node:node, others:nodes.map { $0["id"].str }.filter { $0 != nodes[current]["id"].str })
+                    .id(current)
+            }
+        }
+    }
+}
+
+struct NodeFields: View {
+    @EnvironmentObject var p: Panel
+    @Binding var node: Doc
+    let others: [String]
+    var body: some View {
+        Section {
+            if node["legacy_native"].yes {
+                Text(p.t("Legacy native step · assign an executor","Старый шаг native · назначьте исполнителя")).foregroundStyle(RyokuInk.caution)
+            }
+            TextField("ID",text:$node["id"].text)
+            Picker(p.t("Phase","Этап"),selection:$node["phase"].text) {
+                ForEach(["investigate","implement","review"],id:\.self) { Text(p.label($0)).tag($0) }
+            }
+            TextField(p.t("Outcome","Результат"),text:$node["outcome"].text,axis:.vertical)
+            TextField(p.t("Acceptance criteria","Критерии приёмки"),text:$node["acceptance"].text,axis:.vertical)
+            Toggle(p.t("Lead in chat","Ведущий в чате"),isOn:$node["lead"].toggle)
+            if node["phase"].str == "review" {
+                Toggle(p.t("Independent review","Независимая проверка"),isOn:$node["independent"].toggle)
+            }
+            ForEach(others,id:\.self) { id in Toggle(p.t("After ","После ")+id,isOn:$node["requires"].includes(id)) }
+            ForEach(p.catalog["routes"].fields.keys.sorted(),id:\.self) { id in Toggle("$"+id,isOn:$node["routes"].includes(id)) }
+            Paths(label:p.t("Read paths","Чтение"),values:$node["reads"])
+            if node["phase"].str == "implement" {
+                Toggle(p.t("Lead chooses patch paths","Ведущий выбирает пути патча"),isOn:$node["host_paths"].toggle)
+                Paths(label:p.t("Patch paths","Пути для патча"),values:$node["writes"])
+            }
+        }
+        Participants(rows:$node["participants"])
+    }
+}
+
+struct Paths: View {
+    let label: String
+    @Binding var values: Doc
+    var body: some View {
+        TextField(label,text:Binding(get:{ values.list.map(\.str).joined(separator:",") },set:{ text in
+            values = .array(text.components(separatedBy:",").map { .string($0) })
+        })).onSubmit {
+            values = .array(values.list.map { .string($0.str.trimmingCharacters(in:.whitespaces)) }.filter { !$0.str.isEmpty })
+        }
+    }
+}
+
+struct GraphCanvas: View {
+    let nodes: [Doc]
+    @Binding var layout: Doc
+    @Binding var current: Int
+    func point(_ i: Int) -> CGPoint {
+        let coords = layout[nodes[i]["id"].str]
+        guard coords.list.count == 2 else { return CGPoint(x:85+(i%3)*160,y:40+(i/3)*86) }
+        return CGPoint(x:coords[0].int+68,y:coords[1].int+28)
+    }
+    var body: some View {
+        ScrollView([.horizontal,.vertical]) {
+            ZStack(alignment:.topLeading) {
+                Canvas { context,_ in
+                    for i in nodes.indices {
+                        for parent in nodes[i]["requires"].list {
+                            guard let j = nodes.firstIndex(where:{ $0["id"] == parent }) else { continue }
+                            var line = Path()
+                            line.move(to:point(j)); line.addLine(to:point(i))
+                            context.stroke(line,with:.color(.secondary),lineWidth:1.5)
+                        }
+                    }
+                }
+                ForEach(nodes.indices,id:\.self) { i in
+                    VStack { Text(nodes[i]["id"].str).bold(); Text(nodes[i]["phase"].str).font(.caption) }
+                        .frame(width:136,height:56)
+                        .background(current == i ? RyokuInk.accent.opacity(0.18) : Color.gray.opacity(0.12),in:RoundedRectangle(cornerRadius:12))
+                        .onTapGesture { current = i }
+                        .gesture(DragGesture(coordinateSpace:.named("canvas")).onEnded { v in
+                            let x = max(0,Int(v.location.x)-68), y = max(0,Int(v.location.y)-28)
+                            layout[nodes[i]["id"].str] = .array([.number(x),.number(y)])
+                            current = i
+                        }).position(point(i))
+                }
+            }.frame(width:max(520,(nodes.indices.map { point($0).x }.max() ?? 0)+180),
+                    height:max(160,(nodes.indices.map { point($0).y }.max() ?? 0)+110)).coordinateSpace(name:"canvas")
+        }.frame(height:180)
+    }
+}

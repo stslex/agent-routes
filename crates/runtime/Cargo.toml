@@ -1,0 +1,24 @@
+[package]
+name = "ar-runtime"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ar-core.workspace = true
+ar-catalog.workspace = true
+ar-workspace.workspace = true
+ar-workflows.workspace = true
+ar-providers.workspace = true
+ar-storage.workspace = true
+ar-sandbox.workspace = true
+ar-insights.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

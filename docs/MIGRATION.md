@@ -1,0 +1,28 @@
+# 1.0 release notes and migration
+
+This release replaces the runtime with Rust, the Linux Python bridge with C++20 and the macOS UI with a SwiftUI client for Apple Silicon on macOS 26+. The zipped macOS artifact uses a new platform suffix so 0.x updaters cannot select it.
+
+## Upgrade
+
+1. Finish active 0.x work and close old panels and MCP servers. Keep the 0.x binary until the migration is verified.
+2. Run `agent-routes migrate --preview` from the new installation. This prints the converted catalog locally. Review command names, model choices and notices before sharing this output.
+3. Run `agent-routes migrate` or open the new desktop. The engine writes a v2 catalog, records a rollback manifest and updates owned command files. Repeating migration returns the same saved IDs.
+4. Check **Settings → MCP clients**. Update outdated paths, especially versioned Nix store paths. `agent-routes register --host codex` updates a recognized launcher explicitly. Custom entries, JSONC and managed files require a manual edit. Restart the MCP client.
+5. Resolve notices in **Workflows**. Select a variant if project policies supplied different worker choices. For a legacy `native` node that has no other executor, choose a participant, a route or an explicit lead. You can no longer create native subagent nodes.
+6. Verify a command with `agent-routes preview ID` and inspect old runs in Activity.
+
+Old project registrations, host grants, strict pins and global access switches grant no access in 1.0. A new invocation starts at its folder. Additional folders need fresh user approval. Existing configurations retain route order, profile names, explicit choices, phase overrides, old caps, graph links and layout where present. Existing log files remain in place. The v2 supervisor cannot resume old processes.
+
+`$workflow-review` becomes `$review` when available. A command conflict retains the prefixed ID, with a unique disambiguator if needed. The notices list shows changed names and edited files. Edited command files are preserved. Inspect them before use because their instructions may still refer to the 0.x server.
+
+## Rollback
+
+Close v2 clients and stop workers first. `agent-routes migrate --restore` checks managed command files against the migration manifest. It refuses to overwrite a subsequently edited command, saves the current catalog as `backup-v2.json` and restores the original catalog and migrated files. The manifest lives at `$XDG_CONFIG_HOME/agent-routes/backup-v1/manifest.json`, with `~/.config` as the default configuration home. Later additions and host registrations are outside that initial manifest. Restore your previous client launcher when switching binaries. Keep backups private.
+
+## Protocol changes
+
+- Start with `routes_open`. Replace `project`, saved host bindings and integration-keyed assignment maps with an invocation and participant IDs. Each launch requires a preview ID and a request ID. Old tool arguments are rejected.
+- Use explicit commands. Planning and integration belong to the calling chat. There is no separate planner process, implicit auto-routing, forced fix loop or automatic full-team review.
+- Use `routes_workflow` for graph details and multi-workflow sequencing. Use `routes_result` for one attempt and `routes_decide` to accept or reject. See the [exchange examples](GUIDE.md).
+- Activity and CLI history are local. MCP access ends when the transport closes. A disconnected supervisor may complete work after its client exits.
+- The local `coordinate` and evidence commands use v2 run IDs. Legacy policy management, grant editing and old project-scoped scripts are retired. The old delivery database is not converted into v2 criteria or decisions.
