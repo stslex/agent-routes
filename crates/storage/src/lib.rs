@@ -278,6 +278,14 @@ pub fn legacy_status(run: &str) -> Result<Value> {
     row["command_id"] = row["route"].clone();
     row["workspace"] = row["project"].clone();
     row["title"] = row["name"].clone();
+    if row["managed"].is_object() {
+        row["workflow"] = row["managed"]["workflow"].clone();
+        row["step"] = row["managed"]["task"].clone();
+        row["attempt"] = row["managed"]["generation"].clone();
+        if row["host"].is_null() {
+            row["host"] = row["managed"]["host"].clone();
+        }
+    }
     row["created"] = json!((row["created"].as_f64().unwrap_or_default() * 1000.) as i64);
     let mut workers = Vec::new();
     for i in 1..=row["count"].as_u64().unwrap_or(0).min(1000) {
@@ -311,12 +319,27 @@ pub fn history(limit: usize) -> Result<Vec<Value>> {
     if rows.len() < limit
         && let Ok(entries) = std::fs::read_dir(state().join("runs"))
     {
+        // Read worker files only for the rows that can actually be displayed.
         let mut old = entries
             .flatten()
-            .filter_map(|dir| legacy_status(dir.file_name().to_str()?).ok())
+            .filter_map(|dir| {
+                let name = dir.file_name().into_string().ok()?;
+                if name.len() != 16 || !id(&name) || !dir.file_type().ok()?.is_dir() {
+                    return None;
+                }
+                let run = read(&dir.path().join("run.json")).ok()?;
+                Some((
+                    (run["created"].as_f64().unwrap_or_default() * 1000.) as i64,
+                    name,
+                ))
+            })
             .collect::<Vec<_>>();
-        old.sort_by_key(|r| std::cmp::Reverse(r["created"].as_i64()));
-        rows.extend(old.into_iter().take(limit - rows.len()));
+        old.sort_unstable_by(|a, b| b.cmp(a));
+        rows.extend(
+            old.into_iter()
+                .filter_map(|(_, name)| legacy_status(&name).ok())
+                .take(limit - rows.len()),
+        );
     }
     Ok(rows)
 }

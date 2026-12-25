@@ -127,10 +127,52 @@ fn apply(changes: &Backup) -> Result<()> {
 fn journal() -> PathBuf {
     config().join(".migration.json")
 }
+fn capture(changes: &Backup) -> Result<Backup> {
+    let mut snapshot = Backup::new();
+    for k in changes.keys() {
+        let p = destination(k)?;
+        snapshot.insert(
+            k.clone(),
+            if p.try_exists()? {
+                Some(managed_text(&p)?)
+            } else {
+                None
+            },
+        );
+    }
+    Ok(snapshot)
+}
 pub(super) fn recover() -> Result<()> {
-    if journal().exists() {
-        let undo: Backup = serde_json::from_value(read(&journal())?)?;
-        apply(&undo)?;
+    if journal().try_exists()? {
+        let document = read(&journal())?;
+        let (undo, written): (Backup, Backup) = if document.is_array() {
+            serde_json::from_value(document)?
+        } else {
+            // Older development builds recorded only the preimage. Use the
+            // initial manifest only if it describes this exact transaction.
+            let undo: Backup = serde_json::from_value(document)?;
+            let written = read(&backup())
+                .ok()
+                .and_then(|v| serde_json::from_value::<(Backup, Backup)>(v).ok())
+                .filter(|(before, _)| before == &undo)
+                .map(|(_, after)| after)
+                .unwrap_or_default();
+            (undo, written)
+        };
+        // Check the whole set before touching any path. An editor may have
+        // changed a command after the interrupted process exited.
+        let current = capture(&undo)?;
+        let mut pending = Backup::new();
+        for (k, original) in undo {
+            if current[&k] != original {
+                ensure!(
+                    written.get(&k) == current.get(&k),
+                    "edited file {k}, recovery cancelled"
+                );
+                pending.insert(k, original);
+            }
+        }
+        apply(&pending)?;
         fs::remove_file(journal())?
     }
     Ok(())
@@ -155,7 +197,7 @@ pub fn restore() -> Result<()> {
         }
     }
     save(&config().join("backup-v2.json"), current)?;
-    save(&journal(), &before)?;
+    save(&journal(), (&before, capture(&before)?))?;
     recover()
 }
 pub fn sync() -> Result<Catalog> {
@@ -217,23 +259,12 @@ pub(super) fn planned(c: &Catalog) -> Result<Catalog> {
 pub(super) fn write(c: &Catalog, previous: &Catalog) -> Result<Catalog> {
     let first = !cfg().exists() || read(&cfg())?["version"] != 2;
     let (c, changes) = plan(c, previous, first)?;
-    let mut undo = Backup::new();
-    for k in changes.keys() {
-        let p = destination(k)?;
-        undo.insert(
-            k.clone(),
-            if p.try_exists()? {
-                Some(managed_text(&p)?)
-            } else {
-                None
-            },
-        );
-    }
+    let undo = capture(&changes)?;
     // A user may return to 0.x, edit the catalog and then upgrade again.
     if first {
         save(&backup(), (&undo, &changes))?
     }
-    save(&journal(), &undo)?;
+    save(&journal(), (&undo, &changes))?;
     if let Err(e) = apply(&changes) {
         recover()?;
         return Err(e);

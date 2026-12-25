@@ -9,7 +9,10 @@ pub fn entry<'a>(c: &'a Catalog, command: &str) -> Result<(&'a str, &'a Entry)> 
         .context("unknown workflow")
 }
 pub fn check(c: &Catalog, g: &Graph) -> Result<()> {
-    ensure!(g.limit != Some(0) && g.calls != Some(0), "invalid limits");
+    ensure!(
+        g.limit != Some(0) && g.calls != Some(0) && !g.groups.values().any(|&v| v == 0),
+        "invalid limits"
+    );
     if g.kind == "multi" {
         ensure!(
             g.nodes.is_empty() && !g.workflows.is_empty() && unique(&g.workflows),
@@ -59,7 +62,15 @@ pub fn check(c: &Catalog, g: &Graph) -> Result<()> {
         );
         ensure!(
             n.reads.iter().chain(&n.writes).all(|p| relative(p))
-                && (n.phase == "implement" || n.writes.is_empty()),
+                && if n.phase == "implement" {
+                    if n.host_paths {
+                        n.writes.is_empty()
+                    } else {
+                        !n.writes.is_empty() || n.routes.is_empty() && n.participants.is_empty()
+                    }
+                } else {
+                    n.writes.is_empty() && !n.host_paths
+                },
             "invalid paths"
         );
         if let Some(review) = &n.reviews {

@@ -115,14 +115,28 @@ pub fn analytics() -> Result<Value> {
                         .or_default() += 1
                 }
             }
-            if let Some(id) = run["run_id"].as_str()
-                && let Ok(result) = result(id, i + 1)
-                && let Some(usage) = result["usage"].as_object()
+            let metrics = if run["legacy"] == true {
+                w["tokens"].clone()
+            } else if w["state"] == "completed"
+                && (run["independent"] != true || run["finished"] == true)
             {
+                run["run_id"]
+                    .as_str()
+                    .and_then(|id| ar_storage::job(id, i + 1).ok())
+                    .and_then(|job| read(&job.join("result.json")).ok())
+                    .map(|mut r| r["usage"].take())
+                    .unwrap_or_default()
+            } else {
+                Value::Null
+            };
+            if let Some(usage) = metrics.as_object() {
                 known += 1;
                 for (k, n) in usage {
-                    if let Some(n) = n.as_u64() {
-                        *totals.entry(k.clone()).or_default() += n
+                    if k != "turns"
+                        && let Some(n) = n.as_u64()
+                    {
+                        let total = totals.entry(k.clone()).or_default();
+                        *total = total.saturating_add(n);
                     }
                 }
             }

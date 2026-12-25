@@ -634,6 +634,103 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.cli("migrate", "--restore")
         self.assertEqual(json.loads(self.file.read_text()), modified)
 
+    def test_interrupted_migration_preserves_manual_edits(self):
+        before = self.file.read_bytes()
+        self.cli("migrate")
+        base = self.file.parent
+        journal = base / ".migration.json"
+        manifest = (base / "backup-v1/manifest.json").read_bytes()
+        journal.write_bytes(manifest)
+        migrated = self.file.read_bytes()
+        cmd = Path(self.env["HOME"]) / ".agents/skills/team/SKILL.md"
+        generated = cmd.read_bytes()
+        cmd.write_text("manual edit")
+        self.assertIn("edited file", self.panel("load")["error"])
+        self.assertEqual(self.file.read_bytes(), migrated)
+        self.assertEqual(cmd.read_text(), "manual edit")
+        self.assertEqual(journal.read_bytes(), manifest)
+        cmd.write_bytes(generated)
+        self.assertTrue(self.panel("load")["value"]["migration_pending"])
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertFalse(cmd.exists())
+        self.assertFalse(journal.exists())
+
+    def test_missing_legacy_integration_is_editable_but_not_runnable(self):
+        self.legacy_commands("audit", integration="old-slot")
+        loaded = self.panel("load")["value"]
+        wf = loaded["catalog"]["workflows"]["audit"]
+        self.assertTrue(any("old-slot" in s for s in loaded["catalog"]["notices"]))
+        client = Peer(self)
+        client.call("open", command_id="audit", goal="test", error=True)
+        old = wf["graph"]["nodes"][0]["participants"][0]
+        self.assertEqual(old["integration"], "old-slot")
+        old["integration"] = "test"
+        current = self.panel(
+            "save",
+            group="workflows",
+            key="audit",
+            value=wf,
+            revision=loaded["revision"],
+        )["value"]
+        self.assertEqual(current["catalog"], self.cli("migrate"))
+        member = client.call("open", command_id="audit", goal="test")["graphs"][
+            "audit"
+        ]["nodes"][0]["available"][0]
+        self.assertEqual(member["id"], old["id"])
+
+    def test_project_templates_and_pinned_effort(self):
+        import hashlib
+
+        base = self.file.parent
+        config = json.loads(self.file.read_text())
+        config["routes"]["team"].update(
+            host_choice=True, member_effort={"test": {"investigate": "low"}}
+        )
+        self.file.write_text(json.dumps(config))
+        policies = base / "coordination-v1"
+        policies.mkdir()
+        imported = {}
+        for i in range(4):
+            project = str(i) * 64
+            folder = base / "templates-v1" / project
+            folder.mkdir(parents=True)
+            node = {
+                "id": "a",
+                "phase": "investigate",
+                "owners": ["route"],
+                "alternatives": ["test"],
+                "outcome": f"Шаг {i}",
+                "acceptance": "Report",
+            }
+            graph = {"id": "audit", "nodes": [node]}
+            (folder / "graph.json").write_text(json.dumps(graph) if i < 3 else "{")
+            if i == 2:
+                imported[project] = hashlib.sha256(
+                    json.dumps([graph, {}], sort_keys=True).encode()
+                ).hexdigest()
+            policy = {
+                "graph": "audit",
+                "calls": i + 1,
+                "targets": {"test": {"model": f"fixed-{i}", "mode": "inherit"}},
+            }
+            (policies / (project + ".json")).write_text(json.dumps({"policy": policy}))
+        (base / "workflows-v1.json").write_text(
+            json.dumps({"items": {}, "imported": imported})
+        )
+        preview = self.cli("migrate", "--preview")
+        self.assertEqual(self.cli("migrate"), preview)
+        self.assertEqual(set(preview["workflows"]), {"audit", "audit-2"})
+        self.assertIsNone(preview["routes"]["team"]["participants"][0]["effort"])
+        for i, name in enumerate(["audit", "audit-2"]):
+            entry = preview["workflows"][name]
+            self.assertEqual(entry["variants"], [])
+            self.assertEqual(entry["graph"]["calls"], i + 1)
+            person = entry["graph"]["nodes"][0]["participants"][0]
+            self.assertEqual(person["model"], f"fixed-{i}")
+            self.assertEqual(person["effort"], "low")
+        self.cli("migrate", "--restore")
+        self.assertEqual(self.cli("migrate"), preview)
+
     def test_per_command_policy_migration(self):
         self.legacy_commands("lint", "audit")
         policies = self.file.parent / "command-access-v1"
@@ -675,13 +772,14 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         history = Path(self.env["XDG_STATE_HOME"]) / "agent-routes/runs" / ("a" * 16)
         history.mkdir(parents=True)
         (history / "run.json").write_text(
-            '{"route":"original","count":2,"project":"/code","created":125.5}'
+            '{"route":"original","count":2,"project":"/code","created":125.5,'
+            '"managed":{"host":"Lab","workflow":"audit","task":"check","generation":2}}'
         )
         # A missing earlier status must not shift the remaining worker numbers.
         (history / "2").mkdir()
         (history / "2/status.json").write_text(
             '{"state":"done","model":"offline-test","kind":"codex","effort":"high",'
-            '"updated":126.75}'
+            '"updated":126.75,"tokens":{"input":4,"output":2,"turns":1}}'
         )
         (history / "2/result.json").write_text(
             '{"text":"old result","report":"legacy report"}'
@@ -701,6 +799,11 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         row = self.cli("status")[0]
         self.assertEqual(row["command_id"], "original")
         self.assertEqual(row["workspace"], "/code")
+        self.assertEqual(
+            [row[k] for k in ["host", "workflow", "step", "attempt"]],
+            ["Lab", "audit", "check", 2],
+        )
+        self.assertEqual(self.cli("analytics")["usage"], {"input": 4, "output": 2})
         self.assertEqual(row["created"], 125500)
         self.assertEqual(row["workers"][0]["state"], "interrupted")
         self.assertEqual(row["workers"][1]["state"], "completed")

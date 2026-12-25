@@ -35,10 +35,17 @@ fn s(v: &Value) -> &str {
 fn cap(v: &Value) -> Option<u32> {
     v.as_u64().and_then(|n| u32::try_from(n).ok())
 }
-fn participant(v: &Value, r: &Value, key: &str, location: String) -> Participant {
+fn participant(
+    v: &Value,
+    r: &Value,
+    key: &str,
+    location: String,
+    override_model: Option<&str>,
+) -> Participant {
     let t = &v["targets"][key];
-    let pin = r["member_models"][key].as_str();
-    let dynamic = r["host_choice"] == true || t["host_choice"] == true && pin.is_none();
+    let pin = override_model.or(r["member_models"][key].as_str());
+    let dynamic = override_model.is_none()
+        && (r["host_choice"] == true || t["host_choice"] == true && pin.is_none());
     let mut p = Participant {
         id: ParticipantId(stable(&location)),
         integration: key.into(),
@@ -121,10 +128,8 @@ fn graph(v: &Value, old: &Value, p: &Value, identity: &str) -> Result<Graph> {
             }
             let mut seen = BTreeSet::new();
             for r in routes {
-                let mut part = participant(v, r, key, format!("{identity}/{}/{i}", node.id));
-                if let Some(m) = n["models"][key].as_str().or(binding["model"].as_str()) {
-                    part.model = Some(m.into())
-                }
+                let pin = n["models"][key].as_str().or(binding["model"].as_str());
+                let mut part = participant(v, r, key, format!("{identity}/{}/{i}", node.id), pin);
                 part.group = binding["group"].as_str().map(String::from);
                 part.phases = array(&binding["phases"])
                     .map(|x| s(x).to_string())
@@ -156,6 +161,35 @@ fn graph(v: &Value, old: &Value, p: &Value, identity: &str) -> Result<Graph> {
         graph.nodes.push(node);
     }
     Ok(graph)
+}
+// 0.x tracked the last imported graph and layout per project using Python's
+// json.dumps(sort_keys=True), including ASCII escapes and spaces after separators.
+fn legacy_stamp(graph: &Value, layout: &Value) -> String {
+    fn encode(v: &Value) -> String {
+        match v {
+            Value::Array(a) => format!("[{}]", a.iter().map(encode).collect::<Vec<_>>().join(", ")),
+            Value::Object(o) => {
+                let mut keys = o.keys().collect::<Vec<_>>();
+                keys.sort();
+                let fields = keys
+                    .into_iter()
+                    .map(|k| format!("{}: {}", encode(&json!(k)), encode(&o[k])));
+                format!("{{{}}}", fields.collect::<Vec<_>>().join(", "))
+            }
+            _ => {
+                let mut text = String::new();
+                for unit in v.to_string().encode_utf16() {
+                    if unit < 127 {
+                        text.push(unit as u8 as char)
+                    } else {
+                        text.push_str(&format!("\\u{unit:04x}"))
+                    }
+                }
+                text
+            }
+        }
+    }
+    hash(encode(&json!([graph, layout])))
 }
 pub fn convert(v: &Value, fresh: bool) -> Result<Catalog> {
     ensure!(
@@ -190,7 +224,7 @@ pub fn convert(v: &Value, fresh: bool) -> Result<Catalog> {
     for (k, r) in object(&v["routes"]) {
         let parts = array(&r["members"])
             .enumerate()
-            .map(|(i, a)| participant(v, r, s(a), format!("route/{k}/{i}")))
+            .map(|(i, a)| participant(v, r, s(a), format!("route/{k}/{i}"), None))
             .collect();
         c.routes.insert(
             k.clone(),
@@ -210,25 +244,41 @@ pub fn convert(v: &Value, fresh: bool) -> Result<Catalog> {
     let mut items: Map<Value> = object(&library["items"])
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    let mut projects = Map::<String>::new();
     for dir in entries(&base.join("templates-v1"))? {
         if dir.is_symlink() || !dir.join("graph.json").exists() {
             continue;
         }
-        let g = read(&dir.join("graph.json"))?;
+        let project = dir.file_name().unwrap().to_string_lossy().to_string();
+        let Ok(g) = read(&dir.join("graph.json")) else {
+            c.notices
+                .push(format!("Unreadable legacy template {project}"));
+            continue;
+        };
         let key = s(&g["id"]);
-        let layout = read(&dir.join("layout.json")).unwrap_or(json!({}));
-        if items
-            .values()
-            .any(|e| e["graph"] == g && e["layout"] == layout)
-        {
+        let layout = if dir.join("layout.json").exists() {
+            read(&dir.join("layout.json")).unwrap_or(Value::Null)
+        } else {
+            json!({})
+        };
+        if library["imported"][&project] == legacy_stamp(&g, &layout) {
             continue;
         }
+        if !slug(key) || !g["nodes"].is_array() || graph(v, &g, &Value::Null, key).is_err() {
+            c.notices.push(format!("Invalid legacy template {project}"));
+            continue;
+        }
+        let layout: Map<(i32, i32)> = serde_json::from_value(layout).unwrap_or_else(|_| {
+            c.notices.push(format!("Invalid legacy layout {project}"));
+            Map::new()
+        });
         let mut k = key.to_string();
         let mut i = 1;
         while items.contains_key(&k) {
             i += 1;
             k = format!("{}-{i}", key.chars().take(32).collect::<String>());
         }
+        projects.insert(k.clone(), project);
         items.insert(
             k.clone(),
             json!({"key":stable(&dir.to_string_lossy()),"name":k,"graph":g,"layout":layout}),
@@ -242,8 +292,8 @@ pub fn convert(v: &Value, fresh: bool) -> Result<Catalog> {
                     Ok(x) => {
                         // Single-command policies are scoped by filename in 0.x.
                         // Their saved policy need not contain a graph or library ID.
-                        let command = (d == "command-access-v1").then_some(f);
-                        policies.push((command, x["policy"].clone()));
+                        let source = f.file_stem().unwrap().to_string_lossy().to_string();
+                        policies.push((d == "command-access-v1", source, x["policy"].clone()));
                     }
                     Err(_) => c
                         .notices
@@ -259,17 +309,19 @@ pub fn convert(v: &Value, fresh: bool) -> Result<Catalog> {
             .map(String::from)
             .unwrap_or_else(|| stable(&k));
         let mut variants = vec![];
-        for (command, p) in &policies {
-            if command
-                .as_ref()
-                .is_some_and(|path| path.file_stem() != Some(k.as_ref()))
-            {
+        for (command, source, p) in &policies {
+            if *command && (source != &k || projects.contains_key(&k)) {
                 continue;
             }
+            // Project templates are keyed by the project digest, not by their
+            // display slug. Two different projects may both be called review.
+            let project_matches = projects.get(&k) == Some(source) && !*command;
             if p["library"] == key
                 || p["library"].is_null()
-                    && (p["graph"] == k
+                    && (project_matches && p["graph"] == e["graph"]["id"]
+                        || *command && p["graph"] == k
                         || p["mode"] == "commands"
+                            && !projects.contains_key(&k)
                             && e["skill"].is_string()
                             && array(&e["graph"]["nodes"]).all(|n| {
                                 array(&n["alternatives"]).all(|m| p["targets"].get(s(m)).is_some())
@@ -297,6 +349,17 @@ pub fn convert(v: &Value, fresh: bool) -> Result<Catalog> {
         {
             c.notices
                 .push(format!("{k} · choose an executor for legacy native steps"))
+        }
+        for missing in g
+            .nodes
+            .iter()
+            .flat_map(|n| &n.participants)
+            .map(|p| &p.integration)
+            .filter(|id| !c.targets.contains_key(*id))
+            .collect::<BTreeSet<_>>()
+        {
+            c.notices
+                .push(format!("{k} · reassign missing integration {missing}"));
         }
         let prefix = format!("workflow-{k}");
         let conflict = used.contains(&k) || !commands::available(&k);
@@ -353,7 +416,11 @@ pub fn validate(c: &Catalog) -> Result<()> {
             slug(k)
                 && names.insert(k)
                 && !r.participants.is_empty()
+                && r.participants
+                    .iter()
+                    .all(|p| c.targets.contains_key(&p.integration))
                 && r.limit != Some(0)
+                && !r.groups.values().any(|&v| v == 0)
                 && r.calls != Some(0),
             "invalid route {k}"
         )
@@ -375,10 +442,7 @@ pub fn validate(c: &Catalog) -> Result<()> {
             .flat_map(|n| &n.participants),
     ) {
         ensure!(
-            id(&p.id.0)
-                && ids.insert(&p.id)
-                && slug(&p.integration)
-                && c.targets.contains_key(&p.integration),
+            id(&p.id.0) && ids.insert(&p.id) && slug(&p.integration),
             "duplicate or invalid participant"
         );
     }
