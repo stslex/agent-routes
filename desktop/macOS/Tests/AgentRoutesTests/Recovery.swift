@@ -75,50 +75,55 @@ func staleRevisionRefreshesCatalogWithoutReplayingEdit(action: String) async thr
     #expect(try engine.actions() == ["load", "load", "activity"])
 }
 
-@MainActor @Test func closingWindowCancelsBlockedPoll() async throws {
-    let engine = try FakePanel("""
-    case "$line" in
-      *'"action":"activity"'*) read -r again || exit 1 ;;
-      *) exit 1 ;;
-    esac
-    """)
-    defer { engine.remove() }
-    let panel = Panel(engine: engine.pipe)
-    let task = Task { await panel.poll() }
-    defer { task.cancel() }
-    for _ in 0..<100 where !FileManager.default.fileExists(atPath: engine.log.path) {
-        try await Task.sleep(for: .milliseconds(10))
+// Creating a SwiftUI window can occupy the main actor during a timed
+// cancellation. Run the window and deadline checks one at a time.
+@Suite(.serialized)
+struct PanelWindowTests {
+    @MainActor @Test func closingWindowCancelsBlockedPoll() async throws {
+        let engine = try FakePanel("""
+        case "$line" in
+          *'"action":"activity"'*) read -r again || exit 1 ;;
+          *) exit 1 ;;
+        esac
+        """)
+        defer { engine.remove() }
+        let panel = Panel(engine: engine.pipe)
+        let task = Task { await panel.poll() }
+        defer { task.cancel() }
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: engine.log.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(FileManager.default.fileExists(atPath: engine.log.path))
+        let start = ContinuousClock.now
+        task.cancel()
+        await task.value
+        #expect(start.duration(to: .now) < .seconds(1))
+        #expect(panel.error.isEmpty)
+        #expect(try engine.actions() == ["activity"])
     }
-    try #require(FileManager.default.fileExists(atPath: engine.log.path))
-    let start = ContinuousClock.now
-    task.cancel()
-    await task.value
-    #expect(start.duration(to: .now) < .seconds(1))
-    #expect(panel.error.isEmpty)
-    #expect(try engine.actions() == ["activity"])
-}
 
-@Test func unresponsivePanelDoesNotBlockReconnect() async throws {
-    let engine = try FakePanel("""
-    case "$line" in
-      *'"action":"warm"'*) echo '{"id":1,"version":2,"value":"ready"}' ;;
-      *'"action":"activity"'*) trap '' TERM; exec /bin/sleep 5 ;;
-      *'"action":"load"'*) echo '{"id":3,"version":2,"value":"loaded"}' ;;
-      *) exit 1 ;;
-    esac
-    """)
-    defer { engine.remove() }
-    // Measure a stalled reply separately from the first launch of a fresh executable.
-    let ready = try await engine.pipe.send("warm", [:])
-    try #require(ready == .string("ready"))
-    let start = ContinuousClock.now
-    await #expect(throws: EngineDisconnected.self) {
-        try await engine.pipe.send("activity", [:], deadlineAfter: 500_000_000)
+    @Test func unresponsivePanelDoesNotBlockReconnect() async throws {
+        let engine = try FakePanel("""
+        case "$line" in
+          *'"action":"warm"'*) echo '{"id":1,"version":2,"value":"ready"}' ;;
+          *'"action":"activity"'*) trap '' TERM; exec /bin/sleep 5 ;;
+          *'"action":"load"'*) echo '{"id":3,"version":2,"value":"loaded"}' ;;
+          *) exit 1 ;;
+        esac
+        """)
+        defer { engine.remove() }
+        // Measure a stalled reply separately from the first launch of a fresh executable.
+        let ready = try await engine.pipe.send("warm", [:])
+        try #require(ready == .string("ready"))
+        let start = ContinuousClock.now
+        await #expect(throws: EngineDisconnected.self) {
+            try await engine.pipe.send("activity", [:], deadlineAfter: 500_000_000)
+        }
+        #expect(start.duration(to: .now) < .seconds(1))
+        let response = try await engine.pipe.send("load", [:])
+        #expect(response == .string("loaded"))
+        #expect(try engine.actions() == ["warm", "activity", "load"])
     }
-    #expect(start.duration(to: .now) < .seconds(1))
-    let response = try await engine.pipe.send("load", [:])
-    #expect(response == .string("loaded"))
-    #expect(try engine.actions() == ["warm", "activity", "load"])
 }
 
 @MainActor @Test func draftSurvivesDisconnectWithOneSave() async throws {
@@ -226,29 +231,31 @@ func cleanDeleteRefreshesAfterConflictOrLostReply(committed: Bool) async throws 
     #expect(panel.revision == .string("saved") && panel.error.isEmpty)
 }
 
-@MainActor @Test func stoppedChildIsReapedOnWindowClose() async throws {
-    let engine = try FakePanel("""
-    case "$line" in
-      *'"action":"activity"'*) echo $$ > "$0.pid"; kill -STOP $$ ;;
-      *'"action":"load"'*) echo '{"id":2,"version":2,"value":"reopened"}' ;;
-    esac
-    """)
-    defer { engine.remove() }
-    let panel = Panel(engine: engine.pipe)
-    let lifecycle = PanelLifecycle()
-    lifecycle.panel = panel
-    lifecycle.setPolling(true)
-    defer { lifecycle.setPolling(false) }
-    let pidFile = engine.dir.appendingPathComponent("agent-routes.pid")
-    for _ in 0..<200 where !FileManager.default.fileExists(atPath: pidFile.path) {
-        try await Task.sleep(for: .milliseconds(10))
+extension PanelWindowTests {
+    @MainActor @Test func stoppedChildIsReapedOnWindowClose() async throws {
+        let engine = try FakePanel("""
+        case "$line" in
+          *'"action":"activity"'*) echo $$ > "$0.pid"; kill -STOP $$ ;;
+          *'"action":"load"'*) echo '{"id":2,"version":2,"value":"reopened"}' ;;
+        esac
+        """)
+        defer { engine.remove() }
+        let panel = Panel(engine: engine.pipe)
+        let lifecycle = PanelLifecycle()
+        lifecycle.panel = panel
+        lifecycle.setPolling(true)
+        defer { lifecycle.setPolling(false) }
+        let pidFile = engine.dir.appendingPathComponent("agent-routes.pid")
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: pidFile.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let pid = try #require(Int32(String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        let start = ContinuousClock.now
+        lifecycle.setPolling(false)
+        let response = try await engine.pipe.send("load", [:])
+        #expect(start.duration(to: .now) < .seconds(1))
+        #expect(response.str == "reopened")
+        #expect(kill(pid, 0) == -1 && errno == ESRCH)
+        #expect(try engine.actions() == ["activity", "load"])
     }
-    let pid = try #require(Int32(String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
-    let start = ContinuousClock.now
-    lifecycle.setPolling(false)
-    let response = try await engine.pipe.send("load", [:])
-    #expect(start.duration(to: .now) < .seconds(1))
-    #expect(response.str == "reopened")
-    #expect(kill(pid, 0) == -1 && errno == ESRCH)
-    #expect(try engine.actions() == ["activity", "load"])
 }
