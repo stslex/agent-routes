@@ -34,7 +34,9 @@ for item in "$engine" "$app"; do
 done
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then
   ditto -c -k --keepParent "$app" "$work/notary.zip"
-  xcrun notarytool submit "$work/notary.zip" --keychain-profile "$NOTARY_PROFILE" --wait
+  auth=(--keychain-profile "$NOTARY_PROFILE")
+  if [[ -n "${NOTARY_KEYCHAIN:-}" ]]; then auth+=(--keychain "$NOTARY_KEYCHAIN"); fi
+  xcrun notarytool submit "$work/notary.zip" "${auth[@]}" --wait
   xcrun stapler staple "$app"
   xcrun stapler validate "$app"
 fi

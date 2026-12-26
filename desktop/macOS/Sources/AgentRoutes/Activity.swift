@@ -283,10 +283,12 @@ struct Preferences: View {
                     Text("English").tag("en")
                 }
                 Toggle(p.t("Menu bar","Строка меню"), isOn: Binding(get: { p.catalog["tray"].yes },
-                    set: { p.send("preferences", ["tray":.bool($0), "revision":p.revision]) }))
+                    set: { p.writePreferences(["tray":.bool($0)]) }))
+                    .disabled(!p.canWritePreferences)
                 Stepper(p.t("Timeout in minutes","Таймаут в минутах") + " · \(p.catalog["timeout_minutes"].int)",
                         value: Binding(get: { max(1,p.catalog["timeout_minutes"].int) },
-                                       set: { p.send("preferences", ["timeout_minutes":.number($0), "revision":p.revision]) }), in: 1...180)
+                                       set: { p.writePreferences(["timeout_minutes":.number($0)]) }), in: 1...180)
+                    .disabled(!p.canWritePreferences)
             }
             Section(p.t("MCP clients","Клиенты MCP")) {
                 ForEach(p.hosts.indices, id: \.self) { i in
@@ -306,7 +308,8 @@ struct Preferences: View {
                 Text(verbatim: PanelPipe.bundledEngine.path + "\nmcp").font(.body.monospaced()).textSelection(.enabled)
                 Button(p.migrationPending
                        ? p.t("Migrate and refresh commands","Перенести настройки и обновить команды")
-                       : p.t("Refresh commands","Обновить команды")) { p.send("sync", ["revision": p.revision]) }
+                       : p.t("Refresh commands","Обновить команды")) { p.writePreferences() }
+                    .disabled(!p.canWritePreferences)
                 ForEach(p.catalog["notices"].list.indices, id: \.self) { i in Text(p.notice(p.catalog["notices"][i].str)) }
             }
             Section(p.t("Updates","Обновления")) {

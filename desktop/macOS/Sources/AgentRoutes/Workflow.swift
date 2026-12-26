@@ -49,6 +49,9 @@ struct Workflow: View {
                 ForEach(editor.allowedWorkflows(in: p.catalog["workflows"]), id: \.self) { id in
                     Toggle("$"+id,isOn:graph["workflows"].includes(id))
                 }
+                ForEach(editor.unavailableWorkflows(in: p.catalog["workflows"]), id: \.self) { id in
+                    Toggle("$" + id + p.t(" · unavailable", " · недоступен"),isOn:graph["workflows"].includes(id))
+                }
             }
         } else {
             Section {

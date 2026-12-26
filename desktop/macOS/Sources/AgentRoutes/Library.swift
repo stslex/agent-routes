@@ -50,6 +50,11 @@ extension Binding where Value == Doc {
         }.sorted()
     }
 
+    func unavailableWorkflows(in entries: Doc) -> [String] {
+        let selected = Set(draft["graph"]["workflows"].list.map(\.str))
+        return selected.subtracting(allowedWorkflows(in: entries)).sorted()
+    }
+
     func edit(_ value: Doc) {
         guard value != draft else { return }
         if undo.count >= 50 { undo.removeFirst() }
@@ -109,16 +114,24 @@ extension Binding where Value == Doc {
     }
 
     func save(_ panel: Panel, remove: Bool) async {
-        guard !busy, remove ? !original.isEmpty : dirty && !key.isEmpty && commitID() else { return }
+        guard !busy, revision != .null else { return }
+        if remove {
+            guard !original.isEmpty else { return }
+        } else {
+            guard !key.isEmpty, commitID() else { return }
+            guard dirty else { refresh(panel); return }
+        }
+        var succeeded = false
         busy = true
         defer {
             busy = false
             // A recovery load during save skipped this editor while it was busy.
-            if dirty { refresh(panel) }
+            if !succeeded { refresh(panel) }
         }
         let args: [String:Doc] = ["group":.string(group), "key":.string(remove ? original : key), "original":.string(original),
             "value":draft.normalizedPaths,"new":.bool(original.isEmpty),"delete":.bool(remove),"revision":revision]
         await panel.call("save",args) { _ in
+            succeeded = true
             self.load(remove ? (panel.catalog[self.group].fields.keys.sorted().first ?? "") : self.key, panel)
         }
     }
@@ -277,6 +290,9 @@ struct ParticipantFields: View {
     @Binding var person: Doc
     let keys: [String]
     @State private var options = Doc.null
+    var levels: [String] {
+        options["levels"].list.filter { person["levels"].list.isEmpty || person["levels"].list.contains($0) }.map(\.str)
+    }
     var body: some View {
         Group {
             Picker(p.t("Integration","Интеграция"), selection:$person["integration"].text) {
@@ -297,7 +313,11 @@ struct ParticipantFields: View {
             }
             Picker(p.t("Effort","Усилие"),selection:$person["effort"].optional) {
                 Text(p.t("Lead decides","Решает ведущий")).tag("")
-                ForEach(options["levels"].list.filter { person["levels"].list.isEmpty || person["levels"].list.contains($0) }.map(\.str),id:\.self) { Text($0) }
+                let current = person["effort"].str
+                if !current.isEmpty && !levels.contains(current) {
+                    Text(options == .null ? current : current + p.t(" · unsupported", " · недоступно")).tag(current)
+                }
+                ForEach(levels,id:\.self) { Text($0) }
             }
             if !person["phase_effort"].fields.isEmpty {
                 Text(person["phase_effort"].formatted)

@@ -117,6 +117,10 @@ import Testing
     let workflows = Doc.object(["existing": single, "edited": single, "other": single,
                                 "multi": .object(["graph": .object(["kind": .string("multi")])])])
     #expect(editor.allowedWorkflows(in: workflows) == ["other"])
+    editor.draft["graph"]["workflows"] = .array(["multi","edited","other","deleted"].map(Doc.string))
+    #expect(editor.unavailableWorkflows(in: workflows) == ["deleted", "edited", "multi"])
+    editor.draft["graph"]["workflows"] = .array([.string("other")])
+    #expect(editor.unavailableWorkflows(in: workflows).isEmpty)
     editor.key = "fresh"
     #expect(editor.allowedWorkflows(in: workflows) == ["edited", "other"])
 }

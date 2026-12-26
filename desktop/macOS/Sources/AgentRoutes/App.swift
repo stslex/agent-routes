@@ -9,6 +9,7 @@ import RyokuDesign
     @Published var catalog: Doc = .null
     @Published var revision = Doc.null
     @Published var migrationPending = false
+    @Published private(set) var writingPreferences = false
     @Published var rows: [Doc] = []
     @Published var hosts: [Doc] = []
     @Published var error = ""
@@ -27,7 +28,8 @@ import RyokuDesign
     let integrations = EditorSession("targets")
     var editors: [EditorSession] { [routes, workflows, integrations] }
     var hasDraft: Bool { editors.contains { $0.dirty || $0.busy } }
-    var canRestart: Bool { !hasDraft && active == 0 && error.isEmpty && revision != .null }
+    var canWritePreferences: Bool { revision != .null && !writingPreferences }
+    var canRestart: Bool { !writingPreferences && !hasDraft && active == 0 && error.isEmpty && revision != .null }
     private var reloadPending = false
     init(engine: PanelPipe = PanelPipe()) { self.engine = engine }
     var active: Int {
@@ -87,6 +89,17 @@ import RyokuDesign
         }
     }
     func send(_ action: String, _ args: [String: Doc] = [:]) { Task { await call(action, args) } }
+    @discardableResult
+    func writePreferences(_ values: [String: Doc]? = nil) -> Task<Void, Never>? {
+        guard canWritePreferences else { return nil }
+        writingPreferences = true
+        var args = values ?? [:]
+        args["revision"] = revision
+        return Task {
+            defer { writingPreferences = false }
+            await call(values == nil ? "sync" : "preferences", args)
+        }
+    }
     func poll() async {
         while !Task.isCancelled {
             await call("activity")
@@ -395,7 +408,10 @@ struct Dashboard: View {
             }
         }
         .environment(\.locale, p.locale)
-        .onChange(of: p.tab) { p.query = "" }
+        .onChange(of: p.tab) {
+            NSApp.keyWindow?.makeFirstResponder(nil)
+            p.query = ""
+        }
         .alert(p.error, isPresented: Binding(get: { !p.error.isEmpty }, set: { if !$0 { p.error = "" } })) { Button("OK") {} }
         .sheet(isPresented: Binding(get: { !p.report.isEmpty }, set: { if !$0 { p.report = "" } })) {
             VStack {

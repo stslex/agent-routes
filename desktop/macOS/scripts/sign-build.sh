@@ -21,8 +21,8 @@ security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.ke
 SIGN_IDENTITY=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application:/ {print $2}')
 [[ "$SIGN_IDENTITY" =~ ^[A-F0-9]{40}$ ]]
 printf '%s' "$MACOS_NOTARY_KEY" | base64 -D > "$work/key.p8"
-export SIGN_IDENTITY NOTARY_PROFILE="AgentRoutes-$GITHUB_RUN_ID"
+export SIGN_IDENTITY NOTARY_KEYCHAIN="$keychain" NOTARY_PROFILE="AgentRoutes-$GITHUB_RUN_ID"
 xcrun notarytool store-credentials "$NOTARY_PROFILE" --key "$work/key.p8" \
-  --key-id "$MACOS_KEY_ID" --issuer "$MACOS_ISSUER"
+  --key-id "$MACOS_KEY_ID" --issuer "$MACOS_ISSUER" --keychain "$NOTARY_KEYCHAIN"
 unset MACOS_CERTIFICATE MACOS_CERTIFICATE_PASSWORD MACOS_NOTARY_KEY MACOS_KEY_ID MACOS_ISSUER
 desktop/macOS/scripts/build.sh "$1"

@@ -180,6 +180,52 @@ func staleRevisionRefreshesCatalogWithoutReplayingEdit(action: String) async thr
     #expect(!editor.dirty && editor.revision == .string("saved"))
 }
 
+@MainActor @Test(arguments: [false, true])
+func cleanDeleteRefreshesAfterConflictOrLostReply(committed: Bool) async throws {
+    let save = committed ? "exit 1" : #"echo '{"id":1,"version":2,"error":"catalog changed, reload before saving"}'"#
+    let routes = committed ? "{}" : #"{"team":{"name":"original"}}"#
+    let engine = try FakePanel("""
+    case "$line" in
+      *'"action":"save"'*) \(save) ;;
+      *'"action":"load"'*) echo '{"id":2,"version":2,"value":{"catalog":{"routes":\(routes)},"revision":"next"}}' ;;
+      *) exit 1 ;;
+    esac
+    """)
+    defer { engine.remove() }
+    let panel = Panel(engine: engine.pipe)
+    panel.catalog["routes"]["team"]["name"] = .string("original")
+    panel.revision = .string("start")
+    let editor = panel.routes
+    editor.load("team", panel)
+    #expect(!editor.dirty)
+    await editor.save(panel, remove: true)
+    #expect(try engine.actions() == ["save", "load"])
+    #expect(!editor.dirty && editor.revision == .string("next"))
+    #expect(editor.original == (committed ? "" : "team"))
+}
+
+@MainActor @Test func preferencesGateWritesBeforeLoadAndDuringCommit() async throws {
+    let engine = try FakePanel("""
+    case "$line" in
+      *'"action":"preferences"'*) echo '{"id":1,"version":2,"value":{"catalog":{"tray":true},"revision":"next"}}' ;;
+      *'"action":"sync"'*'"revision":"next"'*|*'"revision":"next"'*'"action":"sync"'*) echo '{"id":2,"version":2,"value":{"catalog":{"tray":true},"revision":"saved"}}' ;;
+      *) exit 1 ;;
+    esac
+    """)
+    defer { engine.remove() }
+    let panel = Panel(engine: engine.pipe)
+    #expect(panel.writePreferences() == nil)
+    panel.revision = .string("start")
+    let write = try #require(panel.writePreferences(["tray":.bool(true)]))
+    #expect(!panel.canWritePreferences && !panel.canRestart)
+    #expect(panel.writePreferences(["timeout_minutes":.number(5)]) == nil)
+    await write.value
+    #expect(panel.canWritePreferences && panel.revision == .string("next"))
+    await panel.writePreferences()?.value
+    #expect(try engine.actions() == ["preferences", "sync"])
+    #expect(panel.revision == .string("saved") && panel.error.isEmpty)
+}
+
 @MainActor @Test func stoppedChildIsReapedOnWindowClose() async throws {
     let engine = try FakePanel("""
     case "$line" in

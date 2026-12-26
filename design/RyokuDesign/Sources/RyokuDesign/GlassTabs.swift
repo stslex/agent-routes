@@ -33,6 +33,7 @@ private struct TabPage: ViewModifier {
             .animation(active ? motion.settle : nil, value: active)
             .opacity(active ? 1 : 0)
             .transaction(value: active) { $0.animation = nil }
+            .disabled(!active)
             .allowsHitTesting(active)
             .accessibilityHidden(!active)
     }
