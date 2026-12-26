@@ -17,7 +17,7 @@ func workflowReopensTheInspectorWithAnUnfinishedRename(invalid: String) {
     #expect(!editor.commitID())
     editor.refresh(panel)
 
-    let entry = Binding<Doc>(get: { editor.draft }, set: editor.edit)
+    let entry = editor.draftBinding
     let reopened = Workflow(entry: entry, editor: editor)
     #expect(reopened.current == 1)
     #expect(editor.rename?.text == invalid)
@@ -53,7 +53,7 @@ func workflowReopensTheInspectorWithAnUnfinishedRename(invalid: String) {
     editor.load("", Panel(), multi: true)
     editor.draft["graph"]["workflows"] = .array([.string("unresolved"), .string("gone")])
     let before = editor.draft
-    let members = Binding<Doc>(get: { editor.draft }, set: editor.edit)["graph"]["workflows"]
+    let members = editor.draftBinding["graph"]["workflows"]
     #expect(editor.allowedWorkflows(in: catalog) == ["ok"])
     #expect(editor.unavailableWorkflows(in: catalog) == ["gone", "unresolved"])
     members.includes("gone").wrappedValue = false

@@ -42,7 +42,7 @@ import Testing
     let editor = EditorSession("workflows")
     editor.draft = .object(["effort": .string("high"), "model": .null])
     let initial = editor.draft
-    let model = Binding<Doc>(get: { editor.draft }, set: editor.edit)["model"].optional
+    let model = editor.draftBinding["model"].optional
     model.wrappedValue = "custom/model"
     let chosen = editor.draft
     #expect(chosen["model"] == .string("custom/model"))
@@ -193,7 +193,7 @@ import Testing
         let member = workflow ? saved["nodes"][tests]["participants"][0] : saved["participants"][1]
         for (key, value) in settings { #expect(member[key] == value) }
 
-        let draft = Binding<Doc>(get: { editor.draft }, set: editor.edit)
+        let draft = editor.draftBinding
         let person = workflow ? draft["graph"]["nodes"][tests]["participants"][0] : draft["participants"][1]
         person["model"].optional.wrappedValue = ""
         await editor.save(panel, remove: false)

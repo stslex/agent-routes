@@ -45,6 +45,11 @@ extension Binding where Value == Doc {
     init(_ group: String) { self.group = group }
     var dirty: Bool { rename != nil || draft != saved || key != original }
 
+    // Swift 6.3 crashes in IRGen if the isolated edit method is passed directly as the setter.
+    var draftBinding: Binding<Doc> {
+        Binding(get: { self.draft }, set: { self.edit($0) })
+    }
+
     func allowedWorkflows(in entries: Doc) -> [String] {
         entries.fields.keys.filter { id in
             id != original && id != key && entries[id]["graph"]["kind"].str == "workflow"
@@ -272,9 +277,7 @@ struct Library: View {
     private var original: String { editor.original }
     private var draft: Doc { editor.draft }
     private var entries: Doc { p.catalog[group] }
-    private var editable: Binding<Doc> {
-        Binding(get: { draft }, set: editor.edit)
-    }
+    private var editable: Binding<Doc> { editor.draftBinding }
 
     private func select(_ id: String?, multi: Bool = false) {
         next = id
