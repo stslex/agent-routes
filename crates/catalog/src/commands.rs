@@ -1,6 +1,15 @@
 use super::*;
 use std::{io::Read, os::unix::fs::OpenOptionsExt};
 const POLICY: &str = "policy:\n  allow_implicit_invocation: false\n";
+const ORIGINAL_SELECTION: &str = "For multi-workflows choose a\nsequence from the listed workflows with routes_workflow. Follow dependencies.";
+const SELECTION: &str = "For multi-workflows use routes_workflow with a listed
+workflow, a short reason and a fresh stable request_id to open a pass at any point.
+Keep the same invocation_id. Include workflow and workflow_call_id in preview and
+takeover requests. Resume an existing pass by its workflow_call_id and supply a
+workflow_reason in preview to explain the return. Open a new pass to repeat a
+workflow. You may still choose a sequence upfront.
+Follow dependencies. Keep independent work running. Pass selected accepted results
+as inputs. Decide an overlapping patch before previewing the next edit.";
 fn folder(k: &str) -> PathBuf {
     home().join(".agents/skills").join(k)
 }
@@ -29,8 +38,7 @@ Use only when the user explicitly selects {label}. You lead in this session.
 Open routes_open with command_id="{name}", goal and your active lead_model. Honor preview_only.
 Do not start a second planner or make a model call for routing.
 Select only eligible participants in this command by participant_id. Fill only unset
-fields. Never delegate to your own model or its aliases. For multi-workflows choose a
-sequence from the listed workflows with routes_workflow. Follow dependencies.
+fields. Never delegate to your own model or its aliases. {SELECTION}
 Use routes_preview for each step. Supply focused files, diff or filtered full_snapshot,
 selected prior inputs, concrete tasks and writable paths. Keep independent reviews neutral.
 Inspect recipients, accounts and scope. For normal steps use routes_start with preview_id
@@ -47,7 +55,9 @@ unless instructed.
     )
 }
 fn owned(text: &str, k: &str, old: &Value) -> bool {
-    if text == command(k) {
+    let current = command(k);
+    // Upgrade only exact generated v2 commands. Preserve all user edits.
+    if text == current || text == current.replacen(SELECTION, ORIGINAL_SELECTION, 1) {
         return true;
     }
     if let Some(key) = k.strip_prefix("workflow-")
@@ -86,6 +96,9 @@ type Backup = Map<Option<String>>;
 fn destination(key: &str) -> Result<PathBuf> {
     if key == "config.json" {
         return Ok(cfg());
+    }
+    if key == archive::FILE {
+        return Ok(config().join(key));
     }
     let (k, f) = key.split_once('/').context("invalid backup")?;
     ensure!(
@@ -190,7 +203,18 @@ pub fn restore() -> Result<()> {
         if k != "config.json" {
             let path = destination(k)?;
             let unchanged = match v {
-                Some(expected) => managed_text(&path).is_ok_and(|text| text == *expected),
+                Some(expected) => managed_text(&path).is_ok_and(|text| {
+                    if text == *expected {
+                        return true;
+                    }
+                    // A normal sync can upgrade the exact generated template
+                    // after migration. Keep the original manifest immutable.
+                    k.strip_suffix("/SKILL.md").is_some_and(|name| {
+                        let current = command(name);
+                        text == current
+                            && *expected == current.replacen(SELECTION, ORIGINAL_SELECTION, 1)
+                    })
+                }),
                 None => !path.try_exists()?,
             };
             ensure!(unchanged, "edited file {k}, restore cancelled")
@@ -257,12 +281,27 @@ pub(super) fn planned(c: &Catalog) -> Result<Catalog> {
     Ok(plan(c, c, true)?.0)
 }
 pub(super) fn write(c: &Catalog, previous: &Catalog) -> Result<Catalog> {
+    write_with_archive(c, previous, None)
+}
+
+pub(super) fn write_with_archive(
+    c: &Catalog,
+    previous: &Catalog,
+    archive: Option<String>,
+) -> Result<Catalog> {
     let first = !cfg().exists() || read(&cfg())?["version"] != 2;
-    let (c, changes) = plan(c, previous, first)?;
-    let undo = capture(&changes)?;
+    let (c, mut changes) = plan(c, previous, first)?;
+    let mut undo = capture(&changes)?;
     // A user may return to 0.x, edit the catalog and then upgrade again.
     if first {
         save(&backup(), (&undo, &changes))?
+    }
+    // The local archive survives a 0.x rollback, but participates in the
+    // same crash recovery transaction as this edit and its generated commands.
+    if let Some(data) = archive {
+        let update = Backup::from([(archive::FILE.into(), Some(data))]);
+        undo.extend(capture(&update)?);
+        changes.extend(update);
     }
     save(&journal(), (&undo, &changes))?;
     if let Err(e) = apply(&changes) {

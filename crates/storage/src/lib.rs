@@ -295,6 +295,24 @@ impl Db {
         Ok(())
     }
 }
+/// Use the same keys for the preview, pending decisions and interprocess queue.
+/// The assignment and patch retain the original spelling of each path.
+pub fn write_keys(workspace: &str, paths: &[String], case_sensitive: bool) -> Value {
+    Value::Array(
+        paths
+            .iter()
+            .map(|path| {
+                let key = format!("{workspace}/{path}");
+                Value::String(if case_sensitive {
+                    key
+                } else {
+                    key.to_lowercase()
+                })
+            })
+            .collect(),
+    )
+}
+
 pub fn interferes(a: &Value, b: &Value) -> bool {
     a.as_array()
         .into_iter()
@@ -407,6 +425,35 @@ mod tests {
             &[json!({"attempt_id":"one","limits":{}})],
         )?;
         Ok(db)
+    }
+
+    #[test]
+    fn write_key_case_is_shared_across_scopes_and_queue_claims() -> Result<()> {
+        for case_sensitive in [true, false] {
+            let mut db = Db::initialize(Connection::open_in_memory()?)?;
+            for (id, root, path) in [
+                ("first", "/work", "Docs"),
+                ("second", "/work/docs", "Note.md"),
+                ("third", "/work", "docs-extra/Note.md"),
+            ] {
+                let keys = write_keys(root, &[path.into()], case_sensitive);
+                db.register(
+                    id,
+                    id,
+                    id,
+                    &json!({"run_id":id}),
+                    &[json!({"attempt_id":id, "limits":{}, "write_keys":keys})],
+                )?;
+            }
+            assert!(db.claim("first", 1)?);
+            assert_eq!(db.claim("second", 1)?, case_sensitive);
+            assert!(db.claim("third", 1)?);
+            db.finish("first", 1, "completed", "done")?;
+            if !case_sensitive {
+                assert!(db.claim("second", 1)?);
+            }
+        }
+        Ok(())
     }
 
     #[test]

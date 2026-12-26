@@ -1,10 +1,11 @@
 import SwiftUI
-import RyokuDesign
+import SlexUi
 
 extension Panel {
     func message(_ text: String) -> String {
         guard t("en", "ru") == "ru" else { return text }
         let messages = [
+            "Missing usage breakdown": "Движок не вернул детализацию расходов.",
             "No check yet": "Проверки ещё не было",
             "Checking GitHub…": "Проверяем GitHub…",
             "No newer build available.": "Установлена последняя версия.",
@@ -22,6 +23,10 @@ extension Panel {
             "The local engine stopped responding.": "Локальный движок перестал отвечать.",
             "The local engine closed the connection.": "Локальный движок закрыл соединение.",
             "The previous local engine is still stopping.": "Предыдущий процесс движка ещё завершается.",
+            "ID already exists": "Запись с таким ID уже есть. Переименуйте её перед восстановлением.",
+            "archived entry missing": "Запись уже восстановлена или архив изменился.",
+            "restore linked entries first": "Сначала восстановите связанные интеграции, маршруты и сценарии и проверьте, что они включены.",
+            "duplicate or invalid participant": "Участник с таким ID уже существует или ID некорректен.",
             "invalid paths": "Проверьте пути чтения и записи. Для реализации укажите пути патча или поручите выбор ведущему.",
             "invalid or duplicate step": "У шага неверный или повторяющийся идентификатор.",
             "missing dependency or cycle": "В графе есть цикл или отсутствует зависимость.",
@@ -71,14 +76,25 @@ extension Panel {
         return t(state,translations[state] ?? state)
     }
 }
+#if DEBUG && AGENT_ROUTES_DEMO
+@MainActor @Observable private final class DemoPlayback {
+    var frame = 0
+    var playing = true
+
+    func advance() {
+        frame += 1
+        if frame == 4 { playing = false }
+    }
+}
+#endif
+
 struct Activity: View {
-    @EnvironmentObject var p: Panel
+    @Environment(Panel.self) var p
     @State private var selected: String?
     @State private var lead = ""
     @State private var status = ""
-    @State private var events: [Doc] = []
 
-    static func groups(_ runs: [Doc], lead: String, status: String, query: String) -> [[Doc]] {
+    nonisolated static func groups(_ runs: [Doc], lead: String, status: String, query: String) -> [[Doc]] {
         var seen = Set<String>()
         let rows = Dictionary(grouping: runs, by: \.invocationID)
         return runs.compactMap { row -> [Doc]? in
@@ -92,141 +108,296 @@ struct Activity: View {
         }
     }
     func filter(_ options: [String], _ title: String, _ value: Binding<String>, translate: Bool = false) -> some View {
-        Picker(title, selection: value) {
-            Text(title).tag("")
-            ForEach(Set(options).sorted().filter { !$0.isEmpty }, id: \.self) { Text(translate ? p.label($0) : $0).tag($0) }
-        }.labelsHidden()
+        let label = value.wrappedValue.isEmpty ? title : (translate ? p.label(value.wrappedValue) : value.wrappedValue)
+        return Menu {
+            Picker(title, selection: value) {
+                Text(title).tag("")
+                ForEach(Set(options).sorted().filter { !$0.isEmpty }, id: \.self) {
+                    Text(translate ? p.label($0) : $0).tag($0)
+                }
+            }.pickerStyle(.inline)
+        } label: {
+            Text(label).lineLimit(1).truncationMode(.middle)
+        }
+            .menuStyle(.button).buttonStyle(SlexActionStyle()).controlSize(.small)
+            .accessibilityLabel(title).accessibilityValue(label)
             .onChange(of: options) {
                 if !options.contains(value.wrappedValue) { value.wrappedValue = "" }
             }
     }
-    func title(_ r: Doc) -> String { "$" + r["command_id"].str + "   " + r["title"].str }
+    @Environment(\.slexMotion) private var motion
+    #if DEBUG && AGENT_ROUTES_DEMO
+    @State private var playback = DemoPlayback()
+    #endif
+
+    private var animateAgents: Bool {
+        #if DEBUG && AGENT_ROUTES_DEMO
+        playback.playing && p.windowActive && p.tab == 0
+        #else
+        p.windowActive && p.tab == 0
+        #endif
+    }
+
+    private var activityRows: [Doc] {
+        #if DEBUG && AGENT_ROUTES_DEMO
+        DemoFixtures.liveRows(frame: playback.frame, russian: p.t("en", "ru") == "ru") + p.rows
+        #else
+        p.rows
+        #endif
+    }
+
     var body: some View {
-        let data = Self.groups(p.rows, lead: lead, status: status, query: p.tab == 0 ? p.query : "")
+        let rows = activityRows
+        let data = Self.groups(rows, lead: lead, status: status, query: p.query)
         let current = data.first(where: { $0.firstID == selected }) ?? data.first
         HSplitView {
-            VStack {
-                HStack {
-                    filter(p.rows.map(\.activityLead), p.t("All leads","Ведущий"), $lead)
-                    filter(p.rows.map { $0["state"].str }, p.t("All states","Статус"), $status, translate: true)
-                }.padding(.horizontal)
-                List {
-                    ForEach(data, id: \.firstID) { group in
-                        let active = group.firstID == current?.firstID
-                        Button { selected = group.firstID } label: {
-                            summary(group[0], active: active)
-                        }.buttonStyle(.plain)
-                            .accessibilityAddTraits(active ? .isSelected : [])
-                    }
-                }.onMoveCommand { direction in
-                    guard let i = data.firstIndex(where: { $0.firstID == current?.firstID }) else { return }
-                    let next = i + (direction == .down ? 1 : direction == .up ? -1 : 0)
-                    if data.indices.contains(next) { selected = data[next].firstID }
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    filter(rows.map(\.activityLead), p.t("All leads","Ведущий"), $lead)
+                    filter(rows.map { $0["state"].str }, p.t("All states","Статус"), $status, translate: true)
                 }
-                Button(p.t("Usage","Расходы")) { p.send("analytics") }
-            }.padding(.vertical).frame(minWidth: 250, idealWidth: 340, maxWidth: 370)
+                .padding(.horizontal, 12).frame(height: 60)
+                runList(data, current?.firstID)
+            }
+            .frame(minWidth: 232, idealWidth: 278, maxWidth: 334)
             if let group = current {
-                details(group)
+                InvocationDetails(group: group, active: p.windowActive && p.tab == 0)
+                    #if DEBUG && AGENT_ROUTES_DEMO
+                    .environment(playback)
+                    #endif
+                    .id(group.firstID)
+                    .modifier(LibraryArrival(selection: group.firstID))
+                    .frame(minWidth: 394, maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ContentUnavailableView(p.rows.isEmpty ? p.t("Start a command in chat","Запустите команду в чате") :
+                ContentUnavailableView(rows.isEmpty ? p.t("Start a command in chat","Запустите команду в чате") :
                     p.t("No matching runs","Нет подходящих запусков"), systemImage: "waveform")
             }
         }
-    }
-    func summary(_ row: Doc, active: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title(row)).font(RyokuType.rowTitle).lineLimit(1)
-            Text(row["workspace"].str).lineLimit(1).truncationMode(.middle).foregroundStyle(RyokuInk.secondary)
-            HStack {
-                Text(row.activityLead).foregroundStyle(RyokuInk.accent)
-                Spacer()
-                Text(p.label(row["state"].str))
+        #if DEBUG && AGENT_ROUTES_DEMO
+        .task(id: animateAgents) {
+            guard animateAgents else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                guard animateAgents else { return }
+                playback.advance()
             }
-        }.font(RyokuType.detail).padding(10).contentShape(Rectangle())
-            .background(RyokuInk.accent.opacity(active ? 0.13 : 0), in: RyokuMetrics.rowShape)
+        }
+        #endif
     }
-    func details(_ group: [Doc]) -> some View {
+
+    private func runList(_ data: [[Doc]], _ current: String?) -> some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(spacing: 4) {
+                    ForEach(data, id: \.firstID) { group in
+                        let row = group[0]
+                        let state = AgentState(row["state"].str)
+                        Button { selected = group.firstID } label: {
+                            HStack(spacing: 11) {
+                                Capsule().fill(state.color).frame(width: 3, height: 34)
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(row.commandTitle).font(SlexType.rowTitle).lineLimit(1)
+                                    Text(row["workspace"].str).lineLimit(1).truncationMode(.middle)
+                                        .foregroundStyle(SlexInk.secondary)
+                                    HStack {
+                                        Text(row.activityLead).foregroundStyle(SlexInk.secondary)
+                                        Spacer()
+                                        AgentBadge(state: state)
+                                    }
+                                }
+                            }.font(SlexType.detail)
+                                .padding(.horizontal, 12)
+                                .frame(maxWidth: .infinity, minHeight: 82, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(SlexActionStyle(.row))
+                        .accessibilityAddTraits(group.firstID == current ? .isSelected : [])
+                    }
+                }
+                .background(alignment: .top) {
+                    if let index = data.firstIndex(where: { $0.firstID == current }) {
+                        SlexListSelection(index: index, rowHeight: 82, spacing: 4)
+                            .id(data.map(\.firstID))
+                    }
+                }
+                .padding(.horizontal, 10).padding(.bottom, 10)
+            }
+            .onMoveCommand { direction in
+                guard let i = data.firstIndex(where: { $0.firstID == current }) else { return }
+                let next = i + (direction == .down ? 1 : direction == .up ? -1 : 0)
+                guard next != i && data.indices.contains(next) else { return }
+                selected = data[next].firstID
+                withAnimation(motion.settle) { reader.scrollTo(data[next].firstID) }
+            }
+        }
+    }
+}
+
+private struct InvocationDetails: View {
+    @Environment(Panel.self) private var p
+    @Environment(\.slexMotion) private var motion
+    let group: [Doc]
+    let active: Bool
+    @Namespace private var stepSelection
+    #if DEBUG && AGENT_ROUTES_DEMO
+    @Environment(DemoPlayback.self) private var playback
+    private var animating: Bool { active && playback.playing }
+    #else
+    private var animating: Bool { active }
+    #endif
+    @State private var selectedRun: String?
+    @State private var events: [Doc] = []
+
+    var body: some View {
         let row = group[0]
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(title(row)).font(RyokuType.title)
-                Text(row["workspace"].str).foregroundStyle(RyokuInk.secondary)
-                Label([p.t("Lead","Ведущий"),row.activityLead,row["lead_model"].str].filter { !$0.isEmpty }.joined(separator: "   ·   "), systemImage: "person.crop.circle")
-                    .foregroundStyle(RyokuInk.accent).bold().padding().frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RyokuInk.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
-                if row["sequence"].list.count > 1 {
-                    Text(row["sequence"].list.map(\.str).joined(separator:" → ")).font(RyokuType.section)
+        let run = group.first(where: { $0.runID == selectedRun }) ?? row
+        ScrollView {
+            VStack(alignment: .leading, spacing: 17) {
+                HStack {
+                    Text(row.commandTitle).font(SlexType.title).textSelection(.enabled)
+                    Spacer()
+                    AgentBadge(state: AgentState(run["state"].str), pill: true)
                 }
-                ForEach(group, id: \.runID) { run in
-                    HStack {
-                        Text(run.activityHeading(phase: p.label(run["phase"].str))).font(RyokuType.section)
-                        Spacer()
-                        if let created = run.createdAt {
-                            Text(created, format: .dateTime.day().month().year().hour().minute().second())
-                                .font(RyokuType.detail).foregroundStyle(RyokuInk.secondary)
-                        }
-                        if !run["legacy"].yes {
-                            Button(p.t("Log","Журнал")) { p.send("events", ["run_id": run["run_id"]]) }
-                        }
+                HStack(spacing: 7) {
+                    Image(systemName: "folder")
+                    Text(row["workspace"].str).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    Spacer()
+                    if let time = run.createdAt {
+                        Text(time, format: .dateTime.day().month().hour().minute())
                     }
-                    let jobs = run["workers"].list
-                    if run["read_scope"] != .null {
-                        Text(p.t("Read", "Чтение") + " · " + run.readScope(p))
-                            .font(RyokuType.detail).textSelection(.enabled)
-                    }
-                    ProgressView(value:Double(jobs.filter { $0["state"].str == "completed" }.count), total:Double(max(1,jobs.count)))
-                    ForEach(run["workers"].list.indices, id: \.self) { i in worker(run, i) }
+                }.font(SlexType.detail).foregroundStyle(SlexInk.secondary)
+                if group.count > 1 {
+                    history(run)
+                } else if row["sequence"].list.count > 1 {
+                    Text(row["sequence"].list.map(\.str).joined(separator:" → ")).font(SlexType.section)
                 }
-                if !events.isEmpty { Text(p.t("Latest events","Последние события")).bold() }
+                HStack {
+                    Text(run.activityHeading(phase: p.label(run["phase"].str))).font(SlexType.section)
+                    Spacer()
+                    #if DEBUG && AGENT_ROUTES_DEMO
+                    if run["simulation"].yes && run.runID == row.runID {
+                        demoControls(run)
+                    }
+                    #endif
+                    if !run["legacy"].yes && !run["simulation"].yes {
+                        Button { p.send("events", ["run_id": run["run_id"]]) } label: {
+                            Label(p.t("Log","Журнал"), systemImage: "list.bullet.rectangle")
+                        }.buttonStyle(SlexActionStyle()).controlSize(.small)
+                    }
+                }
+                if !run["workflow_reason"].str.isEmpty {
+                    Label(run["workflow_reason"].str, systemImage: "arrow.triangle.branch")
+                        .foregroundStyle(SlexInk.secondary).textSelection(.enabled)
+                }
+                AgentMap(run: run, active: animating)
+                    .id(run.runID)
+                    .modifier(LibraryArrival(selection: run.runID))
+                if run["read_scope"] != .null {
+                    Text(p.t("Read", "Чтение") + " · " + run.readScope(p))
+                        .font(SlexType.detail).textSelection(.enabled)
+                }
+                if !events.isEmpty { Text(p.t("Latest events","Последние события")).font(SlexType.section) }
                 ForEach(events.indices, id: \.self) { i in
                     let event = events[i]
                     let message = event["data"]["message"].str
                     Text(["#\(event["worker"].int)", p.label(event["data"]["state"].str), p.eventMessage(message)]
-                        .filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(RyokuInk.secondary)
+                        .filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(SlexInk.secondary)
                 }
             }.padding(22)
-        }.frame(minWidth: 380, maxWidth: .infinity).id(row.runID)
-        .task(id: row) {
+        }
+        .task(id: active ? run : .null) {
+            guard active else { return }
             events = []
-            guard !row["legacy"].yes else { return }
-            await p.call("journal", ["run_id":row["run_id"]]) { reply in
+            guard !run["legacy"].yes && !run["simulation"].yes else { return }
+            await p.call("journal", ["run_id":run["run_id"]]) { reply in
                 if !Task.isCancelled { events = Array(reply["events"].list.suffix(6).reversed()) }
             }
         }
     }
-    func worker(_ run: Doc, _ i: Int) -> some View {
-        let w = run["workers"][i], dest = w["recipient"]
-        let number = w["worker"].int > 0 ? w["worker"].int : i+1
-        let args: [String: Doc] = ["run_id":run["run_id"], "worker":.number(number)]
-        let name = w["name"].str.isEmpty ? w["integration"].str : w["name"].str
-        return HStack {
-            VStack(alignment: .leading) {
-                Text(["#\(number)", w["lead"].yes ? p.t("Lead","Ведущий") : name,
-                      dest["model"].str, dest["effort"].str].filter { !$0.isEmpty }.joined(separator:" · ")).bold()
-                Text([dest["provider"].str,dest["profile"].str,dest["funding"].str,String(w["participant_id"].str.suffix(8))]
-                    .filter { !$0.isEmpty }.joined(separator:" · ")).foregroundStyle(RyokuInk.secondary)
-                if !w["paths"].list.isEmpty {
-                    Text(p.t("Patch", "Патч") + " · " + w["paths"].list.map(\.str).joined(separator:", ")).textSelection(.enabled)
-                }
-                if w["attempt_id"] != .null && run["winner"]["attempt_id"] == w["attempt_id"] {
-                    Label(p.t("Integrated", "Применён"), systemImage:"checkmark.circle")
-                }
+
+    #if DEBUG && AGENT_ROUTES_DEMO
+    @ViewBuilder private func demoControls(_ run: Doc) -> some View {
+        if run["state"].str == "running" {
+            Button { playback.playing.toggle() } label: {
+                Label(playback.playing ? p.t("Pause demo", "Пауза демо") : p.t("Resume demo", "Продолжить демо"),
+                      systemImage: playback.playing ? "pause.fill" : "play.fill")
+            }.buttonStyle(SlexActionStyle()).controlSize(.small)
+        } else if run["state"].str == "completed" {
+            Button { playback.frame = 0; playback.playing = true } label: {
+                Label(p.t("Replay demo", "Повторить демо"), systemImage: "arrow.counterclockwise")
+            }.buttonStyle(SlexActionStyle()).controlSize(.small)
+        }
+    }
+    #endif
+
+    private func history(_ run: Doc) -> some View {
+        let steps = Doc.orderedSteps(group)
+        return ScrollViewReader { reader in
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(steps.indices, id: \.self) { index in
+                        let step = steps[index]
+                        let returning = Doc.isReturn(steps, at: index)
+                        let name = step["workflow"].str.isEmpty ? step["phase"].str : step["workflow"].str
+                        let pass = step["workflow_pass"].int
+                        if index != 0 { Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary) }
+                        let chosen = step.runID == run.runID
+                        Button {
+                            withAnimation(motion.settle) { selectedRun = step.runID }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Label((returning ? p.t("Resume ", "Возврат · ") : "") + name + (pass > 1 ? " · \(pass)" : ""),
+                                      systemImage: returning ? "arrow.uturn.backward" : AgentState(step["state"].str).symbol)
+                                    .font(.system(size: 12, weight: chosen ? .semibold : .medium))
+                                Text(step["step"].str + (step["attempt"].int > 1 ? " · #\(step["attempt"].int)" : ""))
+                                    .font(SlexType.identifier).foregroundStyle(SlexInk.secondary)
+                            }.padding(.horizontal, 12).frame(minHeight: 49)
+                                .background {
+                                    if chosen {
+                                        SlexSelection(in: SlexMetrics.rowShape)
+                                            .overlay(alignment: .leading) {
+                                                Capsule().fill(.primary).frame(width: 2, height: 19).padding(.leading, 5)
+                                            }
+                                            .matchedGeometryEffect(id: "step", in: stepSelection)
+                                    } else {
+                                        SlexMetrics.rowShape.fill(.primary.opacity(0.022))
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                        }.buttonStyle(SlexActionStyle(.row))
+                            .accessibilityRemoveTraits(step.runID == run.runID ? [] : .isSelected)
+                            .accessibilityAddTraits(step.runID == run.runID ? .isSelected : [])
+                            .id(step.runID)
+                    }
+                }.padding(.horizontal, 3).padding(.vertical, 5)
             }
-            Spacer()
-            Text(p.label(w["state"].str))
-            if ["running","queued"].contains(w["state"].str) { Button(p.t("Stop","Стоп")) { p.send("stop",args) } }
-            if !w["lead"].yes && w["state"].str == "completed" {
-                Button(p.t("Result","Результат")) { p.send("inspect",args) }.disabled(run.reviewLocked)
-                    .accessibilityLabel(p.t("Result for worker ", "Результат исполнителя ") + String(number))
+            .defaultScrollAnchor(.trailing, for: .initialOffset)
+            .onChange(of: run.runID, initial: true) { previous, id in
+                withAnimation(previous == id ? nil : motion.settle) { reader.scrollTo(id) }
             }
-        }.padding().background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+        }
     }
 }
 extension Array where Element == Doc { var firstID: String { first?.invocationID ?? "" } }
 extension Doc {
+    var commandTitle: String {
+        ["$" + self["command_id"].str, self["title"].str].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+    }
+    static func orderedSteps(_ group: [Doc]) -> [Doc] {
+        if group.allSatisfy({ $0["invocation_index"].int > 0 }) {
+            return group.sorted { $0["invocation_index"].int < $1["invocation_index"].int }
+        }
+        return group.reversed()
+    }
+    static func isReturn(_ steps: [Doc], at index: Int) -> Bool {
+        guard index > 1 && steps.indices.contains(index) else { return false }
+        let call = steps[index]["workflow_call_id"].str
+        return !call.isEmpty && steps[index-1]["workflow_call_id"].str != call
+            && steps.prefix(index-1).contains { $0["workflow_call_id"].str == call }
+    }
     var reviewLocked: Bool { self["independent"].yes && !self["finished"].yes }
     func matchesActivity(_ query: String) -> Bool {
-        let fields = ["command_id","title","workspace","host","lead_model","workflow","step","phase","state","run_id"]
+        let fields = ["command_id","title","workspace","host","lead_model","workflow","workflow_reason","step","phase","state","run_id"]
         if fields.contains(where: { self[$0].str.localizedCaseInsensitiveContains(query) }) { return true }
         return self["workers"].list.contains { row in
             ["name","participant_id","integration","specialization","state"].contains {
@@ -254,74 +425,5 @@ extension Doc {
         let attempt = self["attempt"].int
         return [self["legacy"].yes ? "0.x" : "", self["workflow"].str, self["step"].str, phase,
                 attempt > 0 ? "#\(attempt)" : ""].filter { !$0.isEmpty }.joined(separator: "   ·   ")
-    }
-}
-
-struct Preferences: View {
-    @EnvironmentObject var p: Panel
-    @EnvironmentObject var updates: Updates
-    func connectionLabel(_ state: String) -> String {
-        switch state {
-        case "available": p.t("Connect", "Подключить")
-        case "outdated": p.t("Update", "Обновить")
-        case "existing": p.t("Connected", "Подключён")
-        case "conflict": p.t("Conflict", "Конфликт")
-        default: state
-        }
-    }
-    var body: some View {
-        Form {
-            Section(p.t("Appearance","Оформление")) {
-                Picker(p.t("Theme","Тема"), selection: $p.theme) {
-                    Text(p.t("System","Системная")).tag("system")
-                    Text(p.t("Light","Светлая")).tag("light")
-                    Text(p.t("Dark","Тёмная")).tag("dark")
-                }
-                Picker(p.t("Language","Язык"), selection: $p.language) {
-                    Text(p.t("System","Системный")).tag("system")
-                    Text("Русский").tag("ru")
-                    Text("English").tag("en")
-                }
-                Toggle(p.t("Menu bar","Строка меню"), isOn: Binding(get: { p.catalog["tray"].yes },
-                    set: { p.writePreferences(["tray":.bool($0)]) }))
-                    .disabled(!p.canWritePreferences)
-                Stepper(p.t("Timeout in minutes","Таймаут в минутах") + " · \(p.catalog["timeout_minutes"].int)",
-                        value: Binding(get: { max(1,p.catalog["timeout_minutes"].int) },
-                                       set: { p.writePreferences(["timeout_minutes":.number($0)]) }), in: 1...180)
-                    .disabled(!p.canWritePreferences)
-            }
-            Section(p.t("MCP clients","Клиенты MCP")) {
-                ForEach(p.hosts.indices, id: \.self) { i in
-                    let row = p.hosts[i]
-                    LabeledContent(row["host"].str) {
-                        if row["reason"].str == "shared_servers" {
-                            Text(p.t("Import ~/.agents/mcp.json in ZCode first", "Сначала импортируйте ~/.agents/mcp.json в ZCode"))
-                        } else {
-                            Text(row["path"].str).lineLimit(1).truncationMode(.middle)
-                        }
-                        Button(connectionLabel(row["state"].str)) {
-                            p.send("install",["host":row["host"]])
-                        }.disabled(!["available","outdated"].contains(row["state"].str))
-                    }
-                }
-                Text(p.t("Custom client · executable and argument", "Другой клиент · программа и аргумент"))
-                Text(verbatim: PanelPipe.bundledEngine.path + "\nmcp").font(.body.monospaced()).textSelection(.enabled)
-                Button(p.migrationPending
-                       ? p.t("Migrate and refresh commands","Перенести настройки и обновить команды")
-                       : p.t("Refresh commands","Обновить команды")) { p.writePreferences() }
-                    .disabled(!p.canWritePreferences)
-                ForEach(p.catalog["notices"].list.indices, id: \.self) { i in Text(p.notice(p.catalog["notices"][i].str)) }
-            }
-            Section(p.t("Updates","Обновления")) {
-                Toggle(p.t("Check automatically","Проверять автоматически"),isOn:$updates.automatic)
-                HStack {
-                    Button(p.t("Check now","Проверить")) { updates.check() }.disabled(updates.busy)
-                    Text(p.message(updates.status))
-                    if let release = updates.available {
-                        Button(p.t("Install","Установить")) { updates.install(release) }.disabled(updates.busy || !p.canRestart)
-                    }
-                }
-            }
-        }.formStyle(.grouped)
     }
 }

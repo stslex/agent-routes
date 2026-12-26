@@ -8,8 +8,23 @@ use std::io::{BufRead, Write};
 fn view(c: &Catalog) -> Value {
     json!({"catalog":c,"revision":digest(c),"commands":ar_workflows::list(c)})
 }
+
+// Drafts have not passed catalog validation yet. Restrict profile paths and
+// executable selection before inspecting any local integration.
+fn draft_connection(req: &Value) -> Result<Integration> {
+    let t: Integration = serde_json::from_value(req["connection"].clone())?;
+    ensure!(
+        matches!(
+            t.kind.as_str(),
+            "codex" | "hermes" | "agy" | "opencode" | "zai"
+        ) && (t.profile.is_empty() || slug(&t.profile))
+            && (!t.google_login || t.kind == "agy")
+            && (!t.codex_login || t.kind == "hermes"),
+        "invalid draft connection"
+    );
+    Ok(t)
+}
 fn save_edit(req: &Value) -> Result<Value> {
-    let c = catalog::load()?;
     let group = field(req, "group")?;
     let k = field(req, "key")?;
     let old = req["original"]
@@ -21,6 +36,39 @@ fn save_edit(req: &Value) -> Result<Value> {
         slug(k) && slug(old) && matches!(group, "routes" | "targets" | "workflows"),
         "invalid entry ID"
     );
+    if req.get("restore").is_some() {
+        ensure!(
+            !remove && old == k && req.get("value").is_none() && req["new"] != true,
+            "invalid restore request"
+        );
+        return Ok(view(&catalog::archive::restore(
+            group,
+            k,
+            field(req, "restore")?,
+            field(req, "revision")?,
+            ar_workflows::check,
+        )?));
+    }
+    let change = catalog::archive::Change {
+        group,
+        old,
+        new: (!remove).then_some(k),
+    };
+    Ok(view(&catalog::edit(
+        field(req, "revision")?,
+        change,
+        |c| apply_edit(c, req, k, change),
+    )?))
+}
+
+fn apply_edit(
+    c: &Catalog,
+    req: &Value,
+    k: &str,
+    change: catalog::archive::Change,
+) -> Result<Catalog> {
+    let (group, old) = (change.group, change.old);
+    let remove = req["delete"] == true;
     if cfg!(target_os = "linux") && group == "targets" && !remove {
         ensure!(
             req["value"]["codex_login"] != true
@@ -28,7 +76,7 @@ fn save_edit(req: &Value) -> Result<Value> {
             "Hermes Codex login requires macOS"
         );
     }
-    let mut doc = json!(&c);
+    let mut doc = json!(c);
     let target = doc[group].as_object_mut().unwrap();
     if k != old || req["new"] == true {
         ensure!(!target.contains_key(k), "ID already exists")
@@ -67,43 +115,7 @@ fn save_edit(req: &Value) -> Result<Value> {
             node.legacy_native = !assigned;
         }
     }
-    if k != old || remove {
-        // Unresolved migration variants remain selectable after a rename.
-        let replace = |key: &mut String| -> Result<()> {
-            if key == old {
-                ensure!(!remove, "entry in use");
-                *key = k.into();
-            }
-            Ok(())
-        };
-        if group == "targets" {
-            for participant in c.routes.values_mut().flat_map(|r| &mut r.participants) {
-                replace(&mut participant.integration)?;
-            }
-        }
-        for entry in c.workflows.values_mut() {
-            for graph in std::iter::once(&mut entry.graph).chain(&mut entry.variants) {
-                match group {
-                    "targets" => {
-                        for person in graph.nodes.iter_mut().flat_map(|n| &mut n.participants) {
-                            replace(&mut person.integration)?;
-                        }
-                    }
-                    "routes" => {
-                        for route in graph.nodes.iter_mut().flat_map(|n| &mut n.routes) {
-                            replace(route)?;
-                        }
-                    }
-                    "workflows" => {
-                        for workflow in &mut graph.workflows {
-                            replace(workflow)?;
-                        }
-                    }
-                    _ => unreachable!(),
-                }
-            }
-        }
-    }
+    change.update_references(&mut c)?;
     // Validate the graph that will actually be committed, including old -> k.
     // Drafts can be incomplete, but a workflow must never include itself.
     if group == "workflows" && !remove {
@@ -116,7 +128,7 @@ fn save_edit(req: &Value) -> Result<Value> {
             ar_workflows::check(&c, &entry.graph)?
         }
     }
-    Ok(view(&catalog::commit(&c, field(req, "revision")?)?))
+    Ok(c)
 }
 pub fn handle(req: &Value) -> Result<Value> {
     ensure!(req["version"] == 2, "desktop protocol v2 required");
@@ -132,6 +144,7 @@ pub fn handle(req: &Value) -> Result<Value> {
             Ok(data)
         }
         "save" => save_edit(req),
+        "archive" => catalog::archive::list(field(req, "group")?),
         "preferences" => {
             let mut c = catalog::load()?;
             if let Some(tray) = req["tray"].as_bool() {
@@ -148,6 +161,9 @@ pub fn handle(req: &Value) -> Result<Value> {
         )?)),
         "hosts" => Ok(catalog::hosts::list()),
         "install" => catalog::hosts::install(field(req, "host")?, true),
+        "models" if req.get("connection").is_some() => {
+            Ok(ar_providers::models(&draft_connection(req)?))
+        }
         "models" => Ok(ar_providers::models(
             catalog::load()?
                 .targets
@@ -161,12 +177,27 @@ pub fn handle(req: &Value) -> Result<Value> {
             )?;
             Ok(json!({"valid":true}))
         }
+        #[cfg(target_os = "macos")]
+        "current_google_account" => Ok(json!({
+            "keyring_account": ar_providers::current_google_account()?
+        })),
         "test_connection" => ar_providers::resolve(
-            &serde_json::from_value(req["connection"].clone())?,
+            &draft_connection(req)?,
             field(req, "model")?,
             field(req, "effort")?,
         ),
         "activity" => ar_insights::activity(200),
+        "analytics" if req["details"] == true => {
+            let bound = |key: &str| {
+                req.get(key)
+                    .map(|v| {
+                        v.as_i64()
+                            .context("expected integer timestamp in milliseconds")
+                    })
+                    .transpose()
+            };
+            ar_insights::analytics_details(bound("since")?, bound("until")?)
+        }
         "analytics" => ar_insights::analytics(),
         "events" => db.events(field(req, "run_id")?, req["after"].as_i64().unwrap_or(0)),
         "inspect" => ar_insights::result(
@@ -189,6 +220,19 @@ pub fn handle(req: &Value) -> Result<Value> {
             Ok(json!(true))
         }
         _ => bail!("unsupported desktop action"),
+    }
+}
+#[test]
+fn validate_drafts_before_loading_models_or_testing() {
+    let valid = json!({"connection":{"kind":"hermes","profile":"demo","codex_login":true}});
+    assert_eq!(draft_connection(&valid).unwrap().profile, "demo");
+    for bad in [
+        json!({"kind":"hermes","profile":"../outside"}),
+        json!({"kind":"other"}),
+        json!({"kind":"codex","google_login":true}),
+        json!({"kind":"agy","codex_login":true}),
+    ] {
+        assert!(draft_connection(&json!({"connection": bad})).is_err());
     }
 }
 pub fn serve() -> Result<()> {

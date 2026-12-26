@@ -27,7 +27,13 @@ Install and sign in to the CLI for each worker you choose, then [run your first 
 
 Finish active workers before replacing the app. The updater selects the macOS 26 arm64 ZIP and verifies the asset URL, GitHub digest, bundle identifier, version, signature and any existing Developer ID requirement.
 
-With **Menu bar** enabled, closing the window leaves the panel running. Click the status item to reopen it. Secondary click opens the menu. A second launch brings the existing window forward. Unsaved drafts survive a window close and a local engine restart. After an interrupted save, inspect the saved catalog before retrying. Reset discards a draft. Quit asks about unsaved edits.
+With **Settings → Appearance → Show in menu bar** enabled, ⌘Q, ⌘W and the red close button close just the window. Agent Routes leaves the Dock and app switcher. Activity monitoring continues in the menu bar. Click the status icon or open the app again to return to the same session. To exit completely, right-click the icon and choose **Quit**, or use **Quit Agent Routes** in the application menu. With the icon disabled, ⌘Q and closing the last window quit the app.
+
+Unsaved drafts survive a window close in menu bar mode and a local engine restart. An interrupted save is never sent twice. After an uncertain reply, inspect the saved catalog before retrying. Reset discards a draft. Explicit Quit asks about unsaved edits.
+
+## Usage
+
+Open **Usage** for token counts, reporting coverage and an API estimate when available. Choose a period, select a grouping and expand any row to inspect the counters. ⌘F filters the current breakdown without changing the overall totals. Date filters use the local start of the day the run began. The report excludes lead agents and the in-memory Demo animation. Missing counters or prices are unknown, even when other workers reported usage.
 
 ## If a worker fails to start
 

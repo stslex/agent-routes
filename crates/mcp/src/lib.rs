@@ -63,18 +63,18 @@ fn tools() -> Vec<Tool> {
     );
     add(
         "routes_workflow",
-        "Inspect current steps or choose a sequence from a multi-workflow.",
-        "invocation_id sequence?",
+        "Inspect progress. For a listed multi-workflow, supply workflow to open another pass at any time (optional reason and stable request_id), or workflow_call_id to return to a pass. Pass its ID to preview. A sequence can still be selected upfront.",
+        "invocation_id workflow? workflow_call_id? request_id? reason? sequence?",
     );
     add(
         "routes_authorize",
         "Directly ask the user to approve an external folder or last-resort takeover.",
-        "invocation_id purpose folder? patch? workflow? step? phase?",
+        "invocation_id purpose folder? patch? workflow? workflow_call_id? step? phase?",
     );
     add(
         "routes_preview",
-        "Preview one ready step. Provide explicit read files or full_snapshot. Only implementation paths may be patched.",
-        "invocation_id phase assignments? lead? workflow? step? scope_id? files? diff? base? full_snapshot? inputs? competing? compare? parallelism?",
+        "Preview one ready step. For a dynamic pass include workflow and workflow_call_id. Select accepted inputs explicitly. Provide read files or full_snapshot. Only implementation paths may be patched.",
+        "invocation_id phase assignments? lead? workflow? workflow_call_id? workflow_reason? step? scope_id? files? diff? base? full_snapshot? inputs? competing? compare? parallelism?",
     );
     add(
         "routes_start",
@@ -286,6 +286,7 @@ impl Server {
             let q = Request {
                 phase: field(&v, "phase")?.into(),
                 workflow: v["workflow"].as_str().unwrap_or("").into(),
+                workflow_call_id: v["workflow_call_id"].as_str().unwrap_or("").into(),
                 step: v["step"].as_str().unwrap_or("").into(),
                 ..Default::default()
             };
@@ -298,8 +299,8 @@ impl Server {
             ask(
                 ctx,
                 format!(
-                    "No eligible replacement. Allow the lead to perform this task itself once?\nCommand: ${command}\nPhase: {}\nWorkflow: {}\nStep: {}\nGoal: {}\nPurpose: {purpose}",
-                    q.phase, q.workflow, q.step, goal
+                    "No eligible replacement. Allow the lead to perform this task itself once?\nCommand: ${command}\nPhase: {}\nWorkflow: {}\nCall: {}\nStep: {}\nGoal: {}\nPurpose: {purpose}",
+                    q.phase, q.workflow, q.workflow_call_id, q.step, goal
                 ),
                 false,
             )

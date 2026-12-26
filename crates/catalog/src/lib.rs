@@ -6,6 +6,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+pub mod archive;
 mod commands;
 pub mod hosts;
 pub use commands::{preview, restore, sync};
@@ -527,8 +528,8 @@ pub fn panel_revision(c: &Catalog, pending: bool) -> String {
     }
 }
 
-pub fn commit(c: &Catalog, expected: &str) -> Result<Catalog> {
-    let _guard = lock(&config().join(".catalog.lock"))?;
+fn checked_snapshot(expected: &str) -> Result<(fs::File, Catalog)> {
+    let guard = lock(&config().join(".catalog.lock"))?;
     commands::recover()?;
     let (current, source) = snapshot()?;
     let current = if matches!(source, Source::Legacy) {
@@ -541,8 +542,27 @@ pub fn commit(c: &Catalog, expected: &str) -> Result<Catalog> {
             && panel_revision(&current, matches!(source, Source::Legacy)) == expected,
         "catalog changed, reload before saving"
     );
+    Ok((guard, current))
+}
+
+pub fn commit(c: &Catalog, expected: &str) -> Result<Catalog> {
+    let (_guard, current) = checked_snapshot(expected)?;
     validate(c)?;
     commands::write(c, &current)
+}
+
+/// Apply a panel edit to the recovered snapshot. Derive a deletion's archive
+/// record from that exact preimage, never from an unsaved client draft.
+pub fn edit(
+    expected: &str,
+    change: archive::Change,
+    apply: impl FnOnce(&Catalog) -> Result<Catalog>,
+) -> Result<Catalog> {
+    let (_guard, current) = checked_snapshot(expected)?;
+    let updated = apply(&current)?;
+    validate(&updated)?;
+    let archive = change.apply_to_archive(&current)?;
+    commands::write_with_archive(&updated, &current, archive)
 }
 
 /// Opening a panel (including an automatic restart) must not migrate an

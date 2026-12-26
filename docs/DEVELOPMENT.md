@@ -4,7 +4,7 @@ These instructions are for contributors working from the repository root. To use
 
 ## Shared engine
 
-The Rust workspace builds the CLI, MCP server, worker supervisor and private desktop protocol. The Qt 6 client uses C++20 and QML. The SwiftUI client uses [RyokuDesign from Sprint](https://github.com/stslex/ryoku-sprint/tree/8989edcaf2c7ec9c3a73a06f6e5ad92217645d47), pinned in [design/RyokuDesign](../design/RyokuDesign) with its MIT license. Both clients use the same local engine and store.
+The Rust workspace builds the CLI, MCP server, worker supervisor and private desktop protocol. The Qt 6 client uses C++20 and QML. The SwiftUI client uses the MIT-licensed [SlexUi](https://github.com/stslex/SlexUi) package pinned in [Package.swift](../desktop/macOS/Package.swift). Both clients use the same local engine and store.
 
 ~~~sh
 cargo build --locked
@@ -80,4 +80,41 @@ desktop/macOS/scripts/check-packages.sh 1.0.0
 
 The DMG contains the app and a link to `/Applications`. Keep the matching ZIP for the built-in updater. By default the app is ad hoc signed. With the release credentials configured, CI signs and notarizes the app and the disk image, then computes both checksums.
 
-The package check mounts the DMG read-only, verifies the link, copies the app into a temporary Applications directory and ejects the image. It compares the copy with the extracted update ZIP and tests the installed copy. Checks cover architecture, nested signatures, update validation, both themes, all five tabs, a window-local drag, status button activation and two upgrade previews. The Swift tests separately save and reopen the graph layout through Rust. A synthetic button action and mouse events do not establish physical pointer behavior, VoiceOver quality or visual layout on every display. Google login requires a signed Antigravity CLI, its credential scope and the login Keychain. The offline checks use no live sign-ins.
+The package check mounts the DMG read-only, verifies the link, copies the app into a temporary Applications directory and ejects the image. It compares the copy with the extracted update ZIP and tests the installed copy. Checks cover architecture, nested signatures, update validation, both themes, all six tabs, a window-local drag, status button activation and two upgrade previews. The Swift tests separately save and reopen the graph layout through Rust. A synthetic button action and mouse events do not establish physical pointer behavior, VoiceOver quality or visual layout on every display. Google login requires a signed Antigravity CLI, its credential scope and the login Keychain. The offline checks use no live sign-ins.
+
+## Local UI acceptance
+
+Run the Debug demo alongside the installed app. It has a purple icon, a separate bundle identifier, its own panel lock and a persistent profile under `~/Library/Application Support/Agent Routes Demo`. On first launch it creates sample routes, workflows and 77 synthetic activity records. Saving edits affects only this profile. MCP connection changes, account checks, model lists and update checks are simulated. No live model or account is required.
+
+~~~sh
+desktop/macOS/scripts/build-demo.sh
+open "build/Agent Routes Demo.app"
+~~~
+
+Before rebuilding, use **Quit Agent Routes Demo** from the application menu. New demo profiles enable the menu bar, so ⌘Q keeps the old process running. The script uses the active Rust toolchain (1.92 or newer). If the default toolchain is older, prefix the build command with `RUSTUP_TOOLCHAIN=1.92.0` when that toolchain is installed. The demo uses a separate Swift scratch directory and writes no release archive. The release build excludes the demo profile and fixtures.
+
+Use **⌘F** in Activity, Routes, Workflows, Integrations or Usage to focus the visible search field. The shortcut is inactive in the workflow editor and Settings. Opening an integration loads its local model catalog automatically. Use the circular arrow to refresh. Account checks and sign-in still require a click. In an assignment, clear the model to let the lead choose again.
+
+In **Workflows**, select a workflow for its summary. **Edit** and **New** open the canvas. Click a node to open the inspector on the left. Click it again or click the background to return to workflow settings.
+
+- Drag a card to move it. Drag its lower **+** to the step that should run next. Select a connected step and use the cross on a line to remove a dependency. The inspector explains which other links would create a cycle.
+- Select a step to show its trash button. Use Delete while the node has focus, or click the trash button. Use the toolbar arrows or ⌘Z and ⇧⌘Z on the canvas to undo and redo. Editing text retains its own undo history.
+- Use the mouse wheel, pinch, or hold ⌘ while scrolling on a trackpad to zoom. Two-finger scrolling pans. The bottom-right controls reset to 100%, fit the graph or arrange the steps from top to bottom. Manual positions survive a save. Arrangement is undoable.
+- The Android sample has separate research and planning tasks. Both use the read-only investigation phase. The implementation and tests can then run in parallel. Review checks the implementation. The last step checks that delayed search results cannot replace a newer response. Only an untouched stock demo catalog is refreshed automatically.
+- The patch scope lists relative files or directories an implementation step may change, for example `app/src/main`. The lead can choose a subset at launch. Allow the lead to choose the paths to avoid hardcoding them for a particular project.
+
+The archive button beside **Create** lists items deleted in that section. The local profile stores each last saved version in `archive-v2.json` beside `config.json` until restored. Unsaved changes and individual graph steps are outside the archive. Restore referenced integrations first, then routes, ordinary workflows and finally sets. Restore will not overwrite another entry using the same ID. Renaming a dependency updates its archived references. A migrated workflow that needs repair returns with command installation disabled.
+
+**Create → Workflow set** opens an allowlist of ordinary workflows. Try the sample `$release` set. Its members can be called in any order. The lead in the current chat makes this choice. In Activity, select the live demo task, click a step to see the reason for the switch, then select an agent for details. The first call of `android` resumes after a review. The second review is a new pass. Select the latest simulated step to pause playback or replay it after completion. It is generated in memory and does not change the stored test runs.
+
+## Interface and package maintenance
+
+The [SlexUi component guide](https://github.com/stslex/SlexUi#where-to-make-a-change) maps the shared colors, glass, typography, hit areas and motion to their sources. The app owns the mapping from execution states to symbols and colors in [AgentMap.swift](../desktop/macOS/Sources/AgentRoutes/AgentMap.swift), navigation and page transitions in [App.swift](../desktop/macOS/Sources/AgentRoutes/App.swift), and graph geometry in [GraphCanvas.swift](../desktop/macOS/Sources/AgentRoutes/GraphCanvas.swift). Keep settings, provider state and workflow semantics in Agent Routes.
+
+Apply `.slexWindowGlass()` once to Dashboard. Keep the backdrop outside DashboardPages so its lifetime is independent of page transitions. SlexUi sets the transparent window and the always-active AppKit material. The rail, buttons and selected rows sample the content inside the window. Keep reading-area backgrounds translucent. SwiftUI focus, keyboard navigation and playback still follow the actual window state.
+
+Check the same selection in front of two different desktop backgrounds in light and dark. Switch applications and back without moving the pointer. Expect a stable control tint as focus changes over a fixed background. The blurred content can change if the window underneath changes. For comparison, enable Reduce Transparency to check the opaque fallback. Restore the original preference after a manual test.
+
+For local design changes use the SlexUi README instructions for SwiftPM edit mode. Test the gallery with `SLEX_UI_WINDOW_TESTS=1 swift test` in the package, then check Demo. Release the package, update the exact tag in [Package.swift](../desktop/macOS/Package.swift) and run `swift package --package-path desktop/macOS resolve`. Commit the manifest and lockfile together. A local checkout should never be required by CI.
+
+In Demo, check the first navigation after a five-second pause, a fast reversal, distant sections, keyboard focus, a click in the empty part of a route and selection of a graph card. Try 800 × 540 and a larger window in light and dark. With Reduce Motion enabled the selection changes immediately. Reduce Transparency uses an opaque surface. Switching sections should preserve scroll positions and drafts.

@@ -12,8 +12,12 @@ for size in [16, 32, 128, 256, 512] {
         let context = NSGraphicsContext.current!.cgContext
         context.scaleBy(x: CGFloat(n) / 1024, y: CGFloat(n) / 1024)
         let tile = NSBezierPath(roundedRect: NSRect(x: 96, y: 96, width: 832, height: 832), xRadius: 190, yRadius: 190)
-        let gradient = NSGradient(starting: NSColor(srgbRed: 0.22, green: 0.69, blue: 1, alpha: 1),
-                                  ending: NSColor(srgbRed: 0.12, green: 0.22, blue: 0.85, alpha: 1))!
+        let demo = CommandLine.arguments.contains("--demo")
+        let gradient = NSGradient(
+            starting: demo ? NSColor(srgbRed: 0.73, green: 0.41, blue: 1, alpha: 1)
+                           : NSColor(srgbRed: 0.22, green: 0.69, blue: 1, alpha: 1),
+            ending: demo ? NSColor(srgbRed: 0.35, green: 0.14, blue: 0.75, alpha: 1)
+                         : NSColor(srgbRed: 0.12, green: 0.22, blue: 0.85, alpha: 1))!
         gradient.draw(in: tile, angle: -65)
         NSColor.white.setStroke()
         let lines = NSBezierPath()

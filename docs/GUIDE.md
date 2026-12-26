@@ -37,7 +37,7 @@ Create commands with IDs made of lowercase letters, digits and hyphens, beginnin
 | --- | --- |
 | `$team Investigate the build` | A route with one or more participants. The lead selects a subset. |
 | `$review Check this diff` | A workflow containing a review step with a live route reference or direct assignments. |
-| `$triage Choose review or research then review` | A multi-workflow listing `research` and `review`. The lead selects and orders a subset. |
+| `$triage Check the implementation and investigate gaps` | A multi-workflow listing `build`, `research` and `review`. The lead can start, revisit or repeat any allowed workflow during the task. |
 
 The examples assume you have created these IDs. A participant has a stable ID independent of the integration, position and display name. Duplicate a row to create a new occurrence. A Hermes profile supplies connection details and local skills. Repeated assignments can share an account and quota.
 
@@ -49,11 +49,7 @@ The following objects are MCP `tools/call` parameters. Replace the sample IDs wi
 {"name":"routes_open","arguments":{"command_id":"team","goal":"Investigate the flaky test","lead_model":"my-active-model"}}
 ~~~
 
-Use `preview_only: true` at open to prohibit dispatch. Inspect `participants` or `graphs`. For a multi-workflow select the sequence first.
-
-~~~json
-{"name":"routes_workflow","arguments":{"invocation_id":"INV","sequence":["research","review"]}}
-~~~
+Use `preview_only: true` at open to prohibit dispatch. Inspect `participants`, `graphs` or the allowed `workflows` for a [multi-workflow](#switching-workflows-during-a-task).
 
 For a route, request an investigation as follows. Omit the model or effort when fixed by the assignment.
 
@@ -85,11 +81,32 @@ For example, a comparison step depending on `write` can inspect two completed al
 {"name":"routes_preview","arguments":{"invocation_id":"INV","workflow":"build","step":"compare","phase":"review","compare":true,"inputs":[{"run_id":"WRITE","worker":1,"source":"patch"},{"run_id":"WRITE","worker":2,"source":"patch"}],"assignments":[{"participant_id":"COMPARATOR","goal":"Compare both changes against the stated tests."}]}}
 ~~~
 
-One acceptance covers the original selection and its retries. Activity keeps the winning attempt ID and the individual outcomes. Starting an earlier graph step again invalidates its dependent decisions. Independent branches retain their results. Call limits count attempts against their applicable route and workflows. Leaving parallelism empty allows unrelated jobs to proceed while conflicting patches queue.
+One acceptance covers the original selection and its retries. Activity keeps the winning attempt ID and the individual outcomes. Starting an earlier graph step again invalidates its dependent decisions. Independent branches retain their results. Call limits count attempts against their applicable route and workflows. For overlapping edits in a single invocation, decide the first patch and preview the next edit against the current files. Explicit alternatives still run together in a competing batch.
+
+## Switching workflows during a task
+
+The user chooses a command such as `$triage`. The lead opens it once and keeps the same connection and `invocation_id`. Each `routes_workflow` request with a listed `workflow` opens a pass and returns its `workflow_call_id`. Selecting a pass does not launch a worker. Use a short `reason` for Activity and a stable `request_id` to make repeated delivery of the same selection idempotent.
+
+~~~json
+{"name":"routes_workflow","arguments":{"invocation_id":"INV","workflow":"build","request_id":"initial","reason":"Implement the fix"}}
+{"name":"routes_workflow","arguments":{"invocation_id":"INV","workflow":"research","request_id":"trace","reason":"Find the missing timing data"}}
+{"name":"routes_preview","arguments":{"invocation_id":"INV","workflow":"research","workflow_call_id":"TRACE","step":"facts","phase":"investigate","files":["src"],"assignments":[{"participant_id":"PERSON","goal":"Trace the first transition"}]}}
+~~~
+
+Start and decide that step as above. Independent work in `build` can continue. To return to the original pass, reuse its ID. Set `workflow_reason` on a preview to explain the return in Activity. Inspect `workflow_calls` for accepted steps and earlier run IDs. An entry with `current_batch: false` belongs to a superseded selection. Pass only the accepted material needed by the next step. A running worker keeps its original inputs.
+
+~~~json
+{"name":"routes_workflow","arguments":{"invocation_id":"INV","workflow_call_id":"BUILD"}}
+{"name":"routes_preview","arguments":{"invocation_id":"INV","workflow":"build","workflow_call_id":"BUILD","workflow_reason":"Use the timing evidence","step":"code","phase":"implement","files":["src"],"inputs":[{"run_id":"TRACE_RUN","worker":1,"source":"report"}],"assignments":[{"participant_id":"PERSON","goal":"Fix the first transition","paths":["src"]}]}}
+~~~
+
+After review, use `workflow:"build"` with a fresh request ID for another pass. A new pass starts its own dependency graph. A retry stays in the same pass. Replacing an input invalidates linked decisions, including those in other passes. Old results remain in history. Limits on the set, each workflow, routes and groups span passes. Removing a workflow revokes its availability. Reopen the command to use additions to the set.
+
+For a fixed order, `routes_workflow` still accepts `sequence:["research","review"]` before any pass or run. Preview those steps without `workflow_call_id`. The next workflow waits for its predecessors. The lead may also open independent passes during that sequence.
 
 ## User decisions and identity
 
-The command authorizes normal steps. Choose eligible replacements inside the selected command. A last-resort takeover requires `routes_authorize` with `invocation_id`, `purpose`, `phase` and applicable workflow and step. Explicit lead nodes already have a designated executor.
+The command authorizes normal steps. Choose eligible replacements inside the selected command. A last-resort takeover requires `routes_authorize` with `invocation_id`, `purpose`, `phase` and applicable workflow, `workflow_call_id` and step. Explicit lead nodes already have a designated executor.
 
 For an additional folder give `routes_authorize` its absolute `folder` and `purpose`. Set `patch: true` only when asking for a separate patch there. The engine asks the client to show the resolved path, purpose and access level directly to the user. An accepted answer returns an opaque `scope_id` for this invocation. Use it on a separate preview. Read-only permission blocks implementation. Without trusted form elicitation the request fails closed. A model's assertion of consent has no effect.
 

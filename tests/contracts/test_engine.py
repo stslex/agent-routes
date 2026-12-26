@@ -774,6 +774,77 @@ fi""",
             )
         )
 
+    def test_archive_rejects_stale_conflicting_or_unresolved_restores(self):
+        state = self.panel("load")["value"]
+
+        def save(group, key, **args):
+            return self.panel("save", group=group, key=key, revision=state["revision"], **args)
+
+        def archive(group):
+            return self.panel("archive", group=group)["value"]
+
+        self.assertIn("entry in use", save("targets", "test", delete=True)["error"])
+        self.assertFalse(archive("targets"))
+        team = state["catalog"]["routes"]["team"]
+        state = save("routes", "team", delete=True, value={"name": "Unsaved"})["value"]
+        first = archive("routes")[0]
+        self.assertEqual(first["name"], team["name"])
+        self.assertNotIn("value", first)
+        original_revision = state["revision"]
+        state = save("targets", "test", delete=True)["value"]
+        target = archive("targets")[0]
+        stale = self.panel(
+            "save", group="targets", key="test", revision=original_revision,
+            restore=target["id"],
+        )
+        self.assertIn("catalog changed", stale["error"])
+        self.assertIn("restore linked", save("routes", "team", restore=first["id"])["error"])
+        self.assertIn("missing", save("targets", "test", restore=first["id"])["error"])
+        self.assertEqual(archive("targets"), [target])
+        self.assertEqual(archive("routes"), [first])
+        # Reusing a slug must not rebind the archived team's integration.
+        other = {"kind": "codex", "name": "Replacement"}
+        state = save("targets", "test", value=other, new=True)["value"]
+        self.assertIn("restore linked", save("routes", "team", restore=first["id"])["error"])
+        state = save("targets", "office", original="test", value=other)["value"]
+        state = save("targets", "test", restore=target["id"])["value"]
+        replacement = {**team, "name": "Replacement"}
+        state = save("routes", "team", value=replacement, new=True)["value"]
+        self.assertIn("ID already exists", save("routes", "team", restore=first["id"])["error"])
+        self.assertEqual(self.panel("load")["value"]["catalog"]["routes"]["team"], replacement)
+        state = save("routes", "team", delete=True)["value"]
+        second, previous = archive("routes")
+        self.assertNotEqual(second["id"], first["id"])
+        self.assertEqual(previous, first)
+        state = save("routes", "team", restore=first["id"])["value"]
+        self.assertEqual(state["catalog"]["routes"]["team"], team)
+        self.assertEqual(archive("routes"), [second])
+        self.assertEqual(self.file.with_name("archive-v2.json").stat().st_mode & 0o777, 0o600)
+
+    def test_archive_and_catalog_recover_as_one_edit(self):
+        self.cli("init")
+        state = self.panel("load")["value"]
+        before = self.file.read_text()
+        archive = self.file.with_name("archive-v2.json")
+        archive.write_text("invalid")
+        deletion = dict(group="routes", key="team", revision=state["revision"], delete=True)
+        self.assertIn("error", self.panel("save", **deletion))
+        self.assertEqual(self.file.read_text(), before)
+        self.assertEqual(archive.read_text(), "invalid")
+        archive.unlink()
+        self.assertIn("value", self.panel("save", **deletion))
+        # Simulate interruption between writing the sidecar and the catalog.
+        journal = self.file.with_name(".migration.json")
+        journal.write_text(json.dumps([
+            {archive.name: None, self.file.name: before},
+            {archive.name: archive.read_text(), self.file.name: self.file.read_text()},
+        ]))
+        self.file.write_text(before)
+        self.assertEqual(self.panel("archive", group="routes")["value"], [])
+        self.assertFalse(journal.exists())
+        self.assertFalse(archive.exists())
+        self.assertEqual(self.panel("load")["value"], state)
+
     def test_panel_hermes_login_portability(self):
         state = self.panel("load")["value"]
         connection = {"name": "Shared", "kind": "hermes", "codex_login": True}
@@ -1519,6 +1590,503 @@ fi""",
         )
         self.dispatch(a, dict(req, step="c"), "c")
 
+    def dynamic_catalog(self, **set_options):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        route = doc["routes"]["team"]
+        route["limit"] = None
+        member = route["participants"][0]
+        member["group"] = "shared"
+        direct = dict(member, id="f" * 32)
+        node = {"phase": "investigate", "outcome": "Inspect", "acceptance": "Report"}
+        lead = dict(node, lead=True)
+
+        def graph(key, *steps):
+            return {"key": key * 32, "graph": {"kind": "workflow", "nodes": steps}}
+
+        doc["workflows"] = {
+            "build": graph(
+                "a",
+                dict(lead, id="spec"),
+                dict(lead, id="tests", routes=["team"]),
+                dict(
+                    lead,
+                    id="code",
+                    phase="implement",
+                    requires=["spec"],
+                    routes=["team"],
+                    writes=["file"],
+                ),
+                dict(lead, id="verify", phase="review", requires=["code"]),
+            ),
+            "research": graph("b", dict(lead, id="facts", participants=[direct])),
+            "review": graph("c", dict(lead, id="check", phase="review")),
+            "other": graph("d", dict(lead, id="other")),
+            "release": {
+                "key": "e" * 32,
+                "graph": dict(
+                    kind="multi",
+                    workflows=["build", "research", "review"],
+                    **set_options,
+                ),
+            },
+        }
+        self.file.write_text(json.dumps(doc))
+        peer = Peer(self)
+        inv = peer.call("open", command_id="release", goal="test", lead_model="other")[
+            "invocation_id"
+        ]
+        return peer, inv, member["id"], direct["id"]
+
+    def workflow_call(self, peer, inv, workflow, **extra):
+        data = peer.call("workflow", invocation_id=inv, workflow=workflow, **extra)
+        return {
+            "invocation_id": inv,
+            "workflow": workflow,
+            "workflow_call_id": data["workflow_call_id"],
+        }
+
+    def test_dynamic_calls_resume_and_invalidate_inputs(self):
+        peer, inv, _, _ = self.dynamic_catalog()
+        peer.call("workflow", invocation_id=inv, workflow="other", error=True)
+        peer.call(
+            "workflow",
+            invocation_id=inv,
+            workflow="build",
+            sequence=["review"],
+            error=True,
+        )
+        build = self.workflow_call(peer, inv, "build", request_id="first")
+        self.assertEqual(
+            self.workflow_call(peer, inv, "build", request_id="first"), build
+        )
+        peer.call(
+            "workflow",
+            invocation_id=inv,
+            workflow="review",
+            request_id="first",
+            error=True,
+        )
+        peer.call("workflow", invocation_id=inv, workflow_call_id="missing", error=True)
+        spec = dict(build, phase="investigate", step="spec", lead=True)
+        foreign = peer.call("open", command_id="release", goal="separate")[
+            "invocation_id"
+        ]
+        peer.call("preview", **dict(spec, invocation_id=foreign), error=True)
+        peer.call(
+            "preview", **dict(spec, workflow="research", step="facts"), error=True
+        )
+        peer.call("preview", **dict(spec, workflow_call_id=""), error=True)
+        planned = self.dispatch(peer, spec, "plan")
+        peer.call("decide", run_id=planned, action="accepted")
+        sibling = peer.call("preview", **dict(spec, step="tests"))
+        research = self.workflow_call(peer, inv, "research", reason="Need trace data")
+        facts = dict(research, phase="investigate", step="facts", lead=True)
+        report = self.dispatch(peer, facts, "research")
+        inputs = [{"run_id": report, "worker": 1, "source": "report"}]
+        code = dict(
+            build,
+            phase="implement",
+            step="code",
+            lead=True,
+            inputs=inputs,
+            workflow_reason="Resume with trace data",
+        )
+        peer.call("preview", **code, error=True)
+        peer.call("decide", run_id=report, action="accepted", report="facts")
+        review = self.workflow_call(peer, inv, "review")
+        peer.call(
+            "preview",
+            **review,
+            phase="review",
+            step="check",
+            lead=True,
+            inputs=inputs,
+            error=True,
+        )
+        returned = peer.call(
+            "workflow", invocation_id=inv, workflow_call_id=build["workflow_call_id"]
+        )
+        self.assertEqual(returned["workflow_calls"][0]["accepted"], {"spec": planned})
+        self.assertEqual(
+            returned["workflow_calls"][1]["workflow_reason"], "Need trace data"
+        )
+        tests = peer.call(
+            "start",
+            invocation_id=inv,
+            preview_id=sibling["preview_id"],
+            request_id="parallel",
+        )["run_id"]
+        peer.call("decide", run_id=tests, action="accepted")
+        first = self.dispatch(peer, code, "first-implementation")
+        peer.call("decide", run_id=first, action="accepted", report="done")
+        verify = self.dispatch(
+            peer, dict(build, phase="review", step="verify", lead=True), "verify"
+        )
+        peer.call("decide", run_id=verify, action="accepted")
+        peer.call(
+            "preview",
+            **facts,
+            inputs=[{"run_id": first, "worker": 1, "source": "report"}],
+            error=True,
+        )
+        fresh = self.workflow_call(
+            peer, inv, "build", reason="Findings need a second pass"
+        )
+        self.assertNotEqual(fresh, build)
+        peer.call("preview", **dict(code, **fresh), error=True)
+        second = self.dispatch(peer, dict(spec, **fresh), "second-pass")
+        peer.call("decide", run_id=second, action="accepted")
+        history = self.panel("activity")["value"]
+        rows = {r["run_id"]: r for r in history}
+        self.assertEqual(rows[second]["workflow_pass"], 2)
+        self.assertEqual(rows[second]["attempt"], 1)
+        self.assertEqual(rows[report]["workflow_reason"], "Need trace data")
+        self.assertEqual(rows[first]["workflow_call_id"], build["workflow_call_id"])
+        self.assertEqual(rows[first]["workflow_reason"], "Resume with trace data")
+        self.assertEqual(rows[first]["inputs"], inputs)
+        self.assertTrue(all(r["invocation_id"] == inv for r in history))
+        revised = self.dispatch(peer, facts, "update")
+        peer.call("decide", run_id=revised, action="accepted", report="new facts")
+        peer.call("preview", **code, error=True)
+        calls = peer.call("workflow", invocation_id=inv)["workflow_calls"]
+        self.assertEqual(calls[0]["accepted"], {"spec": planned, "tests": tests})
+        self.assertEqual(
+            [run["run_id"] for run in calls[0]["runs"]],
+            [planned, tests, first, verify],
+        )
+        self.assertEqual(calls[-1]["accepted"], {"spec": second})
+        self.assertEqual(
+            peer.call("result", run_id=report, worker=1)["report"], "facts"
+        )
+
+    def test_dynamic_sequence_interop_and_live_allowlist(self):
+        peer, inv, _, _ = self.dynamic_catalog()
+        peer.call("workflow", invocation_id=inv, sequence=["build", "review"])
+        req = {
+            "invocation_id": inv,
+            "workflow": "build",
+            "phase": "investigate",
+            "step": "spec",
+            "lead": True,
+        }
+        plan = self.dispatch(peer, req, "plan")
+        peer.call("decide", run_id=plan, action="accepted")
+        research = self.workflow_call(peer, inv, "research")
+        facts = self.dispatch(
+            peer,
+            dict(research, phase="investigate", step="facts", lead=True),
+            "research",
+        )
+        peer.call("decide", run_id=facts, action="accepted", report="ok")
+        peer.call("workflow", invocation_id=inv, sequence=["research"], error=True)
+        peer.call(
+            "preview",
+            **dict(req, workflow="review", phase="review", step="check"),
+            error=True,
+        )
+        peer.call(
+            "preview",
+            **dict(req, step="code", phase="implement"),
+            inputs=[{"run_id": facts, "worker": 1, "source": "report"}],
+        )
+        doc = json.loads(self.file.read_text())
+        doc["workflows"]["release"]["graph"]["workflows"] = ["build", "review", "other"]
+        self.file.write_text(json.dumps(doc))
+        peer.call("workflow", invocation_id=inv, workflow="other", error=True)
+        peer.call(
+            "preview",
+            **research,
+            phase="investigate",
+            step="facts",
+            lead=True,
+            error=True,
+        )
+        peer.call("preview", **dict(req, step="tests"))
+        peer.call(
+            "workflow",
+            invocation_id=inv,
+            workflow_call_id=research["workflow_call_id"],
+            error=True,
+        )
+        options = peer.call("workflow", invocation_id=inv)["workflows"]
+        self.assertEqual([item["id"] for item in options], ["build", "review"])
+        self.workflow_call(peer, inv, "review")
+
+    def test_workflow_command_identity_is_bound_at_open(self):
+        peer, inv, _, _ = self.dynamic_catalog()
+        build = self.workflow_call(peer, inv, "build")
+        spec = dict(build, phase="investigate", step="spec", lead=True)
+        ticket = peer.call("preview", **spec)
+        doc = json.loads(self.file.read_text())
+        doc["workflows"]["release"]["key"] = "9" * 32
+        self.file.write_text(json.dumps(doc))
+        peer.call("workflow", invocation_id=inv, error=True)
+        peer.call("workflow", invocation_id=inv, workflow="build", error=True)
+        peer.call("preview", **spec, error=True)
+        peer.call(
+            "start",
+            invocation_id=inv,
+            preview_id=ticket["preview_id"],
+            request_id="old-command",
+            error=True,
+        )
+        fresh = peer.call("open", command_id="release", goal="test")["invocation_id"]
+        self.workflow_call(peer, fresh, "build")
+        # A route that takes the same public name must not supply a new team.
+        del doc["workflows"]["release"]
+        doc["routes"]["release"] = {
+            "participants": [{"id": "8" * 32, "integration": "test"}]
+        }
+        self.file.write_text(json.dumps(doc))
+        peer.call("workflow", invocation_id=fresh, error=True)
+        current = peer.call("open", command_id="release", goal="test")
+        self.assertEqual(current["kind"], "route")
+
+    def test_mixed_workflows_track_fixed_sequence_inputs_transitively(self):
+        peer, inv, _, _ = self.dynamic_catalog()
+        peer.call("workflow", invocation_id=inv, sequence=["build"])
+        spec = dict(
+            invocation_id=inv, workflow="build", phase="investigate", step="spec", lead=True
+        )
+        plan = self.dispatch(peer, spec, "plan")
+        peer.call("decide", run_id=plan, action="accepted", report="plan")
+
+        def report(run):
+            return [{"run_id": run, "worker": 1, "source": "report"}]
+
+        tests = dict(spec, step="tests", inputs=report(plan))
+        checked = self.dispatch(peer, tests, "tests")
+        peer.call("decide", run_id=checked, action="accepted", report="tests")
+        peer.call("preview", **spec, inputs=report(checked), error=True)
+        research = self.workflow_call(peer, inv, "research")
+        facts = dict(
+            research, phase="investigate", step="facts", lead=True, inputs=report(checked)
+        )
+        trace = self.dispatch(peer, facts, "trace")
+        peer.call("decide", run_id=trace, action="accepted")
+        updated = self.dispatch(peer, spec, "revised-plan")
+        peer.call("decide", run_id=updated, action="accepted", report="new plan")
+        history = peer.call("workflow", invocation_id=inv)
+        self.assertEqual(history["accepted"], {"build/spec": updated})
+        self.assertFalse(history["workflow_calls"][0]["runs"][0]["current_batch"])
+        peer.call("preview", **tests, error=True)
+        peer.call("preview", **facts, error=True)
+        peer.call("preview", **dict(tests, inputs=report(updated)))
+
+    def test_dynamic_command_upgrade_preserves_edits(self):
+        self.cli("init")
+        command = Path(self.env["HOME"]) / ".agents/skills/team/SKILL.md"
+        current = command.read_text()
+        self.assertIn("workflow_call_id", current)
+        old = (
+            current[: current.index("For multi-workflows")]
+            + "For multi-workflows choose a\nsequence from the listed workflows with routes_workflow. Follow dependencies.\n"
+            + current[current.index("Use routes_preview for each step.") :]
+        )
+        manifest = self.file.parent / "backup-v1/manifest.json"
+        recorded = json.loads(manifest.read_text())
+        recorded[1]["team/SKILL.md"] = old
+        manifest.write_text(json.dumps(recorded))
+        command.write_text(old)
+        self.cli("sync")
+        self.assertEqual(command.read_text(), current)
+        command.write_text(old + "My notes\n")
+        self.cli("sync")
+        self.assertEqual(command.read_text(), old + "My notes\n")
+        self.assert_restore_refused(b"edited file")
+        command.write_text(current)
+        self.cli("migrate", "--restore")
+        self.assertFalse(command.exists())
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_dynamic_parallel_branches_and_budget(self):
+        peer, inv, member, direct = self.dynamic_catalog(calls=2, groups={"shared": 2})
+        build = self.workflow_call(peer, inv, "build")
+        test_req = dict(
+            build,
+            step="tests",
+            phase="investigate",
+            assignments=[{"participant_id": member, "goal": "local test wait"}],
+        )
+        research = self.workflow_call(peer, inv, "research")
+        facts = dict(
+            research,
+            step="facts",
+            phase="investigate",
+            assignments=[{"participant_id": direct, "goal": "local test wait"}],
+        )
+        more = self.workflow_call(peer, inv, "research")
+        cached = peer.call("preview", **dict(facts, **more))
+        test_run = self.dispatch(peer, test_req, "tests")
+        research_run = self.dispatch(peer, facts, "trace")
+        for _ in range(60):
+            states = [
+                peer.call("status", run_id=r)["workers"][0]["state"]
+                for r in (test_run, research_run)
+            ]
+            if states == ["running", "running"]:
+                break
+            time.sleep(0.02)
+        self.assertEqual(states, ["running", "running"])
+        for run in (test_run, research_run):
+            status = self.wait_done(peer, run)
+            self.assertEqual(
+                status["workers"][0]["limits"]["workflow/release/group/shared"], 2
+            )
+            peer.call("decide", run_id=run, action="accepted")
+        refused = peer.call(
+            "start",
+            invocation_id=inv,
+            preview_id=cached["preview_id"],
+            request_id="over-budget",
+            error=True,
+        )
+        self.assertIn("command call limit", refused["error"])
+        limited = peer.call("preview", **dict(facts, **more), error=True)
+        self.assertIn("command call limit", limited["error"])
+        progress = peer.call("workflow", invocation_id=inv)
+        self.assertEqual(progress["calls_used"], 2)
+        self.assertEqual(progress["workflow_calls"][0]["accepted"]["tests"], test_run)
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_dynamic_retry_keeps_pass_and_shared_group_limit(self):
+        peer, inv, member, direct = self.dynamic_catalog(calls=3, groups={"shared": 1})
+        build = self.workflow_call(peer, inv, "build")
+        req = dict(
+            build,
+            phase="investigate",
+            step="tests",
+            assignments=[{"participant_id": member, "goal": "local test wait"}],
+        )
+        first = self.dispatch(peer, req, "first")
+        other = self.workflow_call(peer, inv, "research")
+        facts = dict(
+            other,
+            phase="investigate",
+            step="facts",
+            assignments=[{"participant_id": direct, "goal": "local test"}],
+        )
+        queued = self.dispatch(peer, facts, "queued")
+        self.assertEqual(
+            peer.call("status", run_id=queued)["workers"][0]["state"], "queued"
+        )
+        peer.call("cancel", run_id=queued)
+        self.assertEqual(
+            self.wait_done(peer, queued)["workers"][0]["state"], "cancelled"
+        )
+        retry = peer.call("retry_preview", run_id=queued, worker=1)
+        again = self.workflow_call(peer, inv, "research")
+        current = peer.call(
+            "retry",
+            invocation_id=inv,
+            preview_id=retry["preview_id"],
+            request_id="replacement",
+        )
+        self.assertEqual(current["workflow_call_id"], other["workflow_call_id"])
+        self.assertEqual((current["workflow_pass"], current["attempt"]), (1, 2))
+        for run in (first, current["run_id"]):
+            self.assertEqual(
+                self.wait_done(peer, run)["workers"][0]["state"], "completed"
+            )
+            peer.call("decide", run_id=run, action="accepted")
+        calls = peer.call("workflow", invocation_id=inv)["workflow_calls"]
+        self.assertEqual(calls[1]["accepted"]["facts"], current["run_id"])
+        self.assertEqual(calls[2]["accepted"], {})
+        self.assertIn(
+            "command call limit",
+            peer.call("preview", **dict(facts, **again), error=True)["error"],
+        )
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_dynamic_overlapping_edits_require_decision_and_repreview(self):
+        peer, inv, member, _ = self.dynamic_catalog()
+        requests = []
+        for i in range(2):
+            call = self.workflow_call(peer, inv, "build")
+            plan = self.dispatch(
+                peer,
+                dict(call, phase="investigate", step="spec", lead=True),
+                f"plan-{i}",
+            )
+            peer.call("decide", run_id=plan, action="accepted")
+            requests.append(
+                dict(
+                    call,
+                    phase="implement",
+                    step="code",
+                    files=["file"],
+                    assignments=[
+                        {
+                            "participant_id": member,
+                            "goal": "local test",
+                            "paths": ["file"],
+                        }
+                    ],
+                )
+            )
+        first, second = requests
+        stale = peer.call("preview", **second)
+        run = self.dispatch(peer, first, "first")
+        self.assertEqual(self.wait_done(peer, run)["workers"][0]["state"], "completed")
+        self.assertIn(run, peer.call("preview", **second, error=True)["error"])
+        peer.call("decide", run_id=run, action="rejected")
+        peer.call(
+            "start",
+            invocation_id=inv,
+            preview_id=stale["preview_id"],
+            request_id="obsolete",
+            error=True,
+        )
+        next_run = self.dispatch(peer, second, "second")
+        self.assertEqual(
+            self.wait_done(peer, next_run)["workers"][0]["state"], "completed"
+        )
+        (self.root / "file").write_text("after\n")
+        peer.call("decide", run_id=next_run, action="accepted")
+        self.assertNotEqual(
+            peer.call("preview", **first)["snapshot"], stale["snapshot"]
+        )
+
+    def test_write_keys_follow_checkout_case_sensitivity(self):
+        peer, args = self.replica(None)
+        first, second = args["assignments"][:2]
+        insensitive = (self.root / "FILE").exists()
+        args["phase"] = "implement"
+        for folder in ("docs", "Docs"):
+            with self.subTest(folder=folder):
+                args["assignments"] = [
+                    dict(first, paths=["docs"]),
+                    dict(second, paths=[folder + "/Note.md"]),
+                ]
+                conflict = insensitive or folder == "docs"
+                result = peer.call("preview", **args, error=conflict)
+                if conflict:
+                    self.assertIn("overlapping patches", result["error"])
+        args["assignments"] = [
+            dict(first, paths=["Docs"]),
+            dict(second, paths=["docs-extra/Note.md"]),
+        ]
+        preview = peer.call("preview", **args)
+        self.assertEqual(preview["workers"][0]["paths"], ["Docs"])
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_write_keys_preserve_pending_patch_decisions_across_case_aliases(self):
+        peer, args = self.replica(None)
+        first, second = args["assignments"][:2]
+        args.update(phase="implement", assignments=[dict(first, paths=["file"])])
+        run = self.dispatch(peer, args, "first")
+        status = self.wait_done(peer, run)
+        self.assertEqual(status["workers"][0]["state"], "completed")
+        args["assignments"] = [dict(second, paths=["FILE"])]
+        insensitive = (self.root / "FILE").exists()
+        result = peer.call("preview", **args, error=insensitive)
+        if insensitive:
+            self.assertIn(run, result["error"])
+        peer.call("decide", run_id=run, action="rejected")
+        preview = peer.call("preview", **args)
+        self.assertEqual(preview["write_predecessors"], [run] if insensitive else [])
+
     @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
     def test_multi_budgets_and_selected_material(self):
         self.cli("init")
@@ -1576,6 +2144,81 @@ fi""",
                 peer.call("decide", run_id=run, action="accepted")
                 peer.call("preview", **req, error=True)
                 inputs = [{"run_id": run, "worker": 1, "source": "report"}]
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_dynamic_stale_comparison_before_a_winner(self):
+        peer, base = self.replica(None)
+        doc = json.loads(self.file.read_text())
+        doc["routes"]["team"]["participants"][2]["model"] = "arbiter"
+        node = {"routes": ["team"], "outcome": "code", "acceptance": "tests"}
+        steps = [
+            dict(node, id="spec", phase="investigate", lead=True),
+            dict(
+                node, id="write", phase="implement", host_paths=True, requires=["spec"]
+            ),
+        ]
+        doc["workflows"] = {
+            "build": {"key": "a" * 32, "graph": {"kind": "workflow", "nodes": steps}},
+            "review": {
+                "key": "b" * 32,
+                "graph": {
+                    "kind": "workflow",
+                    "nodes": [dict(node, id="compare", phase="review")],
+                },
+            },
+            "release": {
+                "key": "c" * 32,
+                "graph": {"kind": "multi", "workflows": ["build", "review"]},
+            },
+        }
+        self.file.write_text(json.dumps(doc))
+        inv = peer.call("open", command_id="release", goal="test", lead_model="other")[
+            "invocation_id"
+        ]
+        build = self.workflow_call(peer, inv, "build")
+        spec = dict(build, phase="investigate", step="spec", lead=True)
+        plan = self.dispatch(peer, spec, "spec")
+        peer.call("decide", run_id=plan, action="accepted")
+        implement = dict(
+            build,
+            phase="implement",
+            step="write",
+            files=["file"],
+            competing=True,
+            assignments=[dict(x, paths=["file"]) for x in base["assignments"][:2]],
+        )
+        patches = self.dispatch(peer, implement, "variants")
+        self.wait_done(peer, patches)
+        call = self.workflow_call(peer, inv, "review")
+        review = dict(
+            call,
+            phase="review",
+            step="compare",
+            compare=True,
+            inputs=[
+                {"run_id": patches, "worker": i, "source": "patch"} for i in [1, 2]
+            ],
+            assignments=base["assignments"][2:],
+        )
+        comparison = self.dispatch(peer, review, "compare")
+        self.wait_done(peer, comparison)
+        peer.call("decide", run_id=comparison, action="accepted")
+        cached = peer.call("preview", **review)
+        replacement = self.dispatch(peer, spec, "new-spec")
+        peer.call("decide", run_id=replacement, action="accepted")
+        calls = peer.call("workflow", invocation_id=inv)["workflow_calls"]
+        self.assertEqual(calls[1]["accepted"], {})
+        self.assertEqual(calls[1]["runs"][0]["run_id"], comparison)
+        self.assertFalse(calls[1]["runs"][0]["current_batch"])
+        peer.call(
+            "start",
+            invocation_id=inv,
+            preview_id=cached["preview_id"],
+            request_id="stale-comparison",
+            error=True,
+        )
+        peer.call("preview", **review, error=True)
+        peer.call("decide", run_id=patches, action="rejected")
 
     @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
     def test_compare_before_integration_and_persist_winner(self):

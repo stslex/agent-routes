@@ -173,7 +173,7 @@ final class Updates: ObservableObject {
     private var monitoring: Task<Void, Never>?
 
     func startMonitoring() {
-        guard monitoring == nil else { return }
+        guard AppProfile.allowsUpdates, monitoring == nil else { return }
         monitoring = Task { [weak self] in
             while !Task.isCancelled {
                 if self?.automatic == true { self?.check() }
@@ -183,7 +183,7 @@ final class Updates: ObservableObject {
     }
 
     func check() {
-        guard !busy else { return }
+        guard AppProfile.allowsUpdates, !busy else { return }
         busy = true
         status = "Checking GitHub…"
         Task {
@@ -196,7 +196,7 @@ final class Updates: ObservableObject {
     }
 
     func install(_ release: Release) {
-        guard !busy, canRestart() else { return }
+        guard AppProfile.allowsUpdates, !busy, canRestart() else { return }
         busy = true
         status = "Downloading and verifying…"
         Task {

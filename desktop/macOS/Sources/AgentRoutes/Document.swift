@@ -189,6 +189,18 @@ actor PanelPipe {
         }
     }
 
+    // Scanning history can take longer than an activity poll. Use a short-lived
+    // reader so switching tabs never cancels a save on the main connection.
+    nonisolated func usage(_ args: [String: Doc]) async throws -> Doc {
+        let reader = PanelPipe(executable: executable, environment: environment, timeout: 60_000_000_000)
+        return try await reader.readUsage(args)
+    }
+
+    private func readUsage(_ args: [String: Doc]) throws -> Doc {
+        defer { disconnect() }
+        return try send("analytics", args)
+    }
+
     func send(_ action: String, _ args: [String: Doc], deadlineAfter: UInt64? = nil) throws -> Doc {
         try Task.checkCancellation()
         serial += 1
@@ -200,7 +212,7 @@ actor PanelPipe {
         let reply: Doc
         do {
             if process?.isRunning != true || input == nil { try start() }
-            reply = try exchange(request, polling: ["activity", "load", "hosts", "models", "events"].contains(action),
+            reply = try exchange(request, polling: ["activity", "load", "hosts", "models", "events", "analytics"].contains(action),
                                  timeout: deadlineAfter ?? timeout)
             guard reply["id"].int == serial, reply["version"].int == 2,
                   reply.fields["value"] != nil || reply["error"] != .null else {

@@ -14,7 +14,9 @@ use std::{
     time::Duration,
 };
 mod worker;
+mod workflow;
 pub use worker::supervise;
+use workflow::WorkflowCall;
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Assignment {
@@ -38,6 +40,8 @@ pub struct Request {
     pub invocation_id: String,
     pub phase: String,
     pub workflow: String,
+    pub workflow_call_id: String,
+    pub workflow_reason: String,
     pub step: String,
     pub assignments: Vec<Assignment>,
     pub lead: bool,
@@ -65,11 +69,17 @@ pub struct Plan {
 pub struct Invocation {
     pub id: InvocationId,
     pub command: String,
+    // Workflow commands have a persistent identity independent of their public name.
+    command_key: Option<String>,
     pub goal: String,
     pub model: String,
     pub preview_only: bool,
     pub sequence: Vec<String>,
+    allowed: Map<String>,
+    workflow_calls: Vec<WorkflowCall>,
     pub scopes: Map<(Value, bool)>,
+    // Step -> original run of its current batch, even before a decision.
+    current: Map<String>,
     accepted: Map<String>,
     attempts: Map<Plan>,
     previews: Map<Plan>,
@@ -97,6 +107,22 @@ fn index(v: &Value) -> Result<usize> {
 fn key(workflow: &str, step: &str) -> String {
     format!("{workflow}/{step}")
 }
+
+#[cfg(target_os = "macos")]
+fn case_sensitive(workspace: &str) -> bool {
+    let Ok(path) = std::ffi::CString::new(workspace) else {
+        return false;
+    };
+    // Query the checkout, since a proposed output file may not exist yet.
+    // Treat unknown volumes conservatively. SAFETY: path is a live C string.
+    unsafe { libc::pathconf(path.as_ptr(), libc::_PC_CASE_SENSITIVE) == 1 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn case_sensitive(_workspace: &str) -> bool {
+    true
+}
+
 fn effective(
     p: &Participant,
     t: &Integration,
@@ -190,25 +216,36 @@ impl Session {
             .or(v["lead_model"].as_str())
             .unwrap_or_default();
         let mut sequence = vec![];
-        if let Some(r) = c.routes.get(cmd) {
-            ensure!(r.enabled, "disabled route")
+        let mut allowed = Map::new();
+        let command_key = if let Some(r) = c.routes.get(cmd) {
+            ensure!(r.enabled, "disabled route");
+            None
         } else {
             let (k, e) = flow::entry(c, cmd)?;
             ensure!(e.variants.is_empty(), "select variant in editor");
             flow::check(c, &e.graph)?;
             if e.graph.kind == "workflow" {
                 sequence.push(k.to_string());
+            } else {
+                for id in &e.graph.workflows {
+                    allowed.insert(id.clone(), c.workflows[id].key.clone());
+                }
             }
-        }
+            Some(e.key.clone())
+        };
         let id = InvocationId::default();
         let inv = Invocation {
             id: id.clone(),
             command: cmd.into(),
+            command_key,
             goal: goal.into(),
             model: model.into(),
             preview_only: v["preview_only"] == true,
             sequence,
+            allowed,
+            workflow_calls: vec![],
             scopes: Map::from([("here".into(), (root, true))]),
+            current: Map::new(),
             accepted: Map::new(),
             attempts: Map::new(),
             previews: Map::new(),
@@ -311,24 +348,7 @@ impl Session {
                 flow::check(&c, &serde_json::from_value(v["graph"].clone())?)?;
                 Ok(json!({"valid":true}))
             }
-            "routes_workflow" => {
-                let inv = self.invocation(&v)?;
-                if let Some(a) = v.get("sequence") {
-                    let seq: Vec<String> = serde_json::from_value(a.clone())?;
-                    let (_, e) = flow::entry(&c, &inv.command)?;
-                    ensure!(
-                        e.graph.kind == "multi"
-                            && !seq.is_empty()
-                            && flow::unique(&seq)
-                            && seq.iter().all(|k| e.graph.workflows.contains(k))
-                            && inv.attempts.is_empty(),
-                        "invalid or frozen sequence"
-                    );
-                    inv.sequence = seq;
-                    inv.previews.clear();
-                }
-                inv.view(&c)
-            }
+            "routes_workflow" => self.invocation(&v)?.workflow(&c, &v),
             "routes_preview" => {
                 let inv = self.invocation(&v)?;
                 let plan = inv.plan(&c, serde_json::from_value(v)?, &host, None)?;
@@ -365,6 +385,7 @@ impl Session {
                     }
                 }
                 p.info["run_id"] = json!(run);
+                p.info["invocation_index"] = json!(inv.attempts.len() + 1);
                 p.info["batch_id"] = match &p.retry {
                     Some((parent, _)) => json!(inv.origin(parent)?),
                     None => json!(run),
@@ -379,8 +400,10 @@ impl Session {
                 db.register(&owner, req, &fp, &p.info, &p.rows)?;
                 inv.spent += p.request.assignments.len() as u32;
                 inv.previews.remove(ticket);
-                if !p.request.step.is_empty() {
+                if !p.request.step.is_empty() && p.retry.is_none() {
                     inv.invalidate(&p.request);
+                    inv.current
+                        .insert(p.request.key(&p.request.step), run.clone());
                 }
                 inv.attempts.insert(run.clone(), p.clone());
                 if p.request.lead {
@@ -431,7 +454,7 @@ pub fn result(status: &Value, n: usize) -> Result<Value> {
 impl Invocation {
     fn view(&self, c: &Catalog) -> Result<Value> {
         let mut out = json!({"invocation_id":self.id,"command_id":self.command,"lead_model":self.model,"preview_only":self.preview_only,"sequence":self.sequence,"workspace":self.scopes["here"].0["path"],"accepted":self.accepted,"calls_used":self.spent});
-        if c.routes.contains_key(&self.command) {
+        if self.command_key.is_none() {
             out["kind"] = json!("route");
             out["participants"] = json!(listing(
                 c,
@@ -439,11 +462,28 @@ impl Invocation {
                 &self.model
             ));
         } else {
-            let (_, e) = flow::entry(c, &self.command)?;
-            flow::check(c, &e.graph)?;
+            let e = self.workflow_entry(c)?;
             out["kind"] = json!(e.graph.kind);
-            out["workflows"]=json!(e.graph.workflows.iter().map(|k|json!({"id":k,"name":c.workflows[k].name,"description":c.workflows[k].graph.description})).collect::<Vec<_>>());
-            for k in &self.sequence {
+            out["workflows"] = json!(e.graph.workflows.iter()
+                .filter(|k| self.allowed.get(*k) == Some(&c.workflows[*k].key))
+                .map(|k| json!({"id":k,"name":c.workflows[k].name,"description":c.workflows[k].graph.description}))
+                .collect::<Vec<_>>());
+            if e.graph.kind == "multi" {
+                out["workflow_calls"] = self.call_history();
+            }
+            for k in self
+                .sequence
+                .iter()
+                .chain(self.workflow_calls.iter().map(|call| &call.workflow))
+            {
+                if out["graphs"].get(k).is_some() {
+                    continue;
+                }
+                if e.graph.kind == "multi" && self.check_allowed(c, &e.graph, k).is_err() {
+                    // Keep the historical runs visible without exposing a
+                    // removed or replaced graph to the lead.
+                    continue;
+                }
                 let graph = &c.workflows.get(k).context("workflow removed")?.graph;
                 let mut value = json!(graph);
                 for (i, node) in graph.nodes.iter().enumerate() {
@@ -492,23 +532,23 @@ impl Invocation {
 
     fn current_batch(&self, run: &str) -> Result<bool> {
         let origin = self.origin(run)?;
-        let p = &self.attempts[origin];
-        Ok(p.request.step.is_empty()
-            || !self.attempts.values().any(|other| {
-                other.retry.is_none()
-                    && other.request.workflow == p.request.workflow
-                    && other.request.step == p.request.step
-                    && other.info["attempt"].as_u64() > p.info["attempt"].as_u64()
-            }))
+        let q = &self.attempts[origin].request;
+        Ok(q.step.is_empty()
+            || self
+                .current
+                .get(&q.key(&q.step))
+                .is_some_and(|id| id == origin))
     }
 
-    // Invalidate only the re-run step and its transitive dependents. Sibling
-    // branches retain both their decisions and their pending previews.
+    // Include undecided batches: an accepted comparison can already refer to
+    // competing patches whose winner has not yet been selected. A retry of a
+    // failed slot leaves the rest of that same batch and its inputs current.
     fn invalidate(&mut self, q: &Request) {
-        let mut stale = vec![key(&q.workflow, &q.step)];
+        let mut stale = vec![q.key(&q.step)];
         while let Some(k) = stale.pop() {
             self.accepted.remove(&k);
-            stale.extend(self.accepted.iter().filter_map(|(id, run)| {
+            self.current.remove(&k);
+            stale.extend(self.current.iter().filter_map(|(id, run)| {
                 self.attempts[run].info["dependencies"]
                     .get(&k)
                     .map(|_| id.clone())
@@ -522,30 +562,37 @@ impl Invocation {
         q: &Request,
     ) -> Result<(Option<&'a Step>, Map<String>)> {
         let mut deps = Map::new();
-        if let Some(r) = c.routes.get(&self.command) {
+        if self.command_key.is_none() {
             ensure!(
-                r.enabled && q.step.is_empty() && q.workflow.is_empty(),
+                c.routes.get(&self.command).is_some_and(|r| r.enabled)
+                    && q.step.is_empty()
+                    && q.workflow.is_empty()
+                    && q.workflow_call_id.is_empty(),
                 "route unavailable or unexpected step"
             );
             return Ok((None, deps));
         }
-        let (k, e) = flow::entry(c, &self.command)?;
-        flow::check(c, &e.graph)?;
-        ensure!(
-            e.variants.is_empty()
-                && (if e.graph.kind == "multi" {
-                    self.sequence.iter().all(|w| e.graph.workflows.contains(w))
-                } else {
-                    self.sequence == [k]
-                }),
-            "workflow changed"
-        );
-        let pos = self
-            .sequence
-            .iter()
-            .position(|k| k == &q.workflow)
-            .context("select a listed workflow")?;
-        for prev in &self.sequence[..pos] {
+        let e = self.workflow_entry(c)?;
+        let predecessors = if q.workflow_call_id.is_empty() {
+            let pos = self
+                .sequence
+                .iter()
+                .position(|k| k == &q.workflow)
+                .context("select a listed workflow")?;
+            if e.graph.kind == "multi" {
+                self.check_allowed(c, &e.graph, &q.workflow)?;
+            }
+            &self.sequence[..pos]
+        } else {
+            self.check_allowed(c, &e.graph, &q.workflow)?;
+            ensure!(
+                self.workflow_call(&q.workflow_call_id)?.workflow == q.workflow,
+                "wrong workflow call"
+            );
+            &[][..]
+        };
+        for prev in predecessors {
+            self.check_allowed(c, &e.graph, prev)?;
             for n in &c.workflows[prev].graph.nodes {
                 let id = key(prev, &n.id);
                 if let Some(run) = self.accepted.get(&id) {
@@ -563,7 +610,7 @@ impl Invocation {
             .context("unknown step")?;
         ensure!(n.phase == q.phase, "phase mismatch");
         for d in &n.requires {
-            let id = key(&q.workflow, d);
+            let id = q.key(d);
             // A comparison reviews the isolated alternatives before one of
             // them is integrated. It never unlocks unrelated dependencies.
             if q.compare
@@ -571,7 +618,11 @@ impl Invocation {
             {
                 let origin = self.origin(&input.run_id)?;
                 let previous = &self.attempts[origin].request;
-                if previous.workflow == q.workflow && previous.step == *d && previous.competing {
+                if previous.workflow == q.workflow
+                    && previous.workflow_call_id == q.workflow_call_id
+                    && previous.step == *d
+                    && previous.competing
+                {
                     ensure!(self.current_batch(origin)?, "superseded alternatives");
                     deps.insert(id, origin.to_owned());
                     continue;
@@ -585,10 +636,18 @@ impl Invocation {
                     .clone(),
             );
         }
+        self.material_dependencies(c, &e.graph, q, &mut deps)?;
         Ok((Some(n), deps))
     }
     fn approval_key(&self, c: &Catalog, q: &Request) -> String {
-        digest((&self.sequence, &q.phase, &q.workflow, &q.step, c))
+        digest((
+            &self.sequence,
+            &q.phase,
+            &q.workflow,
+            &q.workflow_call_id,
+            &q.step,
+            c,
+        ))
     }
     pub fn takeover_stamp(&self, c: &Catalog, q: &Request) -> Result<String> {
         let (node, _) = self.selection(c, q)?;
@@ -657,6 +716,13 @@ impl Invocation {
         );
         let (step, dependencies) = self.selection(c, &q)?;
         ensure!(
+            q.workflow_reason.is_empty()
+                || (!q.workflow_call_id.is_empty()
+                    && !q.workflow_reason.trim().is_empty()
+                    && q.workflow_reason.chars().count() <= 512),
+            "provide a short reason for a dynamic workflow step"
+        );
+        ensure!(
             !q.lead || (!q.compare && !q.competing),
             "a comparison needs an eligible delegate"
         );
@@ -677,7 +743,7 @@ impl Invocation {
         }
         if step.is_some() {
             for (id, previous) in &self.attempts {
-                if previous.request.workflow == q.workflow && previous.request.step == q.step {
+                if previous.request.same_step(&q) {
                     ensure!(
                         Db::open()?.status(None, id)?["finished"] == true,
                         "step already in progress"
@@ -793,6 +859,8 @@ impl Invocation {
             );
         }
         let mut route_usage = Map::<usize>::new();
+        let workspace = field(root, "path")?;
+        let preserve_case = q.phase != "implement" || case_sensitive(workspace);
         for a in &q.assignments {
             ensure!(
                 assigned.insert(&a.participant_id)
@@ -870,12 +938,7 @@ impl Invocation {
                 }
             }
 
-            let keys = json!(
-                a.paths
-                    .iter()
-                    .map(|path| Path::new(root["path"].as_str().unwrap()).join(path))
-                    .collect::<Vec<_>>()
-            );
+            let keys = ar_storage::write_keys(workspace, &a.paths, preserve_case);
             ensure!(
                 q.competing
                     || !rows
@@ -901,17 +964,30 @@ impl Invocation {
         let attempt = self
             .attempts
             .values()
-            .filter(|p| p.request.workflow == q.workflow && p.request.step == q.step)
+            .filter(|p| p.request.same_step(&q))
             .count()
             + 1;
-        let info = json!({
+        let mut info = json!({
             "version":2,"invocation_id":self.id,"command_id":self.command,"host":host,"lead_model":self.model,
             "title":self.goal.lines().next().unwrap_or("").chars().take(140).collect::<String>(),
             "workspace":root["path"],"scope_id":q.scope_id,"phase":q.phase,"workflow":q.workflow,
             "step":q.step,"sequence":self.sequence,"attempt":attempt,"retry":retry,"competing":q.competing,
             "independent":independent,"read_scope":{"files":q.files,"diff":q.diff,"full_snapshot":q.full_snapshot},
-            "snapshot":snapshot,"dependencies":dependencies,"compare":q.compare
+            "snapshot":snapshot,"dependencies":dependencies,"compare":q.compare,"inputs":q.inputs
         });
+        if !q.workflow_call_id.is_empty() {
+            let call = self.workflow_call(&q.workflow_call_id)?;
+            info["workflow_call_id"] = json!(call.workflow_call_id);
+            info["workflow_pass"] = json!(call.workflow_pass);
+            info["workflow_reason"] = if q.workflow_reason.is_empty() {
+                json!(call.workflow_reason)
+            } else {
+                json!(q.workflow_reason)
+            };
+        }
+        if q.phase == "implement" && !q.lead {
+            info["write_predecessors"] = self.write_predecessors(&rows, &retry)?;
+        }
         Ok(Plan {
             revision: revision(c, &self.command, &q)?,
             info,
@@ -935,7 +1011,7 @@ impl Invocation {
             status["accepted_run"].is_null(),
             "selection already accepted"
         );
-        let k = key(&p.request.workflow, &p.request.step);
+        let k = p.request.key(&p.request.step);
         let mut winner = Value::Null;
         if action == "accepted" {
             ensure!(self.current_batch(run)?, "superseded attempt");

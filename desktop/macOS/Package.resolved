@@ -1,0 +1,15 @@
+{
+  "originHash" : "245bccc96049e0aa9c21ee0871bd9c6fee740e1570254ae3663f9464b59b11a3",
+  "pins" : [
+    {
+      "identity" : "slexui",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/stslex/SlexUi.git",
+      "state" : {
+        "revision" : "173f3ac1b2ae592ab769a438e6f4b8adbf4489db",
+        "version" : "1.2.0"
+      }
+    }
+  ],
+  "version" : 3
+}

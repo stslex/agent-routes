@@ -1,4 +1,6 @@
+mod analytics;
 mod evidence;
+pub use analytics::{analytics, analytics_details};
 use anyhow::{Context, Result, ensure};
 use ar_core::*;
 use ar_storage::Db;
@@ -42,6 +44,11 @@ pub fn activity(limit: usize) -> Result<Value> {
             "workspace",
             "phase",
             "workflow",
+            "workflow_call_id",
+            "workflow_pass",
+            "workflow_reason",
+            "invocation_index",
+            "inputs",
             "step",
             "sequence",
             "attempt",
@@ -65,13 +72,16 @@ pub fn activity(limit: usize) -> Result<Value> {
     }
     Ok(json!(list))
 }
+fn result_released(run: &Value, worker: &Value) -> bool {
+    worker["state"] == "completed" && (run["independent"] != true || run["finished"] == true)
+}
+
 pub fn result(run: &str, worker: usize) -> Result<Value> {
     ensure!(id(run) && worker > 0, "invalid attempt");
     let db = Db::open()?;
     if let Ok(r) = db.status(None, run) {
         ensure!(
-            r["workers"][worker - 1]["state"] == "completed"
-                && (r["independent"] != true || r["finished"] == true),
+            result_released(&r, &r["workers"][worker - 1]),
             "result locked"
         );
         return read(&ar_storage::job(run, worker)?.join("result.json"));
@@ -119,59 +129,6 @@ pub fn mark_findings<'a>(
         changes.push((format!("{worker}/{finding}"), json!(decision)));
     }
     db.mark_batch(run, &changes)
-}
-pub fn analytics() -> Result<Value> {
-    let mut totals = json!({});
-    let mut known = 0;
-    let mut workers = 0;
-    let mut groups = Map::<Map<u64>>::new();
-    let runs = ar_storage::history(100000)?;
-    for run in &runs {
-        for (i, w) in run["workers"].as_array().into_iter().flatten().enumerate() {
-            if w["lead"] == true {
-                continue;
-            }
-            workers += 1;
-            for (dimension, k) in [
-                ("command", &run["command_id"]),
-                ("lead", &run["host"]),
-                ("step", &run["step"]),
-                ("participant", &w["participant_id"]),
-                ("integration", &w["integration"]),
-                ("model", &w["recipient"]["model"]),
-                ("funding", &w["recipient"]["funding"]),
-            ] {
-                if let Some(name) = k.as_str().filter(|s| !s.is_empty()) {
-                    *groups
-                        .entry(dimension.into())
-                        .or_default()
-                        .entry(name.into())
-                        .or_default() += 1
-                }
-            }
-            let metrics = if run["legacy"] == true {
-                w["tokens"].clone()
-            } else if w["state"] == "completed"
-                && (run["independent"] != true || run["finished"] == true)
-            {
-                run["run_id"]
-                    .as_str()
-                    .and_then(|id| ar_storage::job(id, i + 1).ok())
-                    .and_then(|job| read(&job.join("result.json")).ok())
-                    .map(|mut r| r["usage"].take())
-                    .unwrap_or_default()
-            } else {
-                Value::Null
-            };
-            if metrics.is_object() {
-                known += 1;
-                add_token_counts(&mut totals, &metrics);
-            }
-        }
-    }
-    Ok(
-        json!({"runs":runs.len(),"workers":workers,"observed_workers":known,"usage":totals,"groups":groups,"estimated_api_usd":null}),
-    )
 }
 pub fn import_report(run: &str, file: &Path) -> Result<Value> {
     let db = Db::open()?;

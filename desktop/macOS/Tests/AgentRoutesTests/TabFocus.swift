@@ -9,8 +9,10 @@ extension PanelWindowTests {
         let panel = Panel()
         panel.tab = 2
         panel.revision = .string("test")
+        panel.workflows.editingWorkflow = true
+        panel.workflows.load("", panel)
         panel.workflows.key = "workflow-fixture"
-        let view = Dashboard().environmentObject(panel).environmentObject(Updates())
+        let view = Dashboard().environment(panel).environmentObject(Updates())
         let host = NSHostingView(rootView: view)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 750),
                               styleMask: [.titled], backing: .buffered, defer: false)

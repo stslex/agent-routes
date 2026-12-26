@@ -250,6 +250,11 @@ extension PanelWindowTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         let pid = try #require(Int32(String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        // Hiding in the menu bar must leave the outstanding read alone.
+        lifecycle.setPolling(true)
+        try await Task.sleep(for: .milliseconds(350))
+        #expect(kill(pid, 0) == 0)
+        #expect(try engine.actions() == ["activity"])
         let start = ContinuousClock.now
         lifecycle.setPolling(false)
         let response = try await engine.pipe.send("load", [:])

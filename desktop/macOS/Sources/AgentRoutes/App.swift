@@ -1,25 +1,27 @@
 import SwiftUI
-import RyokuDesign
+import SlexUi
 
 #if !arch(arm64)
 #error("Agent Routes requires Apple Silicon")
 #endif
 
-@MainActor final class Panel: ObservableObject {
-    @Published var catalog: Doc = .null
-    @Published var revision = Doc.null
-    @Published var migrationPending = false
-    @Published private(set) var writingPreferences = false
-    @Published var rows: [Doc] = []
-    @Published var hosts: [Doc] = []
-    @Published var error = ""
-    @Published var report = ""
-    @Published var tab = CommandLine.arguments.contains("--routes") ? 1 : 0
-    @Published var query = ""
-    @Published var language = UserDefaults.standard.string(forKey: "language") ?? UserDefaults.standard.string(forKey: "interfaceLanguage") ?? "system" {
+@MainActor @Observable final class Panel {
+    var catalog: Doc = .null
+    var revision = Doc.null
+    var migrationPending = false
+    private(set) var writingPreferences = false
+    var rows: [Doc] = []
+    var usageRuns = 0
+    var hosts: [Doc] = []
+    var windowActive = true
+    var error = ""
+    var report = ""
+    var tab = CommandLine.arguments.contains("--routes") ? 1 : 0
+    var query = ""
+    var language = UserDefaults.standard.string(forKey: "language") ?? UserDefaults.standard.string(forKey: "interfaceLanguage") ?? AppProfile.defaultLanguage {
         didSet { UserDefaults.standard.set(language, forKey: "language") }
     }
-    @Published var theme = UserDefaults.standard.string(forKey: "theme") ?? "system" {
+    var theme = UserDefaults.standard.string(forKey: "theme") ?? "system" {
         didSet { UserDefaults.standard.set(theme, forKey: "theme") }
     }
     let engine: PanelPipe
@@ -27,17 +29,23 @@ import RyokuDesign
     let workflows = EditorSession("workflows")
     let integrations = EditorSession("targets")
     var editors: [EditorSession] { [routes, workflows, integrations] }
+    var keepsRunningInMenuBar: Bool { catalog["tray"].yes }
     var hasDraft: Bool { editors.contains { $0.dirty || $0.busy } }
     var canWritePreferences: Bool { revision != .null && !writingPreferences }
     var canRestart: Bool { !writingPreferences && !hasDraft && active == 0 && error.isEmpty && revision != .null }
-    private var reloadPending = false
+    @ObservationIgnored private var reloadPending = false
     init(engine: PanelPipe = PanelPipe()) { self.engine = engine }
     var active: Int {
         rows.flatMap { $0["workers"].list }.filter { ["running","queued","cancelling"].contains($0["state"].str) }.count
     }
     var tabCounts: [Int] {
-        [Set(rows.map(\.invocationID)).count, catalog["routes"].fields.count,
-         catalog["workflows"].fields.count, catalog["targets"].fields.count, hosts.count]
+        #if DEBUG && AGENT_ROUTES_DEMO
+        let simulated = 1
+        #else
+        let simulated = 0
+        #endif
+        return [Set(rows.map(\.invocationID)).count + simulated, catalog["routes"].fields.count,
+         catalog["workflows"].fields.count, catalog["targets"].fields.count, usageRuns, hosts.count]
     }
     func t(_ en: String, _ ru: String) -> String {
         (language == "ru" || language == "system" && Locale.current.language.languageCode?.identifier == "ru") ? ru : en
@@ -67,7 +75,9 @@ import RyokuDesign
             case "hosts": hosts = result.list
             case "install": await call("hosts")
             case "stop": await call("activity")
-            case "models", "inspect", "events", "analytics", "check": report = result.formatted
+            case "check":
+                report = result["valid"].yes ? t("Workflow is valid.", "Сценарий прошёл проверку.") : result.formatted
+            case "models", "inspect", "events": report = result.formatted
             default: break
             }
             onSuccess?(result)
@@ -115,11 +125,14 @@ import RyokuDesign
     private var item: NSStatusItem?
     private var lease: FileHandle?
     private var smokeStarted = false
-    var reopen: (() -> Void)?
+    var openPanel: (() -> Void)?
+    private var panelWindow: NSWindow? {
+        NSApp.windows.first { $0.title == AppProfile.name && $0.sheetParent == nil }
+    }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         do {
-            let env = ProcessInfo.processInfo.environment
+            let env = AppProfile.engineEnvironment ?? ProcessInfo.processInfo.environment
             let root = env["XDG_STATE_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
                 ?? (env["HOME"] ?? NSHomeDirectory()) + "/.local/state"
             let directory = URL(fileURLWithPath: root).appendingPathComponent("agent-routes")
@@ -139,7 +152,12 @@ import RyokuDesign
                 }
                 exit(0)
             }
+            #if DEBUG && AGENT_ROUTES_DEMO
+            try AppProfile.prepareDemo()
+            #endif
             center.addObserver(self, selector: #selector(reveal(_:)), name: name, object: path)
+            NotificationCenter.default.addObserver(self, selector: #selector(panelWillClose(_:)),
+                                                   name: NSWindow.willCloseNotification, object: nil)
         } catch {
             FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
             exit(2)
@@ -148,43 +166,79 @@ import RyokuDesign
 
     @objc private func reveal(_ note: Notification) {
         if note.userInfo?["routes"] as? Bool == true { panel?.tab = 1 }
-        reopen?()
+        showPanel()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard openPanel != nil else { return true }
+        showPanel()
+        return false
+    }
+
+    @objc private func panelWillClose(_ note: Notification) {
+        guard let window = note.object as? NSWindow, window.title == AppProfile.name,
+              window.sheetParent == nil, panel?.keepsRunningInMenuBar == true else { return }
+        enterBackground()
+    }
+
+    func enterBackground() {
+        guard panel?.keepsRunningInMenuBar == true else { return }
+        updateTray()
+        panel?.windowActive = false
+        NSApp.setActivationPolicy(.accessory)
+    }
+
+    func closePanel() {
+        guard let window = panelWindow, window.attachedSheet == nil else { return }
+        window.performClose(nil)
+    }
+
+    @objc private func showPanel() {
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        if panelWindow?.isVisible != true { openPanel?() }
+        if let window = panelWindow {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        NSApp.activate()
     }
 
     func updateTray() {
-        guard let panel, panel.catalog["tray"].yes else {
+        guard let panel, panel.keepsRunningInMenuBar else {
             if let item { NSStatusBar.system.removeStatusItem(item) }
             item = nil
+            // A preference write can finish after the panel has closed.
+            if NSApp.activationPolicy() == .accessory { showPanel() }
             return
         }
         if item == nil {
             item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
             let button = item?.button
             button?.image = NSImage(systemSymbolName: "point.3.connected.trianglepath.dotted",
-                                    accessibilityDescription: "Agent Routes")
+                                    accessibilityDescription: AppProfile.name)
             button?.imagePosition = .imageLeading
             button?.target = self
             button?.action = #selector(activateTray(_:))
             button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         item?.button?.title = panel.active > 0 ? " \(panel.active)" : ""
-        item?.button?.toolTip = "Agent Routes · \(panel.active)"
+        item?.button?.toolTip = "\(AppProfile.name) · \(panel.active)"
     }
 
     @objc private func activateTray(_ button: NSStatusBarButton) {
-        guard NSApp.currentEvent?.type == .rightMouseUp, let panel else { reopen?(); return }
+        guard NSApp.currentEvent?.type == .rightMouseUp, let panel else { showPanel(); return }
         let menu = NSMenu()
-        menu.addItem(withTitle: "Agent Routes", action: #selector(showPanel), keyEquivalent: "").target = self
+        menu.addItem(withTitle: AppProfile.name, action: #selector(showPanel), keyEquivalent: "").target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: panel.t("Quit", "Выйти"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(withTitle: panel.t("Quit", "Выйти"), action: #selector(NSApplication.terminate(_:)),
+                     keyEquivalent: "").target = NSApp
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height), in: button)
     }
-
-    @objc private func showPanel() { reopen?() }
 
     // One polling loop across the window and menu bar. Cancelling a blocked
     // read disconnects the child. Writes continue to completion exactly once.
     func setPolling(_ enabled: Bool) {
+        guard enabled != (pollTask != nil) else { return }
         pollTask?.cancel()
         pollTask = nil
         guard enabled, let panel else { return }
@@ -216,7 +270,7 @@ import RyokuDesign
             for (theme, language) in [("light","en"), ("dark","ru")] {
                 panel.theme = theme
                 panel.language = language
-                for page in 0...4 {
+                for page in panel.tabCounts.indices {
                     panel.tab = page
                     try? await Task.sleep(for: .milliseconds(200))
                     log("\(theme) \(language) tab \(page)")
@@ -239,7 +293,7 @@ import RyokuDesign
                 log("mouse drag updated layout")
             }
             if panel.catalog["tray"].yes {
-                guard let window = NSApp.windows.first(where: { $0.title == "Agent Routes" && $0.isVisible }),
+                guard let window = NSApp.windows.first(where: { $0.title == AppProfile.name && $0.isVisible }),
                       let button = item?.button else { log("missing window or status button"); exit(4) }
                 window.performClose(nil)
                 try? await Task.sleep(for: .milliseconds(400))
@@ -247,10 +301,10 @@ import RyokuDesign
                 log("window closed")
                 button.performClick(nil)
                 for _ in 0..<50 {
-                    if NSApp.windows.contains(where: { $0.title == "Agent Routes" && $0.isVisible }) { break }
+                    if NSApp.windows.contains(where: { $0.title == AppProfile.name && $0.isVisible }) { break }
                     try? await Task.sleep(for: .milliseconds(100))
                 }
-                guard NSApp.windows.contains(where: { $0.title == "Agent Routes" && $0.isVisible }) else { exit(6) }
+                guard NSApp.windows.contains(where: { $0.title == AppProfile.name && $0.isVisible }) else { exit(6) }
                 log("menu bar restored window")
             }
             guard panel.error.isEmpty else { exit(7) }
@@ -265,7 +319,7 @@ import RyokuDesign
         let editor = EditorSession("workflows")
         let node: Doc = .object(["id": .string("check"), "phase": .string("review")])
         editor.draft["graph"]["nodes"] = .array([node])
-        let view = GraphCanvas(editor: editor, current: .constant(0)).environmentObject(panel)
+        let view = GraphCanvas(editor: editor, current: .constant(0)).environment(panel)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 180),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -315,11 +369,11 @@ import RyokuDesign
 
     func shouldHideOnLaunch(requested: Bool) -> Bool {
         defer { initialLaunch = false }
-        return initialLaunch && requested && panel?.catalog["tray"].yes == true
+        return initialLaunch && requested && panel?.keepsRunningInMenuBar == true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        panel?.catalog["tray"].yes != true
+        panel?.keepsRunningInMenuBar != true
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -335,26 +389,26 @@ import RyokuDesign
 
 @main struct AgentRoutesApp: App {
     @NSApplicationDelegateAdaptor(PanelLifecycle.self) private var lifecycle
-    @StateObject private var panel = Panel()
+    @State private var panel = Panel(engine: PanelPipe(environment: AppProfile.engineEnvironment))
     @StateObject private var updates = Updates()
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
-        Window("Agent Routes", id: "panel") {
-            Dashboard().environmentObject(panel).environmentObject(updates)
-                .ryokuTheme().tint(RyokuInk.accent)
-                .preferredColorScheme(panel.theme == "dark" ? .dark : panel.theme == "light" ? .light : nil)
+        Window(Text(verbatim: AppProfile.name), id: "panel") {
+            Dashboard().environment(panel).environmentObject(updates)
+                .slexTheme().tint(SlexInk.accent)
+                .ignoresSafeArea(.container, edges: .top)
                 .frame(minWidth: 800, minHeight: 540)
-                .onChange(of: panel.catalog["tray"]) { lifecycle.updateTray() }
-                .onDisappear { lifecycle.setPolling(panel.catalog["tray"].yes) }
+                .onChange(of: panel.keepsRunningInMenuBar) { lifecycle.updateTray() }
+                .onChange(of: phase, initial: true) { panel.windowActive = phase == .active }
+                .onDisappear {
+                    panel.windowActive = false
+                    lifecycle.setPolling(panel.keepsRunningInMenuBar)
+                }
                 .task {
                     lifecycle.panel = panel
-                    lifecycle.reopen = {
-                        openWindow(id: "panel")
-                        NSApp.activate()
-                        NSApp.windows.first { $0.title == "Agent Routes" }?.makeKeyAndOrderFront(nil)
-                    }
-                    lifecycle.setPolling(false)
+                    lifecycle.openPanel = { openWindow(id: "panel") }
                     await panel.call("load")
                     await panel.call("hosts")
                     await panel.call("activity")
@@ -367,48 +421,99 @@ import RyokuDesign
                     }
                     updates.startMonitoring()
                     if lifecycle.shouldHideOnLaunch(requested: CommandLine.arguments.contains("--tray")) {
-                        NSApp.windows.first { $0.title == "Agent Routes" }?.orderOut(nil)
+                        NSApp.windows.first { $0.title == AppProfile.name }?.orderOut(nil)
+                        lifecycle.enterBackground()
                     }
                     lifecycle.setPolling(true)
                 }
         }
-        .defaultSize(width: 1060, height: 750)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1180, height: 780)
+        .commands {
+            // Redirect only the shortcut. Explicit Quit, updates and logout
+            // must still use the ordinary termination and draft checks.
+            CommandGroup(replacing: .appTermination) {
+                if panel.keepsRunningInMenuBar {
+                    Button(panel.t("Keep in Background", "Оставить в фоне")) {
+                        lifecycle.closePanel()
+                    }.keyboardShortcut("q")
+                    Divider()
+                    quitCommand
+                } else {
+                    quitCommand.keyboardShortcut("q")
+                }
+            }
+        }
+    }
+
+    private var quitCommand: some View {
+        Button(panel.t("Quit", "Завершить") + " " + AppProfile.name) { NSApp.terminate(nil) }
     }
 }
 
 struct Dashboard: View {
-    @EnvironmentObject var p: Panel
-    var tabs: [RyokuTab] {
+    @Environment(Panel.self) var p
+    var tabs: [SlexTab] {
         let names = [p.t("Activity","Активность"),p.t("Routes","Маршруты"),p.t("Workflows","Сценарии"),
-                     p.t("Integrations","Интеграции"),p.t("Settings","Настройки")]
-        let symbols = ["waveform","point.3.connected.trianglepath.dotted","square.3.layers.3d","puzzlepiece.extension","gearshape"]
+                     p.t("Integrations","Интеграции"),p.t("Usage","Расходы"),p.t("Settings","Настройки")]
+        let symbols = ["waveform","point.3.connected.trianglepath.dotted","square.3.layers.3d","puzzlepiece.extension","chart.bar.xaxis","gearshape"]
         let counts = p.tabCounts
-        return names.indices.map { RyokuTab(id: $0, title: names[$0], symbol: symbols[$0], count: counts[$0]) }
+        return names.indices.map { SlexTab(id: $0, title: names[$0], symbol: symbols[$0], count: counts[$0]) }
     }
+    @Environment(\.slexMotion) private var motion
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
+        @Bindable var p = p
+        let sections = tabs
+        let current = sections.first { $0.id == p.tab } ?? sections[0]
         VStack(spacing: 0) {
-            VStack(spacing: 12) {
-                HStack {
-                    Label("Agent Routes", systemImage: "point.3.connected.trianglepath.dotted").font(RyokuType.title)
-                    Spacer()
-                    if p.tab != 4 {
-                        TextField(p.t("Search","Поиск"), text: $p.query).textFieldStyle(.roundedBorder).frame(width: 220)
-                    }
-                }.frame(height: 42)
-                GlassTabs(tabs, selection: $p.tab)
-                    .accessibilityLabel(p.t("Section", "Раздел"))
-            }.padding(.horizontal, RyokuMetrics.inset).padding(.top, 14).padding(.bottom, 12)
-            Divider()
-            ZStack {
-                Activity().ryokuTabPage(active: p.tab == 0)
-                Library(editor: p.routes).ryokuTabPage(active: p.tab == 1)
-                Library(editor: p.workflows).ryokuTabPage(active: p.tab == 2)
-                Library(editor: p.integrations).ryokuTabPage(active: p.tab == 3)
-                Preferences().ryokuTabPage(active: p.tab == 4)
+            HStack(spacing: 10) {
+                Text(current.title)
+                    .font(.system(size: 23, weight: .semibold, design: .rounded))
+                    .contentTransition(motion.enabled ? .opacity : .identity)
+                    .animation(motion.settle, value: current.id)
+                CountText(current.count).font(SlexType.detail)
+                    .padding(.horizontal, 8).frame(minHeight: 21)
+                    .background(.primary.opacity(0.06), in: Capsule())
+                Spacer()
+                #if DEBUG && AGENT_ROUTES_DEMO
+                Label("Demo", systemImage: "hammer.fill")
+                    .font(SlexType.badge).foregroundStyle(SlexInk.secondary)
+                #endif
+                DashboardSearch(workflows: p.workflows)
             }
+            .padding(.leading, 104).padding(.trailing, 22)
+            .frame(height: 58)
+            .background { Color.clear.contentShape(Rectangle()).gesture(WindowDragGesture()) }
+            HStack(alignment: .top, spacing: 12) {
+                GlassRail(sections, selection: $p.tab)
+                    .accessibilityLabel(p.t("Section", "Раздел"))
+                DashboardPages(selection: p.tab)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(scheme == .dark ? Color.black.opacity(0.15) : Color.white.opacity(0.22))
+                    .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
+                        .strokeBorder(.primary.opacity(0.09)).allowsHitTesting(false))
+            }
+            .padding(.horizontal, 14).padding(.bottom, 14)
         }
+        // A single backdrop stays still while the page layers transition.
+        .background {
+            let dark = scheme == .dark
+            LinearGradient(colors: dark ? [.clear, .black.opacity(0.17), .black.opacity(0.24)]
+                                        : [.white.opacity(0.15), .clear, .black.opacity(0.045)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                .overlay {
+                    RadialGradient(colors: [.white.opacity(dark ? 0.11 : 0.38), .clear],
+                                   center: UnitPoint(x: 0.04, y: 0.1), startRadius: 0, endRadius: 290)
+                }
+                .ignoresSafeArea()
+            PanelAppearance(theme: p.theme)
+        }
+        .slexWindowGlass()
         .environment(\.locale, p.locale)
-        .onChange(of: p.tab) { p.query = "" }
+        .onChange(of: p.tab) { if !p.query.isEmpty { p.query = "" } }
         .alert(p.error, isPresented: Binding(get: { !p.error.isEmpty }, set: { if !$0 { p.error = "" } })) { Button("OK") {} }
         .sheet(isPresented: Binding(get: { !p.report.isEmpty }, set: { if !$0 { p.report = "" } })) {
             VStack {
@@ -416,5 +521,156 @@ struct Dashboard: View {
                 Button(p.t("Close","Закрыть")) { p.report = "" }.keyboardShortcut(.cancelAction)
             }.padding().frame(width: 650, height: 500)
         }
+    }
+}
+
+// All persistent hosting views inherit their appearance from this window.
+// Clearing an explicit appearance reconnects them to macOS immediately, even
+// while the window stays key. Do not retain a competing preferredColorScheme.
+struct PanelAppearance: NSViewRepresentable {
+    let theme: String
+
+    final class Anchor: NSView {
+        var theme = "system"
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            applyTheme()
+        }
+
+        func applyTheme() {
+            guard let window else { return }
+            let name: NSAppearance.Name? = switch theme {
+            case "dark": .darkAqua
+            case "light": .aqua
+            default: nil
+            }
+            guard window.appearance?.name != name else { return }
+            window.appearance = name.flatMap { NSAppearance(named: $0) }
+            window.contentView?.needsDisplay = true
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ view: Anchor, context: Context) {
+        view.theme = theme
+        view.applyTheme()
+    }
+}
+
+private struct DashboardSearch: View {
+    @Environment(Panel.self) var p
+    @ObservedObject var workflows: EditorSession
+    @FocusState private var searching: Bool
+
+    var body: some View {
+        @Bindable var p = p
+        if p.tab != 5 && (p.tab != 2 || !workflows.editingWorkflow) {
+            HStack(spacing: 7) {
+                Button {
+                    if searching, let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor {
+                        editor.selectAll(nil)
+                    } else {
+                        searching = true
+                    }
+                } label: {
+                    Image(systemName: "magnifyingglass").foregroundStyle(SlexInk.secondary)
+                }
+                .buttonStyle(.plain).focusable(false)
+                .keyboardShortcut("f", modifiers: .command)
+                .help(p.t("Find", "Найти") + "  ⌘F")
+                .accessibilityLabel(p.t("Find", "Найти"))
+                TextField(p.t("Search", "Поиск"), text: $p.query)
+                    .textFieldStyle(.plain).focused($searching).focusEffectDisabled()
+                if p.query.isEmpty && !searching {
+                    Text("⌘F").font(SlexType.badge).foregroundStyle(SlexInk.secondary)
+                        .accessibilityHidden(true)
+                } else if !p.query.isEmpty {
+                    Button { p.query = ""; searching = true } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).accessibilityLabel(p.t("Clear", "Очистить"))
+                }
+            }
+            .padding(.horizontal, 12).frame(width: 220, height: 32)
+            .background { SlexGlass(in: Capsule()).clipShape(Capsule()) }
+            .overlay(Capsule().strokeBorder(.primary.opacity(searching ? 0.44 : 0.1)).allowsHitTesting(false))
+        }
+    }
+}
+
+// Keep each form's responder chain, scroll position and draft alive. Switching
+// visibility in AppKit avoids invalidating every control's isEnabled value.
+private struct DashboardPages: NSViewRepresentable {
+    @Environment(Panel.self) private var panel
+    @EnvironmentObject private var updates: Updates
+    @Environment(\.slexMotion) private var motion
+    let selection: Int
+
+    func makeNSView(context: Context) -> NSView {
+        let container = NSView()
+        for index in panel.tabCounts.indices {
+            let page = DashboardPage(index: index, panel: panel)
+                .toggleStyle(SlexToggleStyle())
+                .environment(panel).environmentObject(updates)
+                .slexTheme().tint(SlexInk.accent)
+            let host = NSHostingView(rootView: page)
+            host.sizingOptions = []
+            host.wantsLayer = true
+            host.autoresizingMask = [.width, .height]
+            host.isHidden = index != selection
+            container.addSubview(host)
+        }
+        return container
+    }
+
+    func updateNSView(_ container: NSView, context: Context) {
+        let pages = container.subviews
+        guard pages.indices.contains(selection) else { return }
+        let previous = pages.firstIndex { !$0.isHidden }
+        guard previous != selection else { return }
+        for (index, page) in pages.enumerated() where !page.isHidden && index != selection {
+            page.layer?.removeAnimation(forKey: "sectionEntry")
+            page.isHidden = true
+        }
+        let page = pages[selection]
+        page.isHidden = false
+        guard motion.enabled, let previous, let layer = page.layer else { return }
+        SectionEntry.add(to: layer, forward: selection > previous)
+    }
+}
+
+// Move only the incoming layer. Relayout of fields in the hidden editors
+// would make input and focus lag behind the selection.
+enum SectionEntry {
+    static func add(to layer: CALayer, forward: Bool) {
+        let slide = CABasicAnimation(keyPath: "transform.translation.y")
+        slide.fromValue = forward ? -6 : 6
+        slide.toValue = 0
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.38
+        fade.toValue = 1
+        let group = CAAnimationGroup()
+        group.duration = 0.21
+        slide.duration = group.duration
+        fade.duration = group.duration
+        group.animations = [slide, fade]
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(group, forKey: "sectionEntry")
+    }
+}
+
+private struct DashboardPage: View {
+    let index: Int
+    let panel: Panel
+
+    var body: some View {
+        Group {
+            switch index {
+            case 0: Activity()
+            case 1: Library(editor: panel.routes)
+            case 2: Library(editor: panel.workflows)
+            case 3: Library(editor: panel.integrations)
+            case 4: UsageView()
+            default: Preferences()
+            }
+        }.environment(\.locale, panel.locale)
     }
 }

@@ -103,7 +103,10 @@ import Testing
     #expect(editor.undo == [original])
     #expect(drag.finish(editor, delta: CGSize(width: 8, height: 3)))
     #expect(editor.undo == [original, renamed])
-    #expect(editor.draft["layout"] == .object(["renamed": .array([.number(20), .number(10)])]))
+    #expect(editor.draft["layout"] == .object([
+        "renamed": .array([.number(20), .number(10)]),
+        "second": .array([.number(17), .number(98)])
+    ]))
     editor.draft = original
     #expect(!drag.finish(editor, delta: CGSize(width: 4, height: 4)))
     #expect(editor.draft == original)

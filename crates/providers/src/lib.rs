@@ -78,6 +78,7 @@ fn levels(t: &Integration) -> Vec<&'static str> {
 }
 pub fn models(t: &Integration) -> Value {
     let mut names = std::collections::BTreeSet::new();
+    let mut model_levels = Map::new();
     if t.kind == "hermes" && !t.codex_login {
         if let Ok(doc) = relay::profile(t) {
             let x = &doc["model"];
@@ -117,13 +118,39 @@ pub fn models(t: &Integration) -> Value {
                 && m["visibility"].as_str().is_none_or(|v| v == "list")
             {
                 names.insert(k.to_string());
+                if let Some(options) = m["supported_reasoning_levels"]
+                    .as_array()
+                    .filter(|v| !v.is_empty())
+                {
+                    let supported: Vec<_> = levels(t)
+                        .into_iter()
+                        .filter(|level| {
+                            options.iter().any(|v| v == *level || v["effort"] == *level)
+                        })
+                        .collect();
+                    model_levels.insert(k.to_string(), supported);
+                }
             }
         }
     }
-    json!({"models":names,"levels":levels(t),"available":which(binary(t)).is_ok()})
+    json!({"models":names,"levels":levels(t),"model_levels":model_levels,
+        "available":which(binary(t)).is_ok()})
 }
 pub fn resolve(t: &Integration, model: &str, level: &str) -> Result<Value> {
     Ok(prepare(t, model, level)?.recipient)
+}
+
+/// Inspect the signed-in Antigravity account without opening a project or
+/// sending a prompt. Only the opaque pin crosses the local panel boundary.
+#[cfg(target_os = "macos")]
+pub fn current_google_account() -> Result<String> {
+    let target = Integration {
+        kind: "agy".into(),
+        google_login: true,
+        ..Default::default()
+    };
+    ar_sandbox::preflight()?;
+    antigravity::account(&executable(&target)?, &target)
 }
 
 // Keep credentials out of serializable plans. At launch, compare the exact

@@ -1,152 +1,237 @@
 import SwiftUI
-import RyokuDesign
+import SlexUi
 
 struct Workflow: View {
-    @EnvironmentObject var p: Panel
+    @Environment(Panel.self) var p
     @Binding var entry: Doc
     @ObservedObject var editor: EditorSession
-    @State private var selection = 0
+    @Environment(\.slexMotion) private var motion
+    @State private var selection: Int
+
+    init(entry: Binding<Doc>, editor: EditorSession) {
+        _entry = entry
+        self.editor = editor
+        // A pending ID can block navigation. Reopen its inspector with the draft.
+        let pending = editor.rename.flatMap { rename in
+            editor.draft["graph"]["nodes"].list.firstIndex { $0["id"].str == rename.source }
+        }
+        _selection = State(initialValue: pending ?? -1)
+    }
+
     var graph: Binding<Doc> { $entry["graph"] }
     var nodes: [Doc] { entry["graph"]["nodes"].list }
-    // Undo, redo and variant selection can replace the graph under the inspector.
+    var multi: Bool { entry["graph"]["kind"].str == "multi" }
+
+    // -1 shows workflow properties. Undo and variant changes may replace all steps.
     static func selectedStep(_ selection: Int, in nodes: [Doc]) -> Int {
-        nodes.indices.contains(selection) ? selection : 0
+        guard selection >= 0, !nodes.isEmpty else { return -1 }
+        return nodes.indices.contains(selection) ? selection : 0
     }
+
     var current: Int { Self.selectedStep(selection, in: nodes) }
+    var selected: Binding<Int> {
+        Binding(get: { current }, set: { if editor.commitID() { selection = $0 } })
+    }
     var node: Binding<Doc> {
         let index = current
         return Binding(get: { entry["graph"]["nodes"][index] },
                        set: { entry.updateStep(at: index, with: $0) })
     }
-    var multi: Bool { entry["graph"]["kind"].str == "multi" }
+
     var body: some View {
-        Section {
-            Picker(p.t("Type","Тип"),selection:graph["kind"].text) {
-                Text(p.t("Workflow","Сценарий")).tag("workflow")
-                Text(p.t("Multi-workflow","Набор сценариев")).tag("multi")
-            }.disabled(!nodes.isEmpty || !entry["graph"]["workflows"].list.isEmpty)
-            TextField(p.t("Description","Описание"),text:graph["description"].text,axis:.vertical)
-            Toggle(p.t("Install command","Установить команду"),isOn:$entry["installed"].toggle)
-            Limits(doc:graph)
-            Button(p.t("Validate","Проверить")) {
-                if editor.commitID() { p.send("check",["graph":editor.draft.normalizedPaths["graph"]]) }
-            }.disabled(!editor.validID)
-            ForEach(entry["variants"].list.indices,id:\.self) { i in
-                HStack {
-                    Button(p.t("Variant","Вариант")+" \(i+1)") { p.report = entry["variants"][i].formatted }
-                    Button(p.t("Keep this one","Оставить этот")) {
-                        editor.rename = nil
-                        var next = entry
-                        next["graph"] = entry["variants"][i]
-                        next["variants"] = .array([])
-                        entry = next
+        HSplitView {
+            VStack(spacing: 0) {
+                inspectorHeader
+                SlexDivider()
+                Form {
+                    if nodes.indices.contains(current) {
+                        NodeFields(node: node, editor: editor)
+                        Button(p.t("Remove step", "Удалить шаг"), systemImage: "trash", role: .destructive) {
+                            if Self.removeStep(current, from: editor) { selection = -1 }
+                        }.buttonStyle(SlexActionStyle(.destructive))
+                    } else {
+                        properties
                     }
+                }
+                .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
+                .id(current)
+                .modifier(LibraryArrival(selection: String(current)))
+            }
+            .frame(minWidth: 308, idealWidth: 338, maxWidth: 360)
+            .background(.primary.opacity(0.022))
+            VStack(spacing: 0) {
+                canvasHeader
+                SlexDivider()
+                if multi {
+                    WorkflowSet(editor: editor, members: graph["workflows"])
+                } else {
+                    GraphCanvas(editor: editor, current: selected)
+                }
+            }.frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onChange(of: nodes.count) { selection = current }
+    }
+
+    private var inspectorHeader: some View {
+        HStack(spacing: 10) {
+            if multi {
+                Label(p.t("Set settings", "Параметры набора"), systemImage: "slider.horizontal.3")
+                    .font(SlexType.section)
+                Spacer()
+            } else {
+                let title = p.t("Workflow settings", "Параметры сценария")
+                Menu {
+                    Picker(p.t("Inspector", "Параметры"), selection: selected) {
+                        Text(title).tag(-1)
+                        if !nodes.isEmpty { Divider() }
+                        ForEach(nodes.indices, id: \.self) { i in
+                            Text(nodes[i]["id"].str).tag(i)
+                        }
+                    }.pickerStyle(.inline)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: current < 0 ? "slider.horizontal.3" : "square.dashed.inset.filled")
+                            .contentTransition(motion.enabled ? .symbolEffect(.replace) : .identity)
+                        Text(current < 0 ? title : nodes[current]["id"].str)
+                            .lineLimit(1).truncationMode(.middle)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                            .foregroundStyle(SlexInk.secondary)
+                    }
+                    .font(SlexType.section)
+                    .frame(minHeight: 32)
+                    .padding(.horizontal, 6)
+                }
+                .menuStyle(.button).menuIndicator(.hidden)
+                .buttonStyle(SlexActionStyle(.row))
+                Spacer(minLength: 0)
+                if current >= 0 {
+                    Button(p.t("Workflow settings", "Параметры сценария"), systemImage: "slider.horizontal.3") {
+                        selected.wrappedValue = -1
+                    }.buttonStyle(SlexActionStyle(.icon))
+                        .accessibilityLabel(p.t("Workflow settings", "Параметры сценария")).help(p.t("Workflow settings", "Параметры сценария"))
                 }
             }
         }
-        if multi {
-            Section(p.t("Allowed workflows","Доступные сценарии")) {
-                ForEach(editor.allowedWorkflows(in: p.catalog["workflows"]), id: \.self) { id in
-                    Toggle("$"+id,isOn:graph["workflows"].includes(id))
-                }
-                ForEach(editor.unavailableWorkflows(in: p.catalog["workflows"]), id: \.self) { id in
-                    Toggle("$" + id + p.t(" · unavailable", " · недоступен"),isOn:graph["workflows"].includes(id))
-                }
+        .padding(.horizontal, 14).frame(height: 52)
+    }
+
+    private var canvasHeader: some View {
+        HStack(spacing: 8) {
+            if multi {
+                Text(p.t("Available workflows", "Доступные сценарии")).font(SlexType.section)
+            } else {
+                Text(p.t("Steps", "Шаги")).font(SlexType.section)
+                CountText(nodes.count).font(SlexType.section).foregroundStyle(SlexInk.secondary)
             }
-        } else {
-            Section {
-                HStack {
-                    Button(p.t("Add step","Добавить шаг")) {
-                        guard editor.commitID() else { return }
-                        var n = nodes.count+1
-                        while nodes.contains(where:{ $0["id"].str == "step-\(n)" }) { n += 1 }
-                        entry["graph"]["nodes"].list.append(.object(["id":.string("step-\(n)"),"phase":.string("investigate"),"independent":.bool(true)]))
-                        selection = nodes.count - 1
-                    }
-                    Button(p.t("Remove step","Удалить шаг")) {
-                        editor.rename = nil
-                        entry.updateStep(at: current, with: nil)
-                        selection = 0
-                    }.disabled(!nodes.indices.contains(current))
-                }
-                let selected = Binding(get: { current }, set: { if editor.commitID() { selection = $0 } })
-                if !nodes.isEmpty {
-                    Picker(p.t("Step", "Шаг"), selection: selected) {
-                        ForEach(nodes.indices, id: \.self) { i in Text(nodes[i]["id"].str).tag(i) }
-                    }
-                }
-                GraphCanvas(editor: editor, current: selected)
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                validate.buttonStyle(SlexActionStyle(.regular)).fixedSize()
+                validate.buttonStyle(SlexActionStyle(.icon))
             }
-            if nodes.indices.contains(current) {
-                NodeFields(node:node, editor:editor, others:nodes.map { $0["id"].str }.filter { $0 != nodes[current]["id"].str })
-                    .id(current)
+            if !multi {
+                Button(p.t("Add step", "Добавить шаг"), systemImage: "plus", action: addStep)
+                    .buttonStyle(SlexActionStyle(.regular)).fixedSize()
+                    .disabled(!editor.validID || nodes.count >= 100)
+                    .accessibilityIdentifier("workflow.addStep")
+            }
+        }.padding(.horizontal, 14).frame(height: 52)
+    }
+
+    private var validate: some View {
+        Button(p.t("Validate", "Проверить"), systemImage: "checkmark.circle") {
+            if editor.commitID() { p.send("check", ["graph": editor.submission["graph"]]) }
+        }.disabled(!editor.validID).accessibilityLabel(p.t("Validate", "Проверить")).help(p.t("Validate", "Проверить"))
+    }
+
+    static func removeStep(_ index: Int, from editor: EditorSession) -> Bool {
+        guard !editor.busy, editor.draft["graph"]["nodes"].list.indices.contains(index) else { return false }
+        editor.rename = nil
+        var next = editor.draft
+        next.updateStep(at: index, with: nil)
+        editor.edit(next)
+        return true
+    }
+
+    private func addStep() {
+        if let index = Self.appendStep(to: editor) { selection = index }
+    }
+
+    static func appendStep(to editor: EditorSession) -> Int? {
+        guard !editor.busy, editor.commitID() else { return nil }
+        // Committing an ID can replace the draft before the view refreshes.
+        var next = editor.draft
+        let nodes = next["graph"]["nodes"].list
+        guard nodes.count < 100 else { return nil }
+        var n = nodes.count + 1
+        while nodes.contains(where: { $0["id"].str == "step-\(n)" }) { n += 1 }
+        let index = nodes.count
+        let id = "step-\(n)"
+        // Preserve the graph under the pointer when the new step adds a root.
+        GraphCanvas.savePositions(GraphCanvas.points(in: next), in: &next)
+        next["layout"][id] = GraphCanvas.nextPosition(in: next)
+        next["graph"]["nodes"].list.append(.object([
+            "id": .string(id), "phase": .string("investigate"), "independent": .bool(true)
+        ]))
+        editor.edit(next)
+        return index
+    }
+
+    @ViewBuilder private var properties: some View {
+        Section {
+            TextField("ID", text: $editor.key)
+            if !editor.key.isEmpty && !Doc.validStepID(editor.key) { InvalidIdentifier() }
+            TextField(p.t("Name", "Название"), text: $entry["name"].text)
+            WorkflowText(label: p.t("Description", "Описание"), value: graph["description"].text)
+            Toggle(p.t("Install command", "Установить команду"), isOn: $entry["installed"].toggle)
+            if !entry["conflict_name"].str.isEmpty && editor.original == editor.key {
+                Text(p.t("Command", "Команда") + " · $" + entry["conflict_name"].str)
+                    .font(SlexType.identifier).foregroundStyle(SlexInk.secondary)
+            }
+        }
+        Section(p.t("Limits", "Ограничения")) { Limits(doc: graph) }
+        if !entry["variants"].list.isEmpty {
+            Section(p.t("Variants", "Варианты")) {
+                ForEach(entry["variants"].list.indices, id: \.self) { i in
+                    let variant = entry["variants"][i]
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text(p.t("Variant", "Вариант") + " \(i + 1)").font(SlexType.section)
+                        if !variant["description"].str.isEmpty {
+                            Text(variant["description"].str).font(SlexType.detail)
+                        }
+                        HStack {
+                            let isSet = variant["kind"].str == "multi"
+                            Text((isSet ? p.t("Workflows", "Сценарии") : p.t("Steps", "Шаги"))
+                                + " · \(variant[isSet ? "workflows" : "nodes"].list.count)")
+                                .font(SlexType.detail).foregroundStyle(SlexInk.secondary)
+                            Spacer(minLength: 0)
+                            Button(p.t("View JSON", "Посмотреть JSON"), systemImage: "doc.text.magnifyingglass") {
+                                p.report = variant.formatted
+                            }.buttonStyle(SlexActionStyle(.icon)).accessibilityLabel(p.t("View JSON", "Посмотреть JSON")).help(p.t("View JSON", "Посмотреть JSON"))
+                            Button(p.t("Choose", "Выбрать"), systemImage: "checkmark") {
+                                var next = entry
+                                next["graph"] = variant
+                                next["variants"] = .array([])
+                                entry = next
+                            }.buttonStyle(SlexActionStyle())
+                        }
+                    }.padding(.vertical, 4)
+                }
             }
         }
     }
 }
 
-struct NodeFields: View {
-    @EnvironmentObject var p: Panel
-    @Binding var node: Doc
-    @ObservedObject var editor: EditorSession
-    @FocusState private var editingID: Bool
-    let others: [String]
-    var body: some View {
-        Section {
-            if node["legacy_native"].yes && !node["lead"].yes && node["routes"].list.isEmpty && node["participants"].list.isEmpty {
-                Text(p.t("Legacy native step · assign an executor","Старый шаг native · назначьте исполнителя")).foregroundStyle(RyokuInk.caution)
-            }
-            let source = node["id"].str
-            TextField("ID", text: Binding(
-                get: { editor.rename?.source == source ? editor.rename?.text ?? source : source },
-                set: { editor.stageID($0, for: source) }
-            ))
-            .focused($editingID)
-            .onSubmit { editor.commitID() }
-            .onChange(of: editingID) { if !editingID && editor.rename?.source == source { editor.commitID() } }
-            if !editor.validID {
-                Text(p.t("Use a unique ID starting with a–z, then a–z, 0–9 or -, up to 40 characters.",
-                         "Укажите уникальный ID до 40 символов. Начните с a–z, далее допустимы a–z, 0–9 и дефис."))
-                    .foregroundStyle(RyokuInk.caution)
-            }
-            Picker(p.t("Phase","Этап"),selection:$node["phase"].text) {
-                ForEach(["investigate","implement","review"],id:\.self) { Text(p.label($0)).tag($0) }
-            }
-            TextField(p.t("Outcome","Результат"),text:$node["outcome"].text,axis:.vertical)
-            TextField(p.t("Acceptance criteria","Критерии приёмки"),text:$node["acceptance"].text,axis:.vertical)
-            Toggle(p.t("Lead in chat","Ведущий в чате"),isOn:$node["lead"].toggle)
-            if node["phase"].str == "review" {
-                Toggle(p.t("Independent review","Независимая проверка"),isOn:$node["independent"].toggle)
-            }
-            ForEach(others,id:\.self) { id in Toggle(p.t("After ","После ")+id,isOn:$node["requires"].includes(id)) }
-            if node["phase"].str == "review" && !node["requires"].list.isEmpty {
-                Picker(p.t("Review input", "Шаг для проверки"), selection: $node["reviews"].optional) {
-                    Text(p.t("None", "Нет")).tag("")
-                    ForEach(node["requires"].list.map(\.str), id: \.self) { Text($0).tag($0) }
-                }
-            }
-            ForEach(p.catalog["routes"].fields.keys.sorted(),id:\.self) { id in Toggle("$"+id,isOn:$node["routes"].includes(id)) }
-            Paths(label:p.t("Read paths","Чтение"),values:$node["reads"])
-            if node["phase"].str == "implement" {
-                Toggle(p.t("Lead chooses patch paths","Ведущий выбирает пути патча"),isOn:$node["host_paths"].toggle)
-                if !node["host_paths"].yes {
-                    Paths(label:p.t("Patch paths","Пути для патча"),values:$node["writes"])
-                }
-            }
-        }
-        Participants(rows:$node["participants"])
-    }
-}
-
-struct Paths: View {
+struct WorkflowText: View {
     let label: String
-    @Binding var values: Doc
+    @Binding var value: String
     var body: some View {
-        TextField(label,text:Binding(get:{ values.list.map(\.str).joined(separator:",") },set:{ text in
-            values = .array(text.components(separatedBy:",").map { .string($0) })
-        })).onSubmit {
-            values = .array(values.list.map { .string($0.str.trimmingCharacters(in:.whitespaces)) }.filter { !$0.str.isEmpty })
-        }
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).font(SlexType.detail).foregroundStyle(SlexInk.secondary)
+            TextField(label, text: $value, axis: .vertical)
+                .labelsHidden().textFieldStyle(.plain).multilineTextAlignment(.leading)
+                .lineLimit(1...8).frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(.vertical, 3)
     }
 }
 
@@ -154,15 +239,32 @@ struct Paths: View {
 // repositions it. Window coordinates avoid adding the live offset twice.
 final class NodeMouseView: NSView {
     override var intrinsicContentSize: NSSize { NSSize(width: 136, height: 56) }
-    var began: () -> Bool = { false }
+    var began: (Bool) -> Bool = { _ in false }
     var changed: (CGSize) -> Void = { _ in }
     var ended: (CGSize?) -> Void = { _ in }
     private var start: NSPoint?
 
+    static let extra: CGFloat = 12
     override var mouseDownCanMoveWindow: Bool { false }
+    override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    // Only the output port owns the extra strip below the card.
+    var port: CGPoint { CGPoint(x: bounds.midX, y: Self.extra) }
+    private func atPort(_ point: CGPoint) -> Bool {
+        let radius = min(Self.extra, (bounds.height - Self.extra) / 3)
+        return hypot(point.x - port.x, point.y - port.y) <= radius
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        return local.y >= Self.extra || atPort(local) ? super.hitTest(point) : nil
+    }
     override func mouseDown(with event: NSEvent) {
-        start = began() ? event.locationInWindow : nil
+        let local = convert(event.locationInWindow, from: nil)
+        let connecting = atPort(local)
+        guard began(connecting) else { return }
+        window?.makeFirstResponder(self)
+        start = connecting ? convert(port, to: nil) : event.locationInWindow
     }
     override func mouseDragged(with event: NSEvent) {
         guard let start else { return }
@@ -179,116 +281,17 @@ final class NodeMouseView: NSView {
     }
 }
 
-private struct NodeMouseArea: NSViewRepresentable {
-    let began: () -> Bool
+struct NodeMouseArea: NSViewRepresentable {
+    let began: (Bool) -> Bool
     let changed: (CGSize) -> Void
     let ended: (CGSize?) -> Void
     func makeNSView(context: Context) -> NodeMouseView { NodeMouseView() }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NodeMouseView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
     func updateNSView(_ view: NodeMouseView, context: Context) {
         view.began = began
         view.changed = changed
         view.ended = ended
-    }
-}
-
-struct GraphCanvas: View {
-    @EnvironmentObject var p: Panel
-    @ObservedObject var editor: EditorSession
-    @Binding var current: Int
-    @State private var drag: Drag?
-    @State private var offset = CGSize.zero
-    static func position(_ origin: CGPoint, by translation: CGSize) -> CGPoint {
-        CGPoint(x:max(68,origin.x+translation.width), y:max(28,origin.y+translation.height))
-    }
-    static func coordinates(_ origin: CGPoint, by translation: CGSize) -> Doc {
-        let end = position(origin, by: translation)
-        return .array([.number(Int(end.x.rounded())-68), .number(Int(end.y.rounded())-28)])
-    }
-    static func origin(_ i: Int, coords: Doc) -> CGPoint {
-        return coords.list.count == 2 ? CGPoint(x:coords[0].int+68,y:coords[1].int+28)
-            : CGPoint(x:85+(i%3)*160,y:40+(i/3)*86)
-    }
-    // The mouse area can receive a press while the ID field still has focus.
-    // Resolve the node against the live draft after committing the rename.
-    @MainActor struct Drag {
-        let index: Int
-        let id: String
-        let origin: CGPoint
-
-        init?(_ editor: EditorSession, index: Int) {
-            guard !editor.busy, editor.draft["graph"]["nodes"].list.indices.contains(index),
-                  editor.commitID() else { return nil }
-            self.index = index
-            id = editor.draft["graph"]["nodes"][index]["id"].str
-            origin = GraphCanvas.origin(index, coords: editor.draft["layout"][id])
-        }
-
-        func finish(_ editor: EditorSession, delta: CGSize?) -> Bool {
-            guard !editor.busy, editor.rename == nil,
-                  editor.draft["graph"]["nodes"][index]["id"] == .string(id) else { return false }
-            if let delta {
-                var next = editor.draft
-                next["layout"][id] = GraphCanvas.coordinates(origin, by: delta)
-                editor.edit(next)
-            }
-            return true
-        }
-    }
-
-    var body: some View {
-        let nodes = editor.draft["graph"]["nodes"].list
-        let layout = editor.draft["layout"]
-        let points = nodes.enumerated().map { index, node in
-            let id = node["id"].str
-            if let drag, drag.index == index, drag.id == id { return Self.position(drag.origin, by: offset) }
-            return Self.position(Self.origin(index, coords: layout[id]), by: .zero)
-        }
-        ScrollView([.horizontal,.vertical]) {
-            ZStack(alignment:.topLeading) {
-                Canvas { context,_ in
-                    for i in nodes.indices {
-                        for parent in nodes[i]["requires"].list {
-                            guard let j = nodes.firstIndex(where:{ $0["id"] == parent }) else { continue }
-                            var line = Path()
-                            let a = points[j], b = points[i]
-                            line.move(to:a); line.addLine(to:b)
-                            let angle = atan2(b.y-a.y,b.x-a.x)
-                            let edge = min(68/max(0.001,abs(cos(angle))),28/max(0.001,abs(sin(angle)))) + 3
-                            let tip = CGPoint(x:b.x-edge*cos(angle), y:b.y-edge*sin(angle))
-                            for turn in [-0.5, 0.5] {
-                                line.move(to:tip)
-                                line.addLine(to:CGPoint(x:tip.x-9*cos(angle+turn), y:tip.y-9*sin(angle+turn)))
-                            }
-                            context.stroke(line,with:.color(.secondary),lineWidth:1.5)
-                        }
-                    }
-                }
-                ForEach(nodes.indices,id:\.self) { i in
-                    VStack { Text(nodes[i]["id"].str).bold().lineLimit(1); Text(p.label(nodes[i]["phase"].str)).font(.caption) }
-                        .frame(width:136,height:56)
-                        .background(current == i ? RyokuInk.accent.opacity(0.18) : Color.gray.opacity(0.12),in:RoundedRectangle(cornerRadius:12))
-                        .background(.background, in: RoundedRectangle(cornerRadius: 12))
-                        .overlay {
-                            NodeMouseArea(began: {
-                                let start = Drag(editor, index: i)
-                                drag = start
-                                offset = .zero
-                                return start != nil
-                            }, changed: { delta in
-                                offset = delta
-                            }, ended: { delta in
-                                defer { drag = nil; offset = .zero }
-                                guard let drag, drag.index == i, drag.finish(editor, delta: delta) else { return }
-                                current = drag.index
-                            })
-                        }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { current = i }
-                        .position(points[i])
-                }
-            }.frame(width:max(520,(points.map(\.x).max() ?? 0)+180),
-                    height:max(160,(points.map(\.y).max() ?? 0)+110))
-        }.frame(height:180)
     }
 }
