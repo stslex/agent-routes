@@ -235,6 +235,14 @@ impl Db {
         )?;
         Ok(())
     }
+    pub fn mark_batch(&self, run: &str, values: &[(String, Value)]) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        for (key, value) in values {
+            self.mark(run, key, value)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     pub fn marks(&self, run: &str) -> Result<Value> {
         let mut st = self.0.prepare("SELECT key,value FROM marks WHERE run=?")?;
         let mut rows = st.query([run])?;

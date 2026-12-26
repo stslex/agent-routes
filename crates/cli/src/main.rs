@@ -240,8 +240,11 @@ async fn main() -> Result<()> {
         Action::Findings { run, worker, set } => {
             let db = Db::open()?;
             let result = ar_insights::result(&run, worker)?;
-            if set.len() == 2 {
-                ar_insights::mark_finding(&db, &run, &format!("{worker}/{}", set[0]), &set[1])?;
+            if !set.is_empty() {
+                let updates = set
+                    .chunks_exact(2)
+                    .map(|pair| (pair[0].as_str(), pair[1].as_str()));
+                ar_insights::mark_findings(&db, &run, worker, updates)?;
             }
             json!({"report":result["report"],"decisions":db.marks(&run)?})
         }

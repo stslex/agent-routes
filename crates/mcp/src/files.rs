@@ -12,12 +12,17 @@ impl Files {
     fn execute(&self, name: &str, args: Value) -> Result<Value> {
         let offset = args
             .get("offset")
+            .filter(|v| !v.is_null())
             .map(|v| v.as_u64().context("invalid offset"))
             .transpose()?
             .unwrap_or(0) as usize;
         match name {
             "list_files" => {
-                let key = args["directory"].as_str().unwrap_or(".");
+                let key = if args["directory"].is_null() {
+                    "."
+                } else {
+                    args["directory"].as_str().context("invalid directory")?
+                };
                 ensure!(key == "." || workspace::safe(key), "unsafe directory");
                 let dir = self.root.join(key);
                 ensure!(dir.canonicalize()? == dir, "unsafe directory");
@@ -129,4 +134,34 @@ pub async fn serve_snapshot(writes: Vec<String>) -> Result<()> {
         .waiting()
         .await?;
     Ok(())
+}
+
+#[test]
+fn optional_file_arguments_are_strict_unless_null() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = Files {
+        root: dir.path().canonicalize().unwrap(),
+        writes: vec![],
+    };
+    fs::write(files.root.join("file"), "text").unwrap();
+    assert_eq!(
+        files
+            .execute("list_files", json!({"offset":null,"directory":null}))
+            .unwrap()["files"],
+        json!(["file"])
+    );
+    assert_eq!(
+        files
+            .execute("read_file", json!({"path":"file","offset":null}))
+            .unwrap()["text"],
+        "text"
+    );
+    for invalid in [
+        json!({"directory":1}),
+        json!({"directory":[]}),
+        json!({"offset":-1}),
+        json!({"offset":"0"}),
+    ] {
+        assert!(files.execute("list_files", invalid).is_err());
+    }
 }

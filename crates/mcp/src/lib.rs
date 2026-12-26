@@ -25,7 +25,7 @@ fn tools() -> Vec<Tool> {
                 "preview_only" | "lead" | "patch" | "diff" | "competing" | "compare"
                 | "full_snapshot" => json!({"type":"boolean"}),
                 "after" | "limit" | "worker" | "parallelism" => {
-                    json!({"type":"integer","minimum":if k=="after"{0}else{1}})
+                    json!({"type":"integer","minimum":if k=="after"{0}else{1},"maximum":i64::MAX})
                 }
                 "sequence" | "files" => json!({"type":"array","items":{"type":"string"}}),
                 "graph" => json!({"type":"object"}),
@@ -233,7 +233,10 @@ impl Server {
                     .is_none_or(|options| options.contains(x))
                     && match p["type"].as_str() {
                         Some("boolean") => x.is_boolean(),
-                        Some("integer") => x.is_u64(),
+                        Some("integer") => x.as_u64().is_some_and(|n| {
+                            p["minimum"].as_u64().is_none_or(|m| n >= m)
+                                && p["maximum"].as_u64().is_none_or(|m| n <= m)
+                        }),
                         Some("string") => x.is_string(),
                         Some("array") => x.is_array(),
                         Some("object") => x.is_object(),

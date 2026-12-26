@@ -93,7 +93,7 @@ fn graph(v: &Value, old: &Value, p: &Value, identity: &str) -> Result<Graph> {
         kind: "workflow".into(),
         limit: cap(&p["parallel"]),
         calls: cap(&p["calls"]),
-        groups: serde_json::from_value(p.get("groups").cloned().unwrap_or(json!({})))?,
+        groups: serde_json::from_value::<Option<_>>(p["groups"].clone())?.unwrap_or_default(),
         ..Default::default()
     };
     for n in array(&old["nodes"]) {
@@ -138,16 +138,25 @@ fn graph(v: &Value, old: &Value, p: &Value, identity: &str) -> Result<Graph> {
                     part.effort = Some(e)
                 }
                 part.phase_effort.clear();
-                let levels = if array(&n["levels"]).next().is_some() {
-                    &n["levels"]
-                } else {
-                    &binding["levels"]
-                };
-                part.levels = array(levels).map(|x| s(x).to_string()).collect();
-                match binding["mode"].as_str().unwrap_or(s(&n["effort"])) {
-                    "fixed" => part.effort = part.levels.first().cloned(),
-                    "choose" => part.effort = None,
-                    _ => {}
+                // Legacy steps could narrow a policy's choices, but not mix
+                // one mode with the other source's levels.
+                let mode = binding["mode"].as_str().unwrap_or(s(&n["effort"]));
+                let from_node = !binding["mode"].is_string()
+                    || (mode == s(&n["effort"])
+                        && n["levels"].as_array().is_some_and(|levels| {
+                            !levels.is_empty()
+                                && levels
+                                    .iter()
+                                    .all(|l| array(&binding["levels"]).any(|b| b == l))
+                        }));
+                if matches!(mode, "fixed" | "choose") {
+                    let source = if from_node { n } else { binding };
+                    part.levels = array(&source["levels"]).map(|x| s(x).to_string()).collect();
+                    part.effort = if mode == "fixed" {
+                        part.levels.first().cloned()
+                    } else {
+                        None
+                    };
                 }
                 let fingerprint = digest(&part);
                 if seen.insert(fingerprint.clone()) {
@@ -309,6 +318,7 @@ pub fn convert(v: &Value, fresh: bool) -> Result<Catalog> {
             .map(String::from)
             .unwrap_or_else(|| stable(&k));
         let mut variants = vec![];
+        let mut invalid_policy = false;
         for (command, source, p) in &policies {
             if *command && (source != &k || projects.contains_key(&k)) {
                 continue;
@@ -327,18 +337,33 @@ pub fn convert(v: &Value, fresh: bool) -> Result<Catalog> {
                                 array(&n["alternatives"]).all(|m| p["targets"].get(s(m)).is_some())
                             }))
             {
-                let g = graph(v, &e["graph"], p, &key)?;
+                let Ok(g) = graph(v, &e["graph"], p, &key) else {
+                    invalid_policy = true;
+                    c.notices
+                        .push(format!("{k} · invalid legacy policy {source}"));
+                    continue;
+                };
                 if !variants.iter().any(|other| digest(other) == digest(&g)) {
                     variants.push(g)
                 }
             }
         }
         let g = if variants.is_empty() {
-            graph(v, &e["graph"], &Value::Null, &key)?
+            let Ok(g) = graph(v, &e["graph"], &Value::Null, &key) else {
+                c.notices.push(format!("Invalid legacy workflow {k}"));
+                continue;
+            };
+            g
         } else {
             variants[0].clone()
         };
-        if variants.len() < 2 {
+        // Never silently run an unrestricted fallback after losing limits.
+        if invalid_policy && variants.is_empty() {
+            variants.push(g.clone());
+            c.notices.push(format!(
+                "{k} · review migrated limits before selecting the variant"
+            ));
+        } else if variants.len() < 2 {
             variants.clear()
         } else {
             c.notices.push(format!("{k} · select a migrated variant"))
@@ -381,7 +406,12 @@ pub fn convert(v: &Value, fresh: bool) -> Result<Catalog> {
                 key,
                 name: s(&e["name"]).into(),
                 graph: g,
-                layout: serde_json::from_value(e.get("layout").cloned().unwrap_or(json!({})))?,
+                layout: serde_json::from_value::<Option<_>>(e["layout"].clone())
+                    .unwrap_or_else(|_| {
+                        c.notices.push(format!("Invalid legacy layout {k}"));
+                        None
+                    })
+                    .unwrap_or_default(),
                 installed: e["skill"].is_string(),
                 conflict_name: (name != k).then_some(name),
                 variants,

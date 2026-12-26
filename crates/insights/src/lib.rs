@@ -87,28 +87,38 @@ pub fn result(run: &str, worker: usize) -> Result<Value> {
     read(&dir.join(worker.to_string()).join("result.json"))
 }
 pub fn mark_finding(db: &Db, run: &str, key: &str, decision: &str) -> Result<()> {
-    ensure!(
-        matches!(
-            decision,
-            "confirmed" | "false_positive" | "duplicate" | "unchecked"
-        ),
-        "invalid decision"
-    );
     let (slot, finding) = key.split_once('/').context("invalid finding key")?;
     let worker: usize = slot.parse().context("invalid finding worker")?;
-    ensure!(
-        worker > 0 && slot == worker.to_string(),
-        "invalid finding worker"
-    );
+    ensure!(slot == worker.to_string(), "invalid finding worker");
+    mark_findings(db, run, worker, [(finding, decision)])
+}
+
+pub fn mark_findings<'a>(
+    db: &Db,
+    run: &str,
+    worker: usize,
+    decisions: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<()> {
+    ensure!(worker > 0, "invalid finding worker");
     db.status(None, run)?;
     let result = result(run, worker)?;
-    ensure!(
-        result["findings"]
-            .as_array()
-            .is_some_and(|items| items.iter().any(|item| item["id"] == finding)),
-        "unknown finding"
-    );
-    db.mark(run, key, &json!(decision))
+    let items = result["findings"].as_array().context("missing findings")?;
+    let mut changes = Vec::new();
+    for (finding, decision) in decisions {
+        ensure!(
+            matches!(
+                decision,
+                "confirmed" | "false_positive" | "duplicate" | "unchecked"
+            ),
+            "invalid decision"
+        );
+        ensure!(
+            items.iter().any(|item| item["id"] == finding),
+            "unknown finding"
+        );
+        changes.push((format!("{worker}/{finding}"), json!(decision)));
+    }
+    db.mark_batch(run, &changes)
 }
 pub fn analytics() -> Result<Value> {
     let mut totals = json!({});

@@ -195,7 +195,8 @@ pub fn define(db: &Db, run: &str, request: &Value) -> Result<Value> {
                     .is_some_and(|s| !s.trim().is_empty() && s.len() <= 2000),
             "invalid criterion"
         );
-        if let Some(checks) = item["tests"].as_array() {
+        if !item["tests"].is_null() {
+            let checks = item["tests"].as_array().context("tests must be an array")?;
             ensure!(
                 checks
                     .iter()
@@ -203,7 +204,8 @@ pub fn define(db: &Db, run: &str, request: &Value) -> Result<Value> {
                 "invalid selector"
             );
         }
-        if let Some(hash) = item["spec_hash"].as_str() {
+        if !item["source"].is_null() || !item["spec_hash"].is_null() {
+            let hash = item["spec_hash"].as_str().context("missing spec hash")?;
             ensure!(
                 propose(Path::new(
                     item["source"].as_str().context("missing source")?

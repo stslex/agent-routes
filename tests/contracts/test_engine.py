@@ -255,6 +255,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         peer.call("open", command_id="team", goal=None, error=True)
         peer.call("open", command_id="team", goal="test", extra=None, error=True)
         peer.call("status", limit=None, run_id=None)
+        for limit in (0, -1, 2**63):
+            peer.call("status", limit=limit, error=True)
         opened = peer.call(
             "open",
             command_id="team",
@@ -374,12 +376,44 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         }
         fake = Path(self.env["HOME"]) / "codex"
         fake.write_text(
-            fake.read_text().replace('"okay"', json.dumps(json.dumps([finding])))
+            fake.read_text().replace(
+                '"okay"',
+                json.dumps(json.dumps([finding, dict(finding, line=3, risk="second")])),
+            )
         )
         req.update(phase="review", assignments=req["assignments"][:1])
         run = self.dispatch(peer, req, "findings")
         self.wait_done(peer, run)
-        item = peer.call("result", run_id=run, worker=1)["findings"][0]["id"]
+        item, other = (
+            f["id"] for f in peer.call("result", run_id=run, worker=1)["findings"]
+        )
+        peer.call("events", run_id=run, after=2**63 - 1)
+        for bad in (-1, 2**63):
+            peer.call("events", run_id=run, after=bad, error=True)
+        for invalid in [
+            {"tests": "suite.test"},
+            {"source": "spec.md"},
+            {"spec_hash": True},
+            {"source": 23, "spec_hash": "abc"},
+        ]:
+            bad = subprocess.run(
+                [
+                    BIN,
+                    "coordinate",
+                    "define",
+                    "--run",
+                    run,
+                    "--json",
+                    json.dumps(
+                        {"criteria": [{"id": "test", "text": "check", **invalid}]}
+                    ),
+                ],
+                check=False,
+                env=self.env,
+                cwd=self.root,
+                capture_output=True,
+            )
+            self.assertNotEqual(bad.returncode, 0, invalid)
         self.assertEqual(peer.call("cancel", run_id=run, worker=None)["cancelled"], 0)
         key = f"1/{item}"
         for invalid, decision in [
@@ -404,6 +438,43 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.assertEqual(
             self.cli("findings", run, "1", "--set", item, "duplicate")["decisions"],
             {key: "duplicate"},
+        )
+
+        failed = subprocess.run(
+            [
+                BIN,
+                "findings",
+                run,
+                "1",
+                "--set",
+                item,
+                "confirmed",
+                "--set",
+                "unknown",
+                "duplicate",
+            ],
+            check=False,
+            env=self.env,
+            cwd=self.root,
+            capture_output=True,
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(
+            self.cli("findings", run, "1")["decisions"], {key: "duplicate"}
+        )
+        self.assertEqual(
+            self.cli(
+                "findings",
+                run,
+                "1",
+                "--set",
+                item,
+                "confirmed",
+                "--set",
+                other,
+                "duplicate",
+            )["decisions"],
+            {key: "confirmed", f"1/{other}": "duplicate"},
         )
 
     def test_graph(self):
@@ -1105,6 +1176,49 @@ fi""",
         self.cli("migrate", "--restore")
         self.assertEqual(self.cli("migrate"), preview)
 
+    def test_legacy_effort_and_partial_policy_migration(self):
+        names = ["inherit", "fixed", "narrow", "broken", "plain"]
+        self.legacy_commands(*names)
+        source = self.file.parent / "workflows-v1.json"
+        library = json.loads(source.read_text())
+        policies = self.file.parent / "command-access-v1"
+        policies.mkdir()
+        for name in names:
+            entry = library["items"][name]
+            entry["layout"] = "bad" if name == "plain" else None
+            node = entry["graph"]["nodes"][0]
+            node.update(effort="fixed", levels=["low"])
+            if name in ("fixed", "narrow"):
+                node.update(effort="choose", levels=["medium", "high"])
+            binding = {"mode": "inherit", "levels": []}
+            if name == "fixed":
+                binding.update(mode="fixed", levels=["low"])
+            if name == "narrow":
+                binding.update(mode="choose", levels=["low", "medium", "high"])
+            if name != "plain":
+                policy = {
+                    "mode": "commands",
+                    "targets": {"test": binding},
+                    "groups": [] if name == "broken" else None,
+                }
+                (policies / f"{name}.json").write_text(json.dumps({"policy": policy}))
+        source.write_text(json.dumps(library))
+        migrated = self.cli("migrate", "--preview")
+        entries = migrated["workflows"]
+        for name, effort, levels in [
+            ("inherit", "high", []),
+            ("fixed", "low", ["low"]),
+            ("narrow", None, ["medium", "high"]),
+            ("plain", "low", ["low"]),
+        ]:
+            part = entries[name]["graph"]["nodes"][0]["participants"][0]
+            self.assertEqual((part["effort"], part["levels"]), (effort, levels), name)
+            self.assertEqual(entries[name]["layout"], {})
+        self.assertTrue(entries["broken"]["variants"])
+        self.assertIn("invalid legacy policy broken", str(migrated["notices"]))
+        self.assertIn("Invalid legacy layout plain", str(migrated["notices"]))
+        self.assertEqual(self.panel("load")["value"]["catalog"]["workflows"], entries)
+
     def test_per_command_policy_migration(self):
         self.legacy_commands("lint", "audit")
         policies = self.file.parent / "command-access-v1"
@@ -1618,7 +1732,7 @@ fi
         /bin/sleep 0.05
     done
     echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
-    echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"file"}}}'
+    echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"file","offset":null}}}'
     echo '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"../private"}}}'
     echo '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"write_file","arguments":{"path":"other","content":"bad"}}}'
     for i in {1..100}; do

@@ -239,7 +239,17 @@ impl Session {
             let status = db.status(who, run)?;
             match name {
                 "routes_status" => return Ok(status),
-                "routes_events" => return db.events(run, v["after"].as_i64().unwrap_or(0)),
+                "routes_events" => {
+                    let after = if v["after"].is_null() {
+                        0
+                    } else {
+                        v["after"]
+                            .as_i64()
+                            .filter(|n| *n >= 0)
+                            .context("invalid event cursor")?
+                    };
+                    return db.events(run, after);
+                }
                 "routes_result" => return result(&status, index(&v)?),
                 "routes_cancel" => {
                     return db.cancel(
