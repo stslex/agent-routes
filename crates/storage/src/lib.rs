@@ -1,7 +1,7 @@
 //! Interprocess coordination. Every claim and idempotency receipt is committed before dispatch.
 use anyhow::{Context, Result, ensure};
 use ar_core::*;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::path::{Path, PathBuf};
 pub struct Db(Connection);
 pub fn folder(run: &str) -> Result<PathBuf> {
@@ -24,7 +24,9 @@ impl Db {
         private(&dir)?;
         let file = dir.join("history.sqlite3");
         ensure!(!file.is_symlink(), "unsafe database");
-        let c = Connection::open(file)?;
+        Self::initialize(Connection::open(file)?)
+    }
+    fn initialize(c: Connection) -> Result<Self> {
         c.busy_timeout(std::time::Duration::from_secs(8))?;
         c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
  CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,owner TEXT NOT NULL,request TEXT NOT NULL, fingerprint TEXT NOT NULL, info TEXT NOT NULL,created INTEGER NOT NULL,decision TEXT, UNIQUE(owner,request));
@@ -126,8 +128,9 @@ impl Db {
         let rows = st.query_map(params![owner, owner, limit], |r| r.get::<_, String>(0))?;
         rows.map(|id| self.status(owner, &id?)).collect()
     }
-    pub fn event(&self, run: &str, n: usize, body: Value) -> Result<()> {
-        self.0.execute(
+    // Activity readers refresh the journal only when the job changes.
+    fn event(tx: &Transaction<'_>, run: &str, n: usize, body: Value) -> Result<()> {
+        tx.execute(
             "INSERT INTO events(run,worker,at,body) VALUES(?,?,?,?)",
             params![run, n, now(), body.to_string()],
         )?;
@@ -158,9 +161,31 @@ impl Db {
             |r| r.get(0),
         )?)
     }
-    pub fn finish(&self, run: &str, n: usize, state: &str, msg: &str) -> Result<()> {
-        self.0.execute("UPDATE jobs SET state=CASE state WHEN 'cancelling' THEN 'cancelled' ELSE ? END,updated=? WHERE run=? AND worker=? AND state IN ('queued','running','cancelling')",params![state,now(),run,n])?;
-        self.event(run, n, json!({"state":self.state(run,n)?,"message":msg}))
+    pub fn finish(&mut self, run: &str, n: usize, state: &str, msg: &str) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx
+            .query_row(
+                "UPDATE jobs SET state=CASE state WHEN 'cancelling' THEN 'cancelled' ELSE ? END,
+                     updated=? WHERE run=? AND worker=? AND state IN ('queued','running','cancelling')
+                 RETURNING state",
+                params![state, now(), run, n],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if let Some(actual) = changed {
+            Self::event(&tx, run, n, json!({"state":actual,"message":msg}))?;
+        } else {
+            // A late finish is harmless, but an unknown worker is still an error.
+            tx.query_row(
+                "SELECT 1 FROM jobs WHERE run=? AND worker=?",
+                params![run, n],
+                |_| Ok(()),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
     pub fn claim(&mut self, run: &str, n: usize) -> Result<bool> {
         let tx = self
@@ -206,8 +231,8 @@ impl Db {
             "UPDATE jobs SET state='running',updated=? WHERE rowid=?",
             params![now(), index],
         )?;
+        Self::event(&tx, run, n, json!({"state":"running"}))?;
         tx.commit()?;
-        self.event(run, n, json!({"state":"running"}))?;
         Ok(true)
     }
     pub fn decide(&mut self, run: &str, batch: &str, action: &str, winner: &Value) -> Result<()> {
@@ -366,4 +391,64 @@ pub fn history(limit: usize) -> Result<Vec<Value>> {
         );
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queued() -> Result<Db> {
+        let mut db = Db::initialize(Connection::open_in_memory()?)?;
+        db.register(
+            "owner",
+            "request",
+            "fingerprint",
+            &json!({"run_id":"run"}),
+            &[json!({"attempt_id":"one","limits":{}})],
+        )?;
+        Ok(db)
+    }
+
+    #[test]
+    fn event_failure_rolls_back_claim_and_finish() -> Result<()> {
+        let mut db = queued()?;
+        let reject = "CREATE TEMP TRIGGER reject_event BEFORE INSERT ON events
+                      BEGIN SELECT RAISE(ABORT, 'event unavailable'); END;";
+        db.0.execute_batch(reject)?;
+        assert!(db.claim("run", 1).is_err());
+        assert_eq!(db.state("run", 1)?, "queued");
+        db.0.execute_batch("DROP TRIGGER reject_event")?;
+        assert!(db.claim("run", 1)?);
+        db.0.execute_batch(reject)?;
+        assert!(db.finish("run", 1, "completed", "result ready").is_err());
+        assert_eq!(db.state("run", 1)?, "running");
+        db.0.execute_batch("DROP TRIGGER reject_event")?;
+        db.finish("run", 1, "completed", "result ready")?;
+        let events = db.events("run", 0)?;
+        assert_eq!(events["events"].as_array().unwrap().len(), 2);
+        assert_eq!(events["events"][0]["data"], json!({"state":"running"}));
+        assert_eq!(
+            events["events"][1]["data"],
+            json!({"state":"completed","message":"result ready"})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_first_finish_records_the_effective_state() -> Result<()> {
+        let mut db = queued()?;
+        assert!(db.finish("run", 2, "failed", "unknown worker").is_err());
+        assert!(db.claim("run", 1)?);
+        db.cancel(None, "run", Some(1))?;
+        db.finish("run", 1, "completed", "done")?;
+        db.finish("run", 1, "failed", "late failure")?;
+        assert_eq!(db.state("run", 1)?, "cancelled");
+        let events = db.events("run", 0)?;
+        assert_eq!(events["events"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            events["events"][1]["data"],
+            json!({"state":"cancelled","message":"done"})
+        );
+        Ok(())
+    }
 }

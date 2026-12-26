@@ -156,7 +156,7 @@ pub async fn supervise(run: &str, fp: &str) -> Result<()> {
             Ok((id, Err(_))) => id,
             Err(error) => error.id(),
         };
-        if let Err(e) = Db::open().and_then(|db| {
+        if let Err(e) = Db::open().and_then(|mut db| {
             db.finish(
                 run,
                 slots[&id],
