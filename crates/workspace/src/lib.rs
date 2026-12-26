@@ -1,6 +1,8 @@
 //! Build a filtered manifest without following path components. The same bytes feed preview and staging.
 use anyhow::{Context, Result, ensure};
 use ar_core::*;
+mod checkout;
+use checkout::Checkout;
 use std::{
     collections::BTreeSet,
     ffi::CString,
@@ -233,8 +235,16 @@ fn bytes(dir: &File, name: &str) -> Result<(bool, Vec<u8>)> {
     Ok((m.mode() & 0o111 != 0, data))
 }
 fn git(p: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("git")
-        .env_clear()
+    run_git(p, args, None)
+}
+fn run_git(p: &Path, args: &[&str], checkout: Option<&Checkout>) -> Result<Vec<u8>> {
+    let mut command = Command::new("git");
+    command.env_clear();
+    if let Some(repository) = checkout {
+        repository.pin(&mut command);
+    }
+    let out = command
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -272,10 +282,6 @@ fn walk(base: &Path, rel: &Path, names: &mut BTreeSet<String>) -> Result<()> {
     }
     Ok(())
 }
-fn checkout(p: &Path) -> bool {
-    p.ancestors()
-        .any(|d| d.join(".git/HEAD").is_file() || d.join(".git").is_file())
-}
 // Cache the check per parent, including directories only present in the baseline.
 fn inside_store(root: &Path, name: &str, cache: &mut Map<bool>) -> bool {
     Path::new(name)
@@ -289,7 +295,7 @@ fn inside_store(root: &Path, name: &str, cache: &mut Map<bool>) -> bool {
                 .or_insert_with(|| git_store(&root.join(d)))
         })
 }
-fn source_names(p: &Path) -> Result<Vec<u8>> {
+fn source_names(p: &Path, checkout: Option<&Checkout>) -> Result<Vec<u8>> {
     let args = [
         "ls-files",
         "-z",
@@ -299,8 +305,8 @@ fn source_names(p: &Path) -> Result<Vec<u8>> {
         "--",
         ".",
     ];
-    if checkout(p) {
-        return git(p, &args);
+    if let Some(repo) = checkout {
+        return repo.git(p, &args);
     }
     // Use Git's per-directory ignore semantics without changing a standalone folder.
     let empty = tempfile::tempdir()?;
@@ -310,12 +316,13 @@ fn source_names(p: &Path) -> Result<Vec<u8>> {
     options.extend(args);
     git(p, &options)
 }
-fn scan(p: &Path, paths: &[String], strict: bool) -> Result<Tree> {
+fn scan(p: &Path, paths: &[String], candidates: Option<Vec<u8>>) -> Result<Tree> {
     let dir = File::open(p)?;
     let mut names = BTreeSet::new();
-    if !strict {
+    let strict = candidates.is_none();
+    if let Some(candidates) = candidates {
         let mut stores = Map::new();
-        for name in source_names(p)?.split(|b| *b == 0) {
+        for name in candidates.split(|b| *b == 0) {
             if let Ok(n) = std::str::from_utf8(name)
                 && safe(n)
                 && !inside_store(p, n, &mut stores)
@@ -400,7 +407,7 @@ fn patch(before: &Tree, after: &Tree) -> Result<String> {
         ],
     )?)?)
 }
-fn baseline(p: &Path, base: &str, paths: &[String]) -> Result<Tree> {
+fn baseline(p: &Path, base: &str, paths: &[String], checkout: Option<&Checkout>) -> Result<Tree> {
     let mut result = Map::new();
     ensure!(
         !base.is_empty()
@@ -412,11 +419,14 @@ fn baseline(p: &Path, base: &str, paths: &[String]) -> Result<Tree> {
                 .all(|b| b.is_ascii_alphanumeric() || b"._/^~-".contains(&b)),
         "invalid base"
     );
-    if !checkout(p) || base == "HEAD" && git(p, &["rev-parse", "--verify", "HEAD"]).is_err() {
+    let Some(repo) = checkout else {
         ensure!(base == "HEAD", "no baseline");
         return Ok(result);
+    };
+    if base == "HEAD" && repo.git(p, &["rev-parse", "--verify", "HEAD"]).is_err() {
+        return Ok(result);
     }
-    let tree = String::from_utf8(git(
+    let tree = String::from_utf8(repo.git(
         p,
         &[
             "rev-parse",
@@ -426,13 +436,17 @@ fn baseline(p: &Path, base: &str, paths: &[String]) -> Result<Tree> {
         ],
     )?)?;
     let mut stores = Map::new();
-    for row in git(p, &["ls-tree", "-rlz", tree.trim(), "--", "."])?.split(|b| *b == 0) {
+    for row in repo
+        .git(p, &["ls-tree", "-rlz", tree.trim(), "--", "."])?
+        .split(|b| *b == 0)
+    {
         if row.is_empty() {
             continue;
         }
-        let (header, name) = std::str::from_utf8(row)?
-            .split_once('\t')
-            .context("git entry")?;
+        let Ok(row) = std::str::from_utf8(row) else {
+            continue;
+        };
+        let (header, name) = row.split_once('\t').context("git entry")?;
         let info = header.split_whitespace().collect::<Vec<_>>();
         if info.len() != 4
             || !matches!(info[0], "100644" | "100755")
@@ -445,7 +459,10 @@ fn baseline(p: &Path, base: &str, paths: &[String]) -> Result<Tree> {
         }
         result.insert(
             name.into(),
-            (info[0] == "100755", git(p, &["cat-file", "blob", info[2]])?),
+            (
+                info[0] == "100755",
+                repo.git(p, &["cat-file", "blob", info[2]])?,
+            ),
         );
     }
     Ok(result)
@@ -463,14 +480,16 @@ pub fn snapshot(
         (!full || files.is_empty()) && files.iter().all(|f| safe(f)),
         "invalid selection"
     );
-    let mut t = if full || diff || !files.is_empty() {
-        scan(&p, files, false)?
+    let inspect = full || diff || !files.is_empty();
+    let repo = if inspect { Checkout::find(&p)? } else { None };
+    let mut t = if inspect {
+        scan(&p, files, Some(source_names(&p, repo.as_ref())?))?
     } else {
         Map::new()
     };
     let mut delta = String::new();
     if diff {
-        let old = baseline(&p, base, files)?;
+        let old = baseline(&p, base, files, repo.as_ref())?;
         delta = patch(&old, &t)?;
         if !full && files.is_empty() {
             t.clear()
@@ -485,7 +504,7 @@ pub fn snapshot(
     physical(r)?;
     if let Some(folder) = dest {
         write(folder, &t)?;
-        ensure!(scan(folder, &[], true)? == t, "copy differs from preview");
+        ensure!(scan(folder, &[], None)? == t, "copy differs from preview");
         if diff {
             atomic(&folder.join(".agent-routes.diff"), delta.as_bytes())?
         }
@@ -495,8 +514,8 @@ pub fn snapshot(
     )
 }
 pub fn finish(source: &Path, work: &Path, allowed: &[String]) -> Result<Value> {
-    let before = scan(source, &[], true)?;
-    let after = scan(work, &[], true)?;
+    let before = scan(source, &[], None)?;
+    let after = scan(work, &[], None)?;
     let paths = before
         .keys()
         .chain(after.keys())

@@ -25,6 +25,145 @@ fn git(p: &Path, args: &[&str]) {
 }
 
 #[test]
+fn snapshot_rejects_redirected_git_metadata() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tmp.path().join("outside");
+    let project = tmp.path().join("project");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(&project).unwrap();
+    git(&outside, &["init", "--quiet"]);
+    fs::write(outside.join("notes"), "outside fixture").unwrap();
+    git(&outside, &["add", "."]);
+    git(&outside, &["commit", "--quiet", "-m", "fixture"]);
+    let external = outside.join(".git");
+    let marker = project.join(".git");
+    let stage = tmp.path().join("stage");
+    let reject = || {
+        let scope = root(&project).unwrap();
+        assert!(snapshot(&scope, &[], false, true, "HEAD", Some(&stage)).is_err());
+        assert!(!stage.exists());
+    };
+    symlink(&external, &marker).unwrap();
+    reject();
+    fs::remove_file(&marker).unwrap();
+    fs::write(&marker, format!("gitdir: {}\n", external.display())).unwrap();
+    reject();
+    fs::remove_file(&marker).unwrap();
+    git(&project, &["init", "--quiet"]);
+    for name in ["HEAD", "objects", "refs", "config", "refs/heads"] {
+        let path = marker.join(name);
+        let saved = tmp.path().join("saved");
+        fs::rename(&path, &saved).unwrap();
+        symlink(external.join(name), &path).unwrap();
+        reject();
+        fs::remove_file(&path).unwrap();
+        fs::rename(&saved, &path).unwrap();
+    }
+    fs::write(
+        marker.join("objects/info/alternates"),
+        external.join("objects").as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+    reject();
+}
+
+#[test]
+fn submodule_gitfile_requires_a_matching_worktree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let child = repo.join("child");
+    fs::create_dir_all(&child).unwrap();
+    git(&repo, &["init", "--quiet"]);
+    let store = repo.join(".git/modules/child");
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    git(
+        &child,
+        &[
+            "init",
+            "--quiet",
+            &format!("--separate-git-dir={}", store.display()),
+        ],
+    );
+    git(&child, &["config", "core.worktree", "../../../child"]);
+    fs::write(child.join("one"), "before").unwrap();
+    git(&child, &["add", "."]);
+    git(&child, &["commit", "--quiet", "-m", "fixture"]);
+    fs::write(child.join("one"), "after").unwrap();
+    let scope = root(&child).unwrap();
+    let stage = tmp.path().join("stage");
+    snapshot(&scope, &[], false, true, "HEAD", Some(&stage)).unwrap();
+    assert!(
+        fs::read_to_string(stage.join(".agent-routes.diff"))
+            .unwrap()
+            .contains("-before")
+    );
+    git(&child, &["config", "core.worktree", "../../.."]);
+    assert!(snapshot(&scope, &[], false, true, "HEAD", None).is_err());
+}
+
+#[test]
+fn linked_worktree_requires_a_matching_backlink() {
+    let tmp = tempfile::tempdir().unwrap();
+    let main = tmp.path().join("main");
+    let work = tmp.path().join("linked");
+    fs::create_dir(&main).unwrap();
+    git(&main, &["init", "--quiet"]);
+    fs::write(main.join("one"), "before").unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "--quiet", "-m", "fixture"]);
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            work.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    fs::write(work.join("one"), "after").unwrap();
+    let stage = tmp.path().join("stage");
+    let scope = root(&work).unwrap();
+    snapshot(&scope, &[], false, true, "HEAD", Some(&stage)).unwrap();
+    assert!(
+        fs::read_to_string(stage.join(".agent-routes.diff"))
+            .unwrap()
+            .contains("-before")
+    );
+    let other = tmp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::copy(work.join(".git"), other.join(".git")).unwrap();
+    assert!(snapshot(&root(&other).unwrap(), &[], false, true, "HEAD", None).is_err());
+    git(
+        &main,
+        &["worktree", "remove", "--force", work.to_str().unwrap()],
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn baseline_skips_non_unicode_names_like_the_snapshot() {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "--quiet"]);
+    fs::write(
+        repo.join(std::ffi::OsStr::from_bytes(b"bad-\xff")),
+        "hidden",
+    )
+    .unwrap();
+    fs::write(repo.join("valid"), "before\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "fixture"]);
+    fs::write(repo.join("valid"), "after\n").unwrap();
+    let stage = tmp.path().join("stage");
+    snapshot(&root(&repo).unwrap(), &[], true, true, "HEAD", Some(&stage)).unwrap();
+    let patch = fs::read_to_string(stage.join(".agent-routes.diff")).unwrap();
+    assert!(patch.contains("+after") && !patch.contains("hidden"));
+}
+
+#[test]
 fn generated_parent_and_literal_brackets_keep_private_filters() {
     let tmp = tempfile::tempdir().unwrap();
     for parent in ["build", "dist", "target"] {
