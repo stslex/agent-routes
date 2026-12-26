@@ -47,7 +47,16 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
     if (page == 0)
         return check(R"JS(
             let runs = win.runs
-            if (!runs.length) return false
+            if (runs.length < 2) return false
+            win.updateRuns(JSON.parse(JSON.stringify(runs)))
+            if (win.runs !== runs) return false
+            page.events = [{time:1700000000000,worker:1,data:{state:"completed",message:"previous"}}]
+            page.selected = runs[1].invocation_id
+            if (page.events.length || page.eventsRun !== runs[1].run_id) return false
+            win.search = "no matching fixture"
+            if (page.eventsRun || page.events.length) return false
+            win.search = ""
+            page.selected = ""
             page.leader = runs[0].host
             page.status = runs[0].state
             win.runs = [Object.assign({}, runs[0], {host:"Different", state:"running"})]
@@ -55,6 +64,20 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
             win.runs = runs
             return ok
         )JS");
+    if (page == 4) {
+        auto *tray = item("traySwitch");
+        auto *spin = item("timeoutSpin");
+        return tray && spin && check(R"JS(
+            control.checked = !win.cfg.tray
+            page.finish(true)
+            return control.checked === win.cfg.tray
+        )JS", tray) && check(R"JS(
+            if (!control.enabled || control.value !== 10) return false
+            control.value = 17
+            control.valueModified()
+            return true
+        )JS", spin);
+    }
     if (page == 3)
         return check("page.edit('zz-mac'); return page.draft.codex_login && !page.dirty")
             && item("loginWarning");
@@ -97,12 +120,32 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
             if (page.form.allowedWorkflows.join(",") !== "sibling") return false
             page.key = "sibling"
             if (page.form.allowedWorkflows.length !== 0) return false
-            page.reset(page.original)
+            page.form.put("workflows", ["sibling","missing"])
+            if (page.form.workflowChoices.join(",") !== "sibling,missing") return false
+            page.form.put("workflows", [])
+            if (page.form.workflowChoices.length) return false
+            const saved = page.original
+            page.reset("")
+            page.revision = "before"
+            page.migrationPending = true
+            page.refresh()
+            if (page.revision !== win.revision || page.migrationPending) return false
+            page.reset(saved)
             return true
         )JS"))
             return false;
     }
 
+    auto *effort = item("effortChoice");
+    if (!effort || !check(R"JS(
+        const team = control
+        const saved = team.person.effort
+        team.update("effort", "unsupported")
+        return !saved
+    )JS", item("participants")) || !check(R"JS(
+        return control.currentText === "unsupported" && control.unavailable
+    )JS", effort) || !check("control.update('effort',null); return true", item("participants")))
+        return false;
     if (!type("modelField", "typed") || !check(R"JS(
         if (!page.dirty || control.person.model !== "typed") return false
         control.selected = control.rows[1].id

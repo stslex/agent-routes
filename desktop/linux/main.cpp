@@ -118,12 +118,19 @@ class Bridge : public QObject {
         // Reconnect on a read, never resend a write whose result was lost.
         if (engine.state() == QProcess::NotRunning) {
             if (tag != "activity") {
-                emit reply(tag, {}, "Engine disconnected");
+                emit reply(tag, {}, engine.error() == QProcess::FailedToStart
+                                       ? "Engine unavailable" : "Engine disconnected");
                 return;
             }
             startEngine();
+            if (engine.state() == QProcess::NotRunning)
+                return;
             request("load", {});
+            if (engine.state() == QProcess::NotRunning)
+                return;
             request("hosts", {});
+            if (engine.state() == QProcess::NotRunning)
+                return;
         }
         if (tag == "activity" && pending.values().contains(tag))
             return;
@@ -134,7 +141,13 @@ class Bridge : public QObject {
         if (pending.isEmpty())
             watchdog.start();
         pending[serial] = tag;
-        engine.write(QJsonDocument::fromVariant(data).toJson(QJsonDocument::Compact) + '\n');
+        const auto frame = QJsonDocument::fromVariant(data).toJson(QJsonDocument::Compact) + '\n';
+        if (engine.write(frame) != frame.size()) {
+            // A partial frame corrupts the pipe. Drop all pending requests without replay.
+            if (engine.state() != QProcess::NotRunning)
+                engine.kill();
+            disconnected("Engine disconnected");
+        }
     }
     Q_INVOKABLE QString uid() const { return QUuid::createUuid().toString(QUuid::Id128); }
     Q_INVOKABLE QString preference(const QString &key) const {
@@ -148,6 +161,21 @@ class Bridge : public QObject {
         tray.setVisible(enabled && QSystemTrayIcon::isSystemTrayAvailable());
         return tray.isVisible();
     }
+#ifdef AR_PANEL_TEST
+    bool checkRecovery(const QByteArray &binary) {
+        auto stopped = [&] { return engine.state() == QProcess::NotRunning; };
+        if (!QTest::qWaitFor(stopped))
+            return false;
+        request("activity", {});
+        if (!QTest::qWaitFor(stopped) || !pending.isEmpty() || watchdog.isActive())
+            return false;
+        qputenv("AGENT_ROUTES_BIN", binary);
+        request("activity", {});
+        return QTest::qWaitFor([&] {
+            return engine.state() == QProcess::Running && pending.isEmpty() && !watchdog.isActive();
+        });
+    }
+#endif
   signals:
     void reply(QString tag, QVariant data, QString error);
 };
@@ -168,7 +196,17 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+#ifdef AR_PANEL_TEST
+    const auto binary = qgetenv("AGENT_ROUTES_BIN");
+    qputenv("AGENT_ROUTES_BIN", "/does-not-exist/agent-routes");
+#endif
     Bridge bridge(&app);
+#ifdef AR_PANEL_TEST
+    if (!bridge.checkRecovery(binary)) {
+        qWarning() << "Failed start left stale panel requests";
+        return 6;
+    }
+#endif
     QQmlApplicationEngine qml;
 #ifdef AR_PANEL_TEST
     // Nix builds can disable the Qt warning categories. Always include QML
@@ -208,8 +246,10 @@ int main(int argc, char **argv) {
         window->setProperty("page", 1);
     if (!args.contains("--tray"))
         show();
+#ifndef AR_PANEL_TEST
     else if (!QSystemTrayIcon::isSystemTrayAvailable())
         return 0;
+#endif
     app.setQuitOnLastWindowClosed(false);
 #ifdef AR_PANEL_TEST
     QTimer smoke;
@@ -224,16 +264,19 @@ int main(int argc, char **argv) {
             app.exit(3);
             return;
         }
+        if (tab == 5) {
+            if (qml.newQObject(window).property("cfg").property("timeout_minutes").toInt() == 17)
+                app.quit();
+            return;
+        }
         if (tab >= 0)
             window->grabWindow().save(QString("tab-%1.png").arg(tab));
         if (tab >= 0 && !exercisePanel(qml, window, tab)) {
             app.exit(4);
             return;
         }
-        if (++tab == 5) {
-            app.quit();
+        if (++tab == 5)
             return;
-        }
         window->setProperty("page", tab);
     });
     smoke.start(400);

@@ -18,6 +18,7 @@ ColumnLayout {
     readonly property bool multi: graph.kind === "multi"
     readonly property var allowedWorkflows: multi ? Object.keys(app.cfg.workflows).filter(k =>
         k !== editor.original && k !== editor.key && app.cfg.workflows[k].graph.kind === "workflow") : []
+    readonly property var workflowChoices: multi ? [...new Set(allowedWorkflows.concat(graph.workflows || []))] : []
     readonly property var layouts: editor.draft?.layout || ({})
     property var motion: null
     readonly property var phases: ["investigate", "implement", "review"]
@@ -206,12 +207,13 @@ ColumnLayout {
         }
     }
     Repeater {
-        model: flow.allowedWorkflows
+        model: flow.workflowChoices
         delegate: CheckBox {
             required property string modelData
-            text: "$" + modelData + " · " + app.cfg.workflows[modelData].name
-            checked: flow.graph.workflows.includes(modelData)
-            onClicked: flow.put("workflows", checked ? flow.graph.workflows.concat([modelData]) : flow.graph.workflows.filter(k => k !== modelData))
+            text: "$" + modelData + " · " + (flow.allowedWorkflows.includes(modelData)
+                ? (app.cfg.workflows[modelData]?.name || "") : app.t("Unavailable", "Недоступен"))
+            checked: (flow.graph.workflows || []).includes(modelData)
+            onClicked: flow.put("workflows", checked ? (flow.graph.workflows || []).concat([modelData]) : (flow.graph.workflows || []).filter(k => k !== modelData))
         }
     }
     RowLayout {

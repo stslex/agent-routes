@@ -158,6 +158,22 @@ with tempfile.TemporaryDirectory() as home:
                     json.dumps({"state": "completed", "message": "Result ready"}),
                 ),
             )
+    # The offscreen binary allows the tray startup path even without a shell.
+    # An unreachable panel must release its lock on disabled tray or load error.
+    for contents in ("{", json.dumps(config)):
+        path.write_text(contents)
+        hidden = subprocess.run(
+            [panel, "--tray"],
+            cwd=home,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=True,
+        )
+        assert "qrc:/" not in hidden.stderr, hidden.stderr
+        assert path.read_text() == contents
+        assert not (path.parent / "ui.lock").exists()
     with subprocess.Popen(
         [panel],
         cwd=os.environ.get("AR_SHOTS", home),
@@ -168,6 +184,7 @@ with tempfile.TemporaryDirectory() as home:
         _, log = proc.communicate(timeout=14)
         assert not proc.returncode and "qrc:/" not in log, (proc.returncode, log)
     saved = json.loads(path.read_text())
+    assert saved["timeout_minutes"] == 17
     assert saved["targets"]["zz-mac"]["codex_login"]
     first, second = saved["workflows"]["review"]["graph"]["nodes"]
     assert first["id"] == "renamed" and second["requires"] == ["renamed"]
@@ -181,4 +198,6 @@ with tempfile.TemporaryDirectory() as home:
             all(b[k] == v for k, v in a.items())
             for a, b in zip(reversed(before), after)
         ), after[49]
-    print("Qt panel · 100 participants, keyboard edits, drag, undo and filters passed")
+    print(
+        "Qt panel · 100 participants, edits, filters, recovery and preferences passed"
+    )

@@ -17,7 +17,7 @@ Item {
     property string savedEntryJSON
     property bool migrationPending
     property bool saving: false
-    enabled: !saving
+    enabled: app.loaded && !saving
     property bool changed: false
     property var rename: null
     readonly property bool dirty: changed || rename !== null
@@ -90,7 +90,7 @@ Item {
         }
     }
     function send(remove) {
-        if (saving || (graphs && !remove && !form.commitID()))
+        if (!app.loaded || saving || !draft || (graphs && !remove && (!form || !form.commitID())))
             return;
         saving = true;
         app.call("save-" + group, {
@@ -104,7 +104,10 @@ Item {
             revision: revision
         });
     }
-    onEntriesChanged: if (entries && !saving && app.loaded) {
+    onEntriesChanged: refresh()
+    function refresh() {
+        if (!entries || saving || !app.loaded)
+            return;
         if (dirty) {
             if (migrationPending === app.migrationPending && (original ? JSON.stringify(entries[original]) === savedEntryJSON : !entries[key]))
                 revision = app.revision;
@@ -115,8 +118,10 @@ Item {
                 revision = app.revision;
         } else if (!draft || original)
             edit(keys[0] || "");
-        else if (migrationPending === app.migrationPending)
+        else {
             revision = app.revision;
+            migrationPending = app.migrationPending;
+        }
     }
     Connections {
         target: lib.app

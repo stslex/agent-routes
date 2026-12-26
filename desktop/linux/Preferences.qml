@@ -5,6 +5,28 @@ import QtQuick.Layouts
 ScrollView {
     id: view
     required property var app
+    property bool writing: false
+    readonly property bool ready: app.loaded && !writing
+    function submit(values) {
+        if (!ready)
+            return;
+        writing = true;
+        app.call(values ? "preferences" : "sync", Object.assign({revision: app.revision}, values || {}));
+    }
+    function finish(failed) {
+        writing = false;
+        if (failed) {
+            traySwitch.checked = Qt.binding(() => !!view.app.cfg.tray);
+            timeoutSpin.value = Qt.binding(() => view.app.cfg.timeout_minutes || 30);
+        }
+    }
+    Connections {
+        target: native
+        function onReply(tag, data, message) {
+            if (tag === "preferences" || tag === "sync")
+                view.finish(!!message);
+        }
+    }
     contentWidth: availableWidth
     clip: true
     ColumnLayout {
@@ -53,11 +75,11 @@ ScrollView {
                 text: app.t("Show in system tray", "Показывать в трее")
             }
             Switch {
+                id: traySwitch
+                objectName: "traySwitch"
+                enabled: view.ready && !save.running
                 checked: !!app.cfg.tray
-                onClicked: app.call("preferences", {
-                    revision: app.revision,
-                    tray: checked
-                })
+                onClicked: view.submit({tray: checked})
             }
         }
         RowLayout {
@@ -66,6 +88,9 @@ ScrollView {
                 text: app.t("Timeout in minutes", "Таймаут в минутах")
             }
             SpinBox {
+                id: timeoutSpin
+                objectName: "timeoutSpin"
+                enabled: view.ready
                 from: 1
                 to: 180
                 editable: true
@@ -74,10 +99,7 @@ ScrollView {
                 Timer {
                     id: save
                     interval: 350
-                    onTriggered: app.call("preferences", {
-                        revision: app.revision,
-                        timeout_minutes: parent.value
-                    })
+                    onTriggered: view.submit({timeout_minutes: timeoutSpin.value})
                 }
             }
         }
@@ -124,9 +146,8 @@ ScrollView {
         }
         Button {
             text: app.migrationPending ? app.t("Migrate and refresh commands", "Перенести настройки и обновить команды") : app.t("Refresh commands", "Обновить команды")
-            onClicked: app.call("sync", {
-                revision: app.revision
-            })
+            enabled: view.ready && !save.running
+            onClicked: view.submit(null)
         }
         Repeater {
             model: app.cfg.notices || []

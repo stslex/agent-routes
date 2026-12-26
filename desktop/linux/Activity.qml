@@ -27,6 +27,7 @@ Item {
     readonly property var active: groups.find(g => g[0].invocation_id === selected) || groups[0] || []
     readonly property var head: active[0] || ({})
     property var events: []
+    property string eventsRun: ""
     function title(r) {
         return (r.command_id ? "$" + r.command_id + "   " : "") + (r.title || r.step || r.run_id || "");
     }
@@ -55,7 +56,12 @@ Item {
             })[s] || s : s;
     }
     function refresh() {
-        if (visible && head.run_id)
+        const run = head.run_id || "";
+        if (eventsRun !== run) {
+            events = [];
+            eventsRun = run;
+        }
+        if (visible && run)
             app.call("journal-" + head.run_id, {
                 action: "events",
                 run_id: head.run_id
@@ -66,7 +72,7 @@ Item {
     Connections {
         target: native
         function onReply(tag, data, message) {
-            if (!message && tag === "journal-" + view.head.run_id)
+            if (!message && view.eventsRun && tag === "journal-" + view.eventsRun)
                 view.events = data.events.slice(-6).reverse();
         }
     }

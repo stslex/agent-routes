@@ -180,8 +180,13 @@ ColumnLayout {
         ComboBox {
             Layout.fillWidth: true
             Layout.preferredWidth: 1
-            model: [""].concat((team.options.levels || []).filter(level => !team.person.levels?.length || team.person.levels.includes(level)))
-            currentIndex: model.indexOf(team.person.effort || "")
+            objectName: "effortChoice"
+            readonly property var levels: (team.options.levels || []).filter(level => !team.person.levels?.length || team.person.levels.includes(level))
+            readonly property string effort: team.person.effort || ""
+            readonly property bool unavailable: !!effort && !levels.includes(effort)
+            model: [""].concat(levels, unavailable ? [effort] : [])
+            currentIndex: model.indexOf(effort)
+            displayText: currentText + (unavailable && team.options.levels ? app.t(" · unsupported", " · недоступно") : "")
             onActivated: team.updateFields({phase_effort: {}, effort: currentText || null})
         }
         Label {

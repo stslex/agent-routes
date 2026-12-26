@@ -29,6 +29,14 @@ ApplicationWindow {
             tray: true
         })
     property var runs: []
+    property string lastRuns: "[]"
+    function updateRuns(data) {
+        const serialized = JSON.stringify(data);
+        if (serialized !== lastRuns) {
+            lastRuns = serialized;
+            runs = data;
+        }
+    }
     property var hosts: []
     property bool migrationPending: false
     property string revision
@@ -69,7 +77,7 @@ ApplicationWindow {
     palette.base: surface
     palette.highlight: accent
     palette.highlightedText: surface
-    readonly property var fixturePage: [activity, routes, workflows, integrations][page] || null
+    readonly property var fixturePage: [activity, routes, workflows, integrations, preferences][page] || null
     onClosing: event => {
         if (cfg.tray && trayAvailable) {
             event.accepted = false;
@@ -78,6 +86,13 @@ ApplicationWindow {
             Qt.quit();
     }
     property bool trayAvailable: false
+    function quitIfUnreachable() {
+        // The first reply can arrive while the QML component is being loaded.
+        Qt.callLater(() => {
+            if (!win.visible && !win.trayAvailable && Qt.application.arguments.includes("--tray"))
+                Qt.quit();
+        });
+    }
     onPageChanged: searchBox.clear()
     Component.onCompleted: {
         call("load");
@@ -90,6 +105,8 @@ ApplicationWindow {
             if (tag.startsWith("save-"))
                 tag = "save";
             if (message) {
+                if (tag === "load" || tag === "error")
+                    win.quitIfUnreachable();
                 if (message === "catalog changed, reload before saving" && ["save", "preferences", "sync"].includes(tag))
                     win.call("load");
                 win.notify(message === "Engine disconnected" ? win.t(message, "Связь с движком потеряна") :
@@ -112,10 +129,11 @@ ApplicationWindow {
                     win.showText(win.t("Command and access changes", "Изменения команд и доступа"), notices);
                 }
                 win.trayAvailable = native.showTray(win.cfg.tray);
+                win.quitIfUnreachable();
                 if (tag === "save")
                     win.notify(win.t("Saved", "Сохранено"));
             } else if (tag === "activity")
-                win.runs = data;
+                win.updateRuns(data);
             else if (tag === "hosts")
                 win.hosts = data;
             else if (tag === "install")
@@ -269,6 +287,7 @@ ApplicationWindow {
                 group: "targets"
             }
             Preferences {
+                id: preferences
                 app: win
             }
         }
