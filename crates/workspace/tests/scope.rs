@@ -279,6 +279,8 @@ fn nested_git_diff_stays_in_the_subtree() {
     git(&repo, &["init", "--quiet"]);
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "--quiet", "-m", "fixture"]);
+    git(&repo, &["repack", "-ad"]);
+    git(&repo, &["multi-pack-index", "write"]);
     fs::write(repo.join("sibling"), "changed-secret").unwrap();
     fs::write(sub.join("code"), "new\n").unwrap();
     fs::write(sub.join(".env"), "private-secret").unwrap();

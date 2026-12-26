@@ -48,7 +48,10 @@ fn check_location(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn check_storage(dir: &Path) -> Result<()> {
+fn check_storage(dir: &Path, uid: libc::uid_t) -> Result<()> {
+    let meta = dir.symlink_metadata()?;
+    ensure!(meta.is_dir(), "invalid Git directory");
+    ensure!(meta.uid() == uid, "Git directory owned by another user");
     for name in [
         "HEAD",
         "config",
@@ -92,11 +95,22 @@ fn check_storage(dir: &Path) -> Result<()> {
 
 impl Checkout {
     pub(super) fn find(p: &Path) -> Result<Option<Self>> {
+        // Explicit GIT_DIR skips Git's ownership check. Check before opening
+        // a gitfile or consulting local config, including for linked worktrees.
+        // SAFETY: geteuid has no preconditions.
+        Self::find_owned(p, unsafe { libc::geteuid() })
+    }
+
+    fn find_owned(p: &Path, uid: libc::uid_t) -> Result<Option<Self>> {
         for tree in p.ancestors() {
             let marker = tree.join(".git");
             let Some(m) = metadata(&marker)? else {
                 continue;
             };
+            ensure!(
+                tree.symlink_metadata()?.uid() == uid && m.uid() == uid,
+                "Git checkout owned by another user"
+            );
             let dir = if m.is_dir() {
                 marker.clone()
             } else {
@@ -108,7 +122,7 @@ impl Checkout {
                 check_location(&resolved)?;
                 resolved
             };
-            check_storage(&dir)?;
+            check_storage(&dir, uid)?;
             let common = if metadata(&dir.join("commondir"))?.is_some() {
                 ensure!(m.is_file(), "unexpected Git common directory");
                 let common = dir.join(pointer(&dir, "commondir")?).canonicalize()?;
@@ -118,7 +132,7 @@ impl Checkout {
                         && dir.join(pointer(&dir, "gitdir")?).canonicalize()? == marker,
                     "unrelated Git worktree"
                 );
-                check_storage(&common)?;
+                check_storage(&common, uid)?;
                 common
             } else {
                 if m.is_file() {
@@ -165,5 +179,23 @@ impl Checkout {
             .env("GIT_DIR", &self.dir)
             .env("GIT_COMMON_DIR", &self.common)
             .env("GIT_WORK_TREE", &self.tree);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ownership_is_required_for_the_checkout_and_each_git_directory() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let tree = temp.path().canonicalize()?;
+        git(&tree, &["init", "--quiet", "--template="])?;
+        let owner = tree.metadata()?.uid();
+        let other = owner.wrapping_add(1);
+        assert!(Checkout::find_owned(&tree, owner)?.is_some());
+        assert!(Checkout::find_owned(&tree, other).is_err());
+        assert!(check_storage(&tree.join(".git"), other).is_err());
+        Ok(())
     }
 }

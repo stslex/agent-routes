@@ -32,6 +32,8 @@ For a route, request an investigation as follows. Omit the model or effort when 
 
 For a workflow include `workflow` and `step`. Preview each ready step independently. Use `lead: true` for a lead node. For an implementation give each worker relative `paths` that may appear in its patch. Select read inputs separately with `files`, `diff`, optional Git `base` or `full_snapshot`. A standalone folder has an empty diff baseline. Supplying no read inputs gives an empty workspace. The effective recipient, scope, snapshot digest and attempt number are shown in preview.
 
+For Git snapshots, use a self-contained checkout owned by the account running Agent Routes. The same account must own the `.git` file or directory and any linked worktree's Git and common directories. A `safe.directory` exception does not override this check.
+
 ~~~json
 {"name":"routes_start","arguments":{"invocation_id":"INV","preview_id":"PREVIEW","request_id":"unique-stable-key"}}
 {"name":"routes_status","arguments":{"run_id":"RUN"}}

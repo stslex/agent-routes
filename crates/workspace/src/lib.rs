@@ -257,6 +257,9 @@ fn run_git(p: &Path, args: &[&str], checkout: Option<&Checkout>) -> Result<Vec<u
             "core.hooksPath=/dev/null",
             "-c",
             "core.autocrlf=false",
+            // Read only individual packs in the checked object directory.
+            "-c",
+            "core.multiPackIndex=false",
         ])
         .current_dir(p)
         .args(args)
@@ -564,6 +567,20 @@ pub fn verify(r: &Value, proof: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn snapshot_git_disables_the_multi_pack_index() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let p = temp.path().canonicalize()?;
+        git(&p, &["init", "--quiet", "--template="])?;
+        git(&p, &["config", "core.multiPackIndex", "true"])?;
+        let repo = Checkout::find(&p)?.unwrap();
+        assert_eq!(
+            repo.git(&p, &["config", "--bool", "--get", "core.multiPackIndex"])?,
+            b"false\n"
+        );
+        Ok(())
+    }
+
     #[test]
     fn directory_file_transitions() -> Result<()> {
         let temp = tempfile::tempdir()?;
