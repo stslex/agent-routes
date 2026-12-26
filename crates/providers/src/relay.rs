@@ -5,6 +5,8 @@ use hyper::{Response, StatusCode};
 use std::{sync::Arc, time::Duration};
 use tokio::io::{AsyncRead, AsyncWrite};
 
+const MAX_CONNECTIONS: usize = 8;
+
 type Reply = Response<reqwest::Body>;
 
 // Never forward raw upstream errors, profile data or credentials to a worker.
@@ -336,7 +338,9 @@ impl Relay {
                 data["reasoning"]["effort"] = json!(self.effort);
             }
         } else if self.effort != "default" {
-            data["reasoning_effort"] = json!(self.effort)
+            data["reasoning_effort"] = json!(self.effort);
+        } else if let Some(fields) = data.as_object_mut() {
+            fields.remove("reasoning_effort");
         }
         Ok(data)
     }
@@ -475,14 +479,44 @@ impl Relay {
         };
         Ok((
             port,
-            Stop(tokio::spawn(async move {
-                let mut tasks = tokio::task::JoinSet::new();
-                while let Ok((io, _)) = listener.accept().await {
-                    tasks.spawn(r.clone().serve(io));
-                    while tasks.try_join_next().is_some() {}
-                }
-            })),
+            Stop(tokio::spawn(
+                async move { r.listen(|| listener.accept()).await },
+            )),
         ))
+    }
+    async fn listen<I, A, F>(self: Arc<Self>, mut accept: impl FnMut() -> F)
+    where
+        I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        F: Future<Output = std::io::Result<(I, A)>>,
+    {
+        let mut tasks = tokio::task::JoinSet::new();
+        loop {
+            // Leave overflow in the socket backlog instead of spawning waiting tasks.
+            if tasks.len() >= MAX_CONNECTIONS {
+                tasks.join_next().await;
+            }
+            match accept().await {
+                Ok((io, _)) => {
+                    tasks.spawn(self.clone().serve(io));
+                }
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::Interrupted
+                            | std::io::ErrorKind::ConnectionAborted
+                            | std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::WouldBlock
+                    ) || matches!(
+                        err.raw_os_error(),
+                        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)
+                    ) =>
+                {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(_) => break,
+            }
+            while tasks.try_join_next().is_some() {}
+        }
     }
 }
 pub struct Stop(tokio::task::JoinHandle<()>);
@@ -509,6 +543,64 @@ mod tests {
             model: "expected".into(),
             effort: "default".into(),
         }
+    }
+
+    #[test]
+    fn chat_effort_follows_the_preview() {
+        let mut r = fixture();
+        r.responses = false;
+        for value in ["default", "high"] {
+            let raw = json!({"model":"expected","reasoning_effort":value}).to_string();
+            assert!(
+                r.prepare_body(raw.as_bytes())
+                    .unwrap()
+                    .get("reasoning_effort")
+                    .is_none()
+            );
+        }
+        r.effort = "low".into();
+        assert_eq!(
+            r.prepare_body(br#"{"model":"expected","reasoning_effort":"high"}"#)
+                .unwrap()["reasoning_effort"],
+            "low"
+        );
+    }
+
+    #[tokio::test]
+    async fn listener_recovers_and_waits_for_a_free_slot() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut errors = [libc::ECONNABORTED, libc::ECONNRESET, libc::EMFILE].into_iter();
+        let task = tokio::spawn(Arc::new(fixture()).listen(move || {
+            std::future::ready(if let Some(code) = errors.next() {
+                Err(std::io::Error::from_raw_os_error(code))
+            } else {
+                let (client, server) = tokio::io::duplex(64);
+                tx.send(client).unwrap();
+                Ok((server, ()))
+            })
+        }));
+        let mut held = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            held.push(
+                tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), rx.recv())
+                .await
+                .is_err()
+        );
+        held.pop();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .is_some()
+        );
+        task.abort();
     }
 
     #[test]

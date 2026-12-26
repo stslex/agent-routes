@@ -1,12 +1,10 @@
 use super::*;
-use tokio::{
-    io::Lines,
-    process::{ChildStdin, ChildStdout},
-};
+use tokio::process::{ChildStdin, ChildStdout};
 struct Client<'a> {
     input: &'a mut ChildStdin,
-    lines: &'a mut Lines<BufReader<ChildStdout>>,
+    lines: &'a mut BufReader<ChildStdout>,
     id: usize,
+    session_id: Option<String>,
     output: Output,
     selected: Map<String>,
 }
@@ -35,10 +33,14 @@ impl Client<'_> {
         self.id += 1;
         self.send(json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}))
             .await?;
-        while let Some(line) = self.lines.next_line().await? {
-            ensure!(line.len() < 32 * 1024 * 1024, "oversized frame");
-            let frame: Value = serde_json::from_str(&line)?;
+        while let Some(frame) = next_frame(self.lines, FRAME_MAX).await? {
             if frame["method"] == "session/update" {
+                let Some(active) = self.session_id.as_deref() else {
+                    continue;
+                };
+                if frame["params"]["sessionId"].as_str() != Some(active) {
+                    continue;
+                }
                 let u = &frame["params"]["update"];
                 if u["sessionUpdate"] == "agent_message_chunk"
                     && let Some(s) = u["content"]["text"].as_str()
@@ -79,7 +81,7 @@ impl Client<'_> {
 }
 pub async fn run(
     input: &mut ChildStdin,
-    lines: &mut Lines<BufReader<ChildStdout>>,
+    lines: &mut BufReader<ChildStdout>,
     t: &Integration,
     model: &str,
     level: &str,
@@ -90,6 +92,7 @@ pub async fn run(
         input,
         lines,
         id: 0,
+        session_id: None,
         output: Output::default(),
         selected: Map::new(),
     };
@@ -106,6 +109,7 @@ pub async fn run(
         session = client.call("session/new", params).await?;
     }
     let sid = text(&session["sessionId"])?;
+    client.session_id = Some(sid.to_owned());
     let mut options = session["configOptions"].clone();
     let wire = if t.kind == "agy" {
         model.into()

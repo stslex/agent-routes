@@ -621,6 +621,25 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
 
     @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
     def test_isolated_worker(self):
+        home = Path(self.env["HOME"])
+        shadow = home / "shadow"
+        shadow.mkdir()
+        (shadow / "codex").write_text("non-executable")
+        self.env["PATH"] = str(shadow) + ":" + self.env["PATH"]
+        fake = home / "codex"
+        fake.write_text(
+            fake.read_text().replace(
+                "set -eu",
+                """set -eu
+[[ -e .agent-routes.diff ]]
+rm .agent-routes.diff
+if [[ "$OSTYPE" == linux* ]]; then
+    command -v mv >/dev/null
+    if mv "$HOME/.codex" "$HOME/moved" 2>/dev/null; then exit 42; fi
+    : > "$HOME/.codex/cache"
+fi""",
+            )
+        )
         self.cli("init")
         a = Peer(self)
         for only in (True, False):
@@ -634,6 +653,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
             req = {
                 "invocation_id": inv["invocation_id"],
                 "phase": "implement",
+                "diff": True,
                 "files": ["file"],
                 "assignments": [
                     {
@@ -1773,6 +1793,11 @@ config="$HOME/.config/opencode/opencode.json"
 if (: > "$config") 2>/dev/null; then exit 42; fi
 if [[ "$OSTYPE" == linux* ]]; then
     [[ -S /model.sock && ! -e "$HOME/.codex/auth.json" ]]
+    command -v mv >/dev/null
+    for parent in "$HOME/.config/opencode" "$HOME/.config"; do
+        if mv "$parent" "$HOME/moved" 2>/dev/null; then exit 42; fi
+        : > "$parent/cache"
+    done
     # Only read the three unescaped string fields from the controlled fixture.
     get() { sed -nE 's/.*"'"${1##*.}"'"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$config"; }
 else
@@ -2348,14 +2373,21 @@ dir="$HOME/.hermes/profiles/work"
 [[ -f "$dir/skills/local.md" && ! -f "$dir/.env" && ! -f "$HOME/.codex/auth.json" ]]
 [[ "$ROUTE_KEY" != "SYNTHETIC_SECRET" ]]
 if (: > "$dir/config.yaml") 2>/dev/null; then exit 42; fi
+if [[ "$OSTYPE" == linux* ]]; then
+    command -v mv >/dev/null
+    for parent in "$dir" "$HOME/.hermes/profiles" "$HOME/.hermes"; do
+        if mv "$parent" "$HOME/moved" 2>/dev/null; then exit 42; fi
+        : > "$parent/cache"
+    done
+fi
 read -r request
 echo '{"id":1,"result":{"protocolVersion":1}}'
 read -r request
 echo '{"id":2,"result":{"sessionId":"demo","models":{"currentModelId":"custom:offline-test"}}}'
 read -r request
 [[ "$request" == *"session/prompt"* ]]
-echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"local profile"}}}}'
-echo '{"method":"session/update","params":{"update":{"sessionUpdate":"usage_update","used":7,"size":128}}}'
+echo '{"method":"session/update","params":{"sessionId":"demo","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"local profile"}}}}'
+echo '{"method":"session/update","params":{"sessionId":"demo","update":{"sessionUpdate":"usage_update","used":7,"size":128}}}'
 echo '{"id":3,"result":{"stopReason":"end_turn"}}'
 """
         )
@@ -2465,10 +2497,13 @@ read -r request
                 + r"""
 read -r request
 [[ "$request" == *session/prompt* && "$request" == *demo* ]]
-echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"Inspecting"}}}}'
-echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call"}}}'
-echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"["}}}}'
-echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"]"}}}}'
+echo '{"method":"session/update","params":{"sessionId":"cold","update":{"sessionUpdate":"config_option_update","configOptions":[]}}}'
+echo '{"method":"session/update","params":{"sessionId":"cold","update":{"sessionUpdate":"usage_update","used":991}}}'
+echo '{"method":"session/update","params":{"sessionId":"demo","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"Inspecting"}}}}'
+echo '{"method":"session/update","params":{"sessionId":"demo","update":{"sessionUpdate":"tool_call"}}}'
+echo '{"method":"session/update","params":{"sessionId":"demo","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"["}}}}'
+echo '{"method":"session/update","params":{"sessionId":"cold","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"stale"}}}}'
+echo '{"method":"session/update","params":{"sessionId":"demo","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"]"}}}}'
 printf '{"id":%d,"result":{"stopReason":"end_turn"}}\n' "$id"
 """
             )
@@ -2489,6 +2524,7 @@ printf '{"id":%d,"result":{"stopReason":"end_turn"}}\n' "$id"
             result = peer.call("result", run_id=run, worker=1)
             self.assertTrue(result["structured"])
             self.assertEqual(result["report"], "[]")
+            self.assertNotIn("991", json.dumps(result.get("usage")))
 
 
 if __name__ == "__main__":

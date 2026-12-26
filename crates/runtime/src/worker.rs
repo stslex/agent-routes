@@ -92,8 +92,11 @@ async fn perform(p: &Plan, n: usize, deadline: tokio::time::Instant) -> Result<V
     }
     if req.phase == "implement" {
         if req.diff {
-            for path in [&src, &work] {
-                fs::remove_file(path.join(".agent-routes.diff"))?;
+            fs::remove_file(src.join(".agent-routes.diff"))?;
+            if let Err(e) = fs::remove_file(work.join(".agent-routes.diff"))
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(e.into());
             }
         }
         let patch = ws::finish(&src, &work, &a.paths)?;

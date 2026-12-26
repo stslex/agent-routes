@@ -1,7 +1,6 @@
 //! Only the explicit local CLI refresh runs the account RPC.
 use super::*;
 use std::time::Duration;
-use tokio::io::Lines;
 use tokio::process::ChildStdout;
 
 fn scope(auth: &Value) -> Result<String> {
@@ -80,14 +79,11 @@ pub fn cached(t: &Integration) -> Value {
     doc["account_ref"] = json!(&key[..12]);
     doc
 }
-async fn reply(lines: &mut Lines<BufReader<ChildStdout>>, id: i32) -> Result<Value> {
+async fn reply(lines: &mut BufReader<ChildStdout>, id: i32) -> Result<Value> {
     for _ in 0..100 {
-        let line = lines
-            .next_line()
+        let v = next_frame(lines, 1024 * 1024)
             .await?
             .context("missing app server reply")?;
-        ensure!(line.len() <= 1024 * 1024, "oversized account reply");
-        let v: Value = serde_json::from_str(&line)?;
         if v["id"] == id && v["method"].is_null() {
             ensure!(v["result"].is_object(), "unsupported account call");
             return Ok(v["result"].clone());
@@ -124,7 +120,7 @@ pub async fn refresh(t: &Integration) -> Result<Value> {
         .kill_on_drop(true)
         .spawn()?;
     let mut input = child.stdin.take().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut lines = BufReader::new(child.stdout.take().unwrap());
     let result=tokio::time::timeout(Duration::from_secs(20),async{
         input.write_all(b"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"agent-routes\",\"version\":\"1\"}}}\n").await?;
         reply(&mut lines,1).await?;

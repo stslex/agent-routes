@@ -7,13 +7,37 @@ use std::{
     process::Stdio,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
 };
 mod acp;
 mod antigravity;
 pub mod quota;
 mod relay;
+
+const FRAME_MAX: usize = 32 * 1024 * 1024 - 1;
+
+// Bound the read itself, including when a child never sends a delimiter or EOF.
+async fn next_frame(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    limit: usize,
+) -> Result<Option<Value>> {
+    let mut bytes = Vec::new();
+    if reader
+        .take(limit as u64 + 1)
+        .read_until(b'\n', &mut bytes)
+        .await?
+        == 0
+    {
+        return Ok(None);
+    }
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+    ensure!(bytes.len() <= limit, "oversized frame");
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
 fn text(v: &Value) -> Result<&str> {
     v.as_str()
         .filter(|s| !s.is_empty())
@@ -500,7 +524,7 @@ pub async fn execute(
     #[cfg(target_os = "macos")]
     let _group = ar_sandbox::ProcessGroup(child.id().context("missing guard PID")?);
     let mut stdin = child.stdin.take().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut lines = BufReader::new(child.stdout.take().unwrap());
     if matches!(t.kind.as_str(), "hermes" | "agy") {
         let output = acp::run(
             &mut stdin,
@@ -528,9 +552,7 @@ pub async fn execute(
         stdin.write_all(prompt.as_bytes()).await?;
         drop(stdin);
         let mut output = Output::default();
-        while let Some(line) = lines.next_line().await? {
-            ensure!(line.len() < 32 * 1024 * 1024, "oversized frame");
-            let frame: Value = serde_json::from_str(&line)?;
+        while let Some(frame) = next_frame(&mut lines, FRAME_MAX).await? {
             output.cli_event(&frame)?;
         }
         ensure!(!output.report.is_empty(), "empty result");
@@ -543,6 +565,26 @@ pub async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn framed_reads_stop_before_the_writer_closes() {
+        let mut reader = BufReader::new(&b"true\n{}\r\n1234"[..]);
+        for expected in [json!(true), json!({}), json!(1234)] {
+            assert_eq!(next_frame(&mut reader, 4).await.unwrap(), Some(expected));
+        }
+        assert!(next_frame(&mut reader, 4).await.unwrap().is_none());
+        let (mut writer, input) = tokio::io::duplex(64);
+        writer.write_all(b"12345").await.unwrap();
+        let mut reader = BufReader::new(input);
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            next_frame(&mut reader, 4),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(err.to_string(), "oversized frame");
+    }
 
     #[test]
     fn opencode_keeps_distinct_parts_and_a_clean_review_suffix() -> Result<()> {

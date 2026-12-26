@@ -9,10 +9,14 @@ use std::{
 pub fn which(name: &str) -> Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     ensure!(!name.contains('/'), "binary name required");
+    let executable = |p: &PathBuf| {
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
     let p = env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute())
         .map(|p| p.join(name))
-        .find(|p| p.is_file());
+        .find(executable);
     #[cfg(target_os = "macos")]
     let p = p.or_else(|| {
         if env::var_os("AGENT_ROUTES_PATH_ONLY").is_some() { return None; }
@@ -27,13 +31,9 @@ pub fn which(name: &str) -> Result<PathBuf> {
                 PathBuf::from("/Applications/Codex.app/Contents/Resources/codex"),
             ]);
         }
-        paths.into_iter().find(|p| p.is_file())
+        paths.into_iter().find(executable)
     });
-    p.filter(|p| {
-        p.metadata()
-            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
-    })
-    .with_context(|| format!("{name} unavailable"))
+    p.with_context(|| format!("{name} unavailable"))
 }
 pub struct Launch<'a> {
     pub home: &'a Path,
@@ -250,21 +250,25 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
     for (k, v) in l.env {
         c.args(["--setenv", &k, &v]);
     }
+    let mut mounts = Vec::new();
+    for &name in IMMUTABLE {
+        let file = l.home.join(name);
+        if file.try_exists()? {
+            mounts.push((file, name));
+        }
+    }
     if let Some(skills) = l.skills {
-        c.arg("--ro-bind")
-            .arg(skills)
-            .arg("/home/worker/.hermes/profiles/work/skills");
+        mounts.push((skills.to_owned(), ".hermes/profiles/work/skills"));
     }
     if let Some(keyring) = l.keyring {
-        let scope = ar_core::home().join(".config/antigravity/credential-user-scope");
+        let dest = ".config/antigravity/credential-user-scope";
+        let scope = ar_core::home().join(dest);
         if scope.try_exists()? {
             ensure!(
                 scope.is_file() && scope.canonicalize()? == scope,
                 "invalid Antigravity scope"
             );
-            c.arg("--ro-bind")
-                .arg(scope)
-                .arg("/home/worker/.config/antigravity/credential-user-scope");
+            mounts.push((scope, dest));
         }
         c.arg("--ro-bind").arg(keyring).args([
             "/keyring",
@@ -273,13 +277,25 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
             "unix:path=/keyring",
         ]);
     }
-    for name in IMMUTABLE {
-        let file = l.home.join(name);
-        if file.try_exists()? {
-            c.arg("--ro-bind")
-                .arg(file)
-                .arg(Path::new("/home/worker").join(name));
-        }
+    // A read-only file mount alone does not prevent renaming its parent.
+    // Bind ancestors in path order, keeping sibling files writable.
+    let mut parents = std::collections::BTreeSet::new();
+    for (_, name) in &mounts {
+        parents.extend(
+            Path::new(name)
+                .ancestors()
+                .skip(1)
+                .filter(|p| !p.as_os_str().is_empty()),
+        );
+    }
+    let worker_home = Path::new("/home/worker");
+    for parent in parents {
+        let source = l.home.join(parent);
+        ar_core::private(&source)?;
+        c.arg("--bind").arg(source).arg(worker_home.join(parent));
+    }
+    for (source, name) in mounts {
+        c.arg("--ro-bind").arg(source).arg(worker_home.join(name));
     }
     let exe = l.exe.canonicalize()?;
     // Single-file clients outside system paths get just their executable, never its parent.
