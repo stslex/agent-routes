@@ -95,7 +95,7 @@ Before rebuilding, use **Quit Agent Routes Demo** from the application menu. New
 
 Use **⌘F** in Activity, Routes, Workflows, Integrations or Usage to focus the visible search field. The shortcut is inactive in the workflow editor and Settings. Opening an integration loads its local model catalog automatically. Use the circular arrow to refresh. Account checks and sign-in still require a click. In an assignment, clear the model to let the lead choose again.
 
-In **Workflows**, select a workflow for its summary. **Edit** and **New** open the canvas. Click a node to open the inspector on the left. Click it again or click the background to return to workflow settings.
+In **Workflows**, select a workflow for its summary. Choose **Edit** or **Create → Workflow** to open the [canvas](MACOS.md#workflows). Click a node to open the inspector on the left. Click it again or click the background to return to workflow settings.
 
 - Drag a card to move it. Drag its lower **+** to the step that should run next. Select a connected step and use the cross on a line to remove a dependency. The inspector explains which other links would create a cycle.
 - Select a step to show its trash button. Use Delete while the node has focus, or click the trash button. Use the toolbar arrows or ⌘Z and ⇧⌘Z on the canvas to undo and redo. Editing text retains its own undo history.

@@ -37,9 +37,11 @@ Create commands with IDs made of lowercase letters, digits and hyphens, beginnin
 | --- | --- |
 | `$team Investigate the build` | A route with one or more participants. The lead selects a subset. |
 | `$review Check this diff` | A workflow containing a review step with a live route reference or direct assignments. |
-| `$triage Check the implementation and investigate gaps` | A multi-workflow listing `build`, `research` and `review`. The lead can start, revisit or repeat any allowed workflow during the task. |
+| `$triage Check the implementation and investigate gaps` | A [workflow set](MACOS.md#workflow-sets) containing `build`, `research` and `review`. The lead can start, revisit or repeat any allowed workflow during the task. |
 
-The examples assume you have created these IDs. A participant has a stable ID independent of the integration, position and display name. Duplicate a row to create a new occurrence. A Hermes profile supplies connection details and local skills. Repeated assignments can share an account and quota.
+The examples assume you have created these IDs. For `$review` or `$triage`, enable **Install command** before saving the workflow or set to make the shortcut available to compatible clients. In **Workflows**, choose **Create → Workflow set** on macOS or **New → Multi-workflow** on Linux.
+
+A participant has a stable ID independent of the integration, position and display name. Duplicate a row to create a new occurrence. A Hermes profile supplies connection details and local skills. Repeated assignments can share an account and quota.
 
 ## An example exchange
 

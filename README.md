@@ -1,8 +1,15 @@
 # Agent Routes
 
-Give your coding chat a team of workers or a workflow to run. The agent in your chat plans the work, compares results and integrates changes. Workers get filtered copies of your files. Use the desktop app to configure the team and follow its progress.
+Run a team of coding agents from your existing chat. Agent Routes connects your chat to local worker CLIs over MCP. The agent in the chat leads the work, compares results and integrates changes. Each worker gets a filtered copy of the files it needs.
 
-[Linux](docs/NIX.md) · [macOS](docs/MACOS.md) · [Upgrade from 0.x](docs/MIGRATION.md) · [MCP guide](docs/GUIDE.md) · [По-русски](docs/RU.md)
+[macOS](docs/MACOS.md) · [Linux](docs/NIX.md) · [Upgrade from 0.x](docs/MIGRATION.md) · [MCP guide](docs/GUIDE.md) · [По-русски](docs/RU.md)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/macos/en/activity-dark.png">
+  <img src="docs/screenshots/macos/en/activity-light.png" alt="Activity on macOS. The lead has resumed trip search and requested a second accessibility review. One worker has finished, one is running and one is queued.">
+</picture>
+
+*Activity on macOS with sample data. Select a step to see why the lead switched workflows, then select a worker to inspect its progress.*
 
 ## Connect your chat
 
@@ -21,11 +28,19 @@ Any compatible stdio client works without Codex or registration. [Optional clien
 
 ## Run your first team
 
-1. Install and sign in to the worker CLI you want to use. In **Integrations**, select that worker (for example, Hermes with its own profile) and save the connection.
-2. In **Routes**, create `team`, add the connection as a participant and save. You can add it again with a different role. Leave model or effort blank to let the chat agent choose.
+1. Install a worker CLI and sign in. In **Integrations**, create a connection, give it an ID such as `hermes`, select the client and save.
+2. In **Routes**, create a route with ID `team`, add the connection as a participant and save. You can give the same connection [different roles](docs/MACOS.md#routes). Leave model or effort blank to let the lead choose.
 3. In your chat, type `$team Investigate the intermittent build failure`. If the client cannot discover commands, ask it to call `routes_open` with `command_id` set to `team` and your task as the goal. The agent should supply its active model as `lead_model`.
-4. Open **Activity** to follow the run, inspect a result or stop a worker.
+4. Open **Activity** to follow the run, inspect a result or stop a queued or running worker.
 
-![Activity in the Linux client with synthetic data](docs/activity-light.png)
+## From a team to a workflow
+
+A **route** defines who can work on a task. A **workflow** adds steps, dependencies and acceptance criteria. For example, once the lead finishes planning, one worker can implement trip search while another writes tests. Review waits for both.
+
+![The macOS workflow editor shows implementation and tests branching from the plan and joining at review. The inspector shows the selected step’s outcome and acceptance criteria.](docs/screenshots/macos/en/workflow.png)
+
+A [workflow set](docs/MACOS.md#workflow-sets) lets you choose which workflows the lead may use. It can start an accessibility review midway through implementation, resume the original work and request another review after the fixes.
+
+[Explore the macOS app](docs/MACOS.md#routes) · [Inspect worker usage](docs/MACOS.md#usage) · [See the MCP calls](docs/GUIDE.md#switching-workflows-during-a-task)
 
 [Build and test from source](docs/DEVELOPMENT.md) · [Engine internals](docs/ENGINE.md)

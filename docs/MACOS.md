@@ -2,6 +2,8 @@
 
 Requires **Apple Silicon and macOS 26 or later**. Upgrading from 0.x? Read the [migration guide](MIGRATION.md) before replacing the old app.
 
+[Install](#install) · [Connect](#connect-your-chat) · [Routes](#routes) · [Workflows](#workflows) · [Workflow sets](#workflow-sets) · [Activity](#activity) · [Usage](#usage)
+
 ## Install
 
 1. In the newest [Agent Routes for macOS release](https://github.com/stslex/agent-routes/releases), choose **Download the DMG**. The filename ends in `-macos26-arm64.dmg`.
@@ -12,7 +14,7 @@ The app includes the MCP server. The ZIP is for automatic updates. You only need
 
 ## Connect your chat
 
-Set your MCP client to launch `agent-routes mcp` over **stdio**. In Agent Routes, open **Settings → MCP clients** and copy the executable path shown under **Custom client**. For the standard installation, use these values.
+Set your MCP client to launch `agent-routes mcp` over **stdio**. In Agent Routes, open **Settings → MCP clients** and copy the path under **Other client · executable and argument**. For the standard installation, use these values.
 
 | Field | Value |
 | --- | --- |
@@ -23,6 +25,54 @@ Keep the full path, including the space in the app name, in the executable field
 
 Install and sign in to the CLI for each worker you choose, then [run your first team](../README.md#run-your-first-team).
 
+## Routes
+
+The screenshots in this guide use fictional projects and sample data. Create your own IDs before using the example commands.
+
+In **Integrations**, create a connection for each client or profile. Open **Routes → Create**, enter an ID such as `team`, then use **+** under **Participants** to add a worker. Choose its integration and describe its specialty. Save the route and try `$team Review the changes to trip search` in your chat.
+
+![The team route on macOS has two participants. The UI reviewer focuses on accessibility and the test reviewer on test coverage.](screenshots/macos/en/routes.png)
+
+Use the same integration twice if you want two perspectives from one account. Each participant can have its own instructions, model and effort. Clear a model to let the lead choose again.
+
+## Workflows
+
+Select a workflow to see its summary. Choose **Edit** to open the graph, or **Create → Workflow** to start a new one. Select a step to edit its outcome, acceptance criteria and dependencies on the left. Click the step again or click the canvas to return to workflow settings.
+
+![Trip search on macOS. The selected implementation step depends on the plan. Implementation and tests can run in parallel before review.](screenshots/macos/en/workflow.png)
+
+- Drag the **+** below a step to its successor to create a dependency. Select a connected step and click the cross on the line to remove the link.
+- Drag a card to move it. Pinch or use the mouse wheel to zoom. Scroll with two fingers to pan. Use the controls at the bottom right to fit or arrange the graph.
+- Use **Validate** to check the graph. Enable **Install command** before saving if you want a chat shortcut such as `$android`.
+- Use ⌘Z to undo a step deletion. To restore a deleted workflow, route or integration, open the archive beside **Create** in that section. Restore any dependencies first.
+
+## Workflow sets
+
+Choose **Workflows → Create → Workflow set** and select the workflows the lead may use. In this example, `$release` gives the lead access to trip search and accessibility review. It can start a review while work is in progress, return to the original workflow and request a fresh review after the fixes.
+
+![Release preparation on macOS. Trip search and Accessibility review are both enabled for the lead.](screenshots/macos/en/set.png)
+
+The order in the list does not schedule the work. [See how the lead selects and resumes workflows over MCP](GUIDE.md#switching-workflows-during-a-task).
+
+## Activity
+
+Select a task, then a step in its history. **Resume android** returns to the original pass. **review · 2** starts another pass. Click a worker to inspect its status and any available result. You can stop a queued or running worker.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/macos/en/activity-dark.png">
+  <img src="screenshots/macos/en/activity-light.png" alt="The lead returns to trip search after an audit and requests a second review. Three workers are shown with their current states.">
+</picture>
+
+## Usage
+
+Choose **Today**, **7 days**, **30 days** or **All time**. The report counts worker calls by the local date each run started. It excludes the lead’s own work.
+
+![Usage on macOS. Of 77 worker calls, 14 reported partial data. The table shows input and output tokens for each command.](screenshots/macos/en/usage.png)
+
+Use the menu beside **Breakdown** to group by command, model, integration, workflow, step, participant, lead, provider, funding source or project. Expand a row to see its share of input and output tokens. ⌘F filters the rows without changing the totals.
+
+Check reporting coverage before comparing totals. A partial report can omit counters. Cache and context figures appear separately when reported. **Unavailable** means the engine has no cost estimate. It does not imply a free call.
+
 ## Updates and the menu bar
 
 Finish active workers before replacing the app. The updater selects the macOS 26 arm64 ZIP and verifies the asset URL, GitHub digest, bundle identifier, version, signature and any existing Developer ID requirement.
@@ -30,10 +80,6 @@ Finish active workers before replacing the app. The updater selects the macOS 26
 With **Settings → Appearance → Show in menu bar** enabled, ⌘Q, ⌘W and the red close button close just the window. Agent Routes leaves the Dock and app switcher. Activity monitoring continues in the menu bar. Click the status icon or open the app again to return to the same session. To exit completely, right-click the icon and choose **Quit**, or use **Quit Agent Routes** in the application menu. With the icon disabled, ⌘Q and closing the last window quit the app.
 
 Unsaved drafts survive a window close in menu bar mode and a local engine restart. An interrupted save is never sent twice. After an uncertain reply, inspect the saved catalog before retrying. Reset discards a draft. Explicit Quit asks about unsaved edits.
-
-## Usage
-
-Open **Usage** for token counts, reporting coverage and an API estimate when available. Choose a period, select a grouping and expand any row to inspect the counters. ⌘F filters the current breakdown without changing the overall totals. Date filters use the local start of the day the run began. The report excludes lead agents and the in-memory Demo animation. Missing counters or prices are unknown, even when other workers reported usage.
 
 ## If a worker fails to start
 
