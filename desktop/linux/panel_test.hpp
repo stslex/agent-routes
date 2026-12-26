@@ -1,7 +1,10 @@
-// Only compiled into the offscreen fixture driver.
+// Only compiled into the Qt fixture driver.
 #pragma once
 
+#include <algorithm>
+#include <QInputMethodEvent>
 #include <QQuickItem>
+#include <QSignalSpy>
 #include <QTest>
 
 static QQuickItem *visibleItem(QQuickItem *root, const QString &name) {
@@ -23,7 +26,7 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         auto win = qml.newQObject(window);
         auto result = script.call({win, win.property("fixturePage"), qml.newQObject(control)});
         if (result.isError() || !result.toBool()) {
-            qWarning() << "Panel test" << page << body << result.toString();
+            fprintf(stderr, "Panel test %d: %s (%s)\n", page, qPrintable(body), qPrintable(result.toString()));
             return false;
         }
         return true;
@@ -44,8 +47,52 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         }
         return true;
     };
-    if (page == 0)
-        return check(R"JS(
+    auto click = [&](const QString &name) {
+        auto *control = item(name);
+        if (!control) return false;
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          control->mapToScene(control->boundingRect().center()).toPoint());
+        return true;
+    };
+    auto replaceText = [&](const QString &name, const QString &value) {
+        auto *field = item(name);
+        if (!field) return false;
+        field->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        // A single replacement, without touching the user's clipboard on Wayland.
+        QInputMethodEvent input;
+        input.setCommitString(value);
+        QCoreApplication::sendEvent(field, &input);
+        return field->property("text").toString() == value;
+    };
+    if (page == 0) {
+        if (!click("agent-1") || !check("return control.text.includes('Verification')", item("agentName")))
+            return false;
+        if (!check("win.page = 3; return true") || !type("search", "zz-mac")
+            || !check("win.page = 0; return true")
+            || !check("return control.text.includes('Verification')", item("agentName"))) return false;
+        QTest::qWait(240);
+        QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+        if (!item("search") || !item("search")->hasActiveFocus()) return false;
+        // Open the log before the summary has read its second page.
+        if (!check("page.selected = win.runs[1].invocation_id; return true") || !click("openLog"))
+            return false;
+        if (!QTest::qWaitFor([&] {
+            return qml.newQObject(window).property("fixturePage").property("eventCount").toInt() == 201;
+        }, 1500) || !check(R"JS(
+            return page.events.length === 6 && page.events[0].data.message === "Result ready"
+                && page.pageStarts.length === 2
+        )JS")) return false;
+        if (!QTest::qWaitFor([&] { return item("nextLogPage") != nullptr; }, 1500)) return false;
+        QTest::qWait(100);
+        if (!click("nextLogPage") || !QTest::qWaitFor([&] {
+            auto *report = item("reportText");
+            return report && report->property("text").toString().contains("Result ready");
+        }, 1500)) return false;
+        window->grabWindow().save("log.png");
+        QTest::keyClick(window, Qt::Key_Escape);
+        if (!check("page.selected = ''; return true")) return false;
+        if (!check(R"JS(
             let runs = win.runs
             if (runs.length < 2) return false
             win.updateRuns(JSON.parse(JSON.stringify(runs)))
@@ -53,20 +100,97 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
             page.events = [{time:1700000000000,worker:1,data:{state:"completed",message:"previous"}}]
             page.selected = runs[1].invocation_id
             if (page.events.length || page.eventsRun !== runs[1].run_id) return false
-            win.search = "no matching fixture"
+            win.filter = {page:0, text:"no matching fixture"}
             if (page.eventsRun || page.events.length) return false
-            win.search = ""
+            win.filter = {page:0, text:""}
             page.selected = ""
             page.leader = runs[0].host
             page.status = runs[0].state
             win.runs = [Object.assign({}, runs[0], {host:"Different", state:"running"})]
             let ok = !page.leader && !page.status && page.groups.length === 1
-            win.runs = runs
+            win.runs = runs.map((r, i) => Object.assign({}, r, {
+                invocation_id: runs[0].invocation_id, invocation_index: 3 - i,
+                workflow_call_id: i === 1 ? "other" : "first", workflow: "review", step:"step-" + i
+            }))
+            if (page.groups.length !== 1 || !page.isReturn(2) || page.steps[0].run_id !== runs[2].run_id) return false
+            page.selectedRun = runs[1].run_id
+            if (page.eventsRun !== runs[1].run_id || page.run.step !== "step-1") return false
             return ok
-        )JS");
+        )JS")) return false;
+        QTest::qWait(35);
+        if (!check("return control.activeStep && control.background.selected", item("runStep-1"))
+            || !check("win.runs = JSON.parse(win.lastRuns); return true")) return false;
+        // A live update keeps the chosen worker, but a different run resets it.
+        if (!check(R"JS(
+            const rows = JSON.parse(win.lastRuns)
+            rows[0].state = "running"
+            rows[0].finished = false
+            rows[0].workers[0].state = "running"
+            rows[0].workers[1].state = "queued"
+            win.runs = rows
+            return page.run.state === "running"
+        )JS")) return false;
+        QTest::qWait(70);
+        window->grabWindow().save("running.png");
+        auto *stop = item("stopWorker");
+        if (!stop) return false;
+        auto *bridge = qml.rootContext()->contextProperty("native").value<QObject *>();
+        QSignalSpy replies(bridge, SIGNAL(reply(QString,QVariant,QString)));
+        auto stopped = [&] {
+            return std::count_if(replies.cbegin(), replies.cend(), [](const auto &row) {
+                return row[0].toString() == "stop";
+            });
+        };
+        stop->forceActiveFocus();
+        QTest::keyPress(window, Qt::Key_Space);
+        if (!check(R"JS(
+            const rows = JSON.parse(JSON.stringify(win.runs))
+            rows[1].state = "running"
+            rows[1].finished = false
+            rows[1].workers[0].state = "running"
+            win.runs = [rows[1],rows[0]]
+            return control.pressed && control.pressedJob !== control.currentJob
+        )JS", stop)) return false;
+        QTest::keyRelease(window, Qt::Key_Space);
+        // A fresh click must reach the engine, but the stale one must not.
+        QTest::keyClick(window, Qt::Key_Space);
+        if (!QTest::qWaitFor([&] { return stopped() > 0; }, 1200)) return false;
+        QTest::qWait(60);
+        if (stopped() != 1) return false;
+        return check("win.runs = JSON.parse(win.lastRuns); return true");
+    }
     if (page == 4) {
+        if (!check(R"JS(
+            if (!page.report || page.failure || page.report.runs !== 3 ||
+                page.total.input !== 18000 || page.total.output !== 1800 ||
+                page.report.partial_workers !== 2 || page.report.estimated_api_usd != null ||
+                page.total.extra.length !== 2 || page.rows[0].name !== "docs") return false
+            page.dimension = 1
+            win.filter = {page:4, text:"model 1"}
+            let ok = page.filtered.length === 1 && page.filtered[0].counts.input === 6000
+            win.filter = {page:4, text:""}
+            page.expanded = "Model 1"
+            return ok
+        )JS")) return false;
+        QTest::qWait(60);
+        window->grabWindow().save("breakdown.png");
+        if (!check("page.period = 7; return page.expanded === null && page.loading")) return false;
+        if (!QTest::qWaitFor([&] {
+            return !qml.newQObject(window).property("fixturePage").property("loading").toBool();
+        }, 1500)) return false;
+        return check("return !page.failure && page.report.workers === 0 && !page.rows.length");
+    }
+    if (page == 5) {
+        if (!check("page.section = 'appearance'; return true")) return false;
         auto *tray = item("traySwitch");
+        if (!check("page.section = 'commands'; return true")) return false;
         auto *spin = item("timeoutSpin");
+        QTest::qWait(40);
+        window->grabWindow().save("commands.png");
+        if (!check("page.section = 'clients'; return true")) return false;
+        QTest::qWait(40);
+        window->grabWindow().save("clients.png");
+        if (!check("page.section = 'commands'; return true")) return false;
         return tray && spin && check(R"JS(
             control.checked = !win.cfg.tray
             page.finish()
@@ -81,10 +205,12 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
             return true
         )JS", spin);
     }
-    if (page == 5) {
+    if (page == 6) {
         // The real preferences reply has arrived. A later catalog reload must
         // still update both controls, without submitting another write.
+        if (!check("page.section = 'appearance'; return true")) return false;
         auto *tray = item("traySwitch");
+        if (!check("page.section = 'commands'; return true")) return false;
         auto *spin = item("timeoutSpin");
         return tray && spin && check(R"JS(
             if (!page.ready || control.value !== 17) return false
@@ -92,18 +218,214 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
             return control.value === 23
         )JS", spin) && check("return control.checked && control.enabled && page.ready", tray);
     }
-    if (page == 3)
-        return check("page.edit('zz-mac'); return page.draft.codex_login && !page.dirty")
-            && item("loginWarning");
+    if (page == 3) {
+        auto saved = [&](const QString &key) {
+            return QTest::qWaitFor([&] {
+                auto editor = qml.newQObject(window).property("fixturePage");
+                return !editor.property("saving").toBool() && editor.property("original").toString() == key;
+            }, 2000);
+        };
+        auto restore = [&](const QString &key) {
+            if (!click("archive-targets")) return false;
+            auto button = "restore-" + key;
+            if (!QTest::qWaitFor([&] { return item(button) != nullptr; }, 1500)) return false;
+            QTest::qWait(100);
+            if (key == "spare") window->grabWindow().save("archive.png");
+            return click(button) && saved(key);
+        };
+        if (!check("page.edit('zz-mac'); return page.draft.codex_login && !page.dirty")
+            || !item("loginWarning") || !restore("spare")) return false;
+        if (!type("search", "spare") || !click("createEntry") || !type("entryID", "lab")
+            || !type("entryName", "local lab")) return false;
+        auto *kind = item("connectionKind");
+        if (!kind) return false;
+        kind->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Down);
+        if (!type("connectionProfile", "science") || !check(R"JS(
+            return page.draft.kind === "hermes" && page.draft.profile === "science"
+        )JS")) return false;
+        if (!check(R"JS(
+            page.change("proxy", "temporary")
+            const serial = control.serial
+            control.busy = true
+            page.undoChange()
+            return !control.busy && control.serial !== serial && page.draft.proxy !== "temporary"
+        )JS", item("integrationEditor"))) return false;
+        QTest::qWait(40);
+        if (!click("saveEntry") || !saved("lab") || !check(R"JS(
+            return page.items.some(row => row.key === page.original) && page.draft.name === "local lab"
+        )JS")) return false;
+        if (!type("entryID", "renamed-lab")) return false;
+        QTest::qWait(40);
+        if (!click("saveEntry") || !saved("renamed-lab") || !type("entryName", "unsaved")) return false;
+        QTest::qWait(40);
+        if (!click("library-spare")) return false;
+        QTest::qWait(80);
+        if (!click("cancelDialog") || !check("return page.draft.name === 'unsaved' && page.dirty")) return false;
+        if (!click("deleteEntry")) return false;
+        QTest::qWait(80);
+        window->grabWindow().save("delete.png");
+        if (!click("confirmDialog") || !saved("spare") || !restore("renamed-lab")) return false;
+        // Keep drafts in two other tabs, including both undo and redo history.
+        // Only the integration ID should follow our own successful rename.
+        if (!check(R"JS(
+            if (page.dirty || page.draft.profile !== "science" || page.draft.name !== "local lab") return false
+            win.page = 1
+            const route = win.fixturePage
+            route.change("name", "test")
+            route.change("name", "undo me")
+            route.undoChange()
+            win.page = 2
+            const workflows = win.fixturePage
+            workflows.edit("review")
+            workflows.change("name", "test")
+            workflows.form.choose(0)
+            workflows.form.update("routes", ["team"])
+            win.page = 3
+            page.edit("test")
+            page.changeKey("new-test")
+            page.send(false)
+            return page.saving
+        )JS") || !saved("new-test")) return false;
+        if (!check(R"JS(
+            win.page = 1
+            const route = win.fixturePage
+            route.undoChange()
+            if (route.dirty || route.draft.participants[0].integration !== "new-test") return false
+            route.redoChange()
+            route.redoChange()
+            if (route.draft.name !== "undo me" || route.draft.participants[0].integration !== "new-test") return false
+            route.undoChange()
+            if (route.draft.name !== "test" || route.revision !== win.revision) return false
+            route.changeKey("other-team")
+            route.send(false)
+            return route.saving
+        )JS") || !saved("other-team")) return false;
+        if (!check(R"JS(
+            win.page = 2
+            const workflows = win.fixturePage
+            const step = workflows.form.node
+            if (workflows.draft.name !== "test" || workflows.revision !== win.revision ||
+                step.participants[0].integration !== "new-test" || step.routes.join() !== "other-team") return false
+            workflows.send(false)
+            return workflows.saving
+        )JS") || !saved("review")) return false;
+        return check("win.page = 3; return true");
+    }
     if (page != 1 && page != 2)
         return true;
 
     if (page == 2) {
+        if (item("step-0") || !click("editWorkflow")) return false;
+        QTest::qWait(100);
+        window->grabWindow().save("workflow-editor.png");
+        if (!check(R"JS(
+            page.form.put("nodes", Array.from({length:40}, (_, i) => ({
+                id:"step-" + i, phase:"review", requires: i ? ["step-" + (i - 1)] : []
+            })))
+            return true
+        )JS") || !click("fitWorkflow")) return false;
+        QTest::qWait(60);
+        auto *canvas = item("graphCanvas");
+        auto *first = item("step-0"), *last = item("step-39");
+        if (!canvas || !first || !last
+            || !canvas->boundingRect().contains(first->mapRectToItem(canvas, first->boundingRect()))
+            || !canvas->boundingRect().adjusted(0, 0, 0, -54).contains(last->mapRectToItem(canvas, last->boundingRect())))
+            return false;
+        window->grabWindow().save("workflow-fit.png");
+        if (!click("step-20") || !check("return page.form.current === 20")
+            || item("unlink-19-20") || item("unlink-20-21") || !click("step-20")
+            || !check("return page.form.current === -1 && page.form.nodes[20].requires[0] === 'step-19'"))
+            return false;
+        if (!click("step-20") || !click("resetZoom")) return false;
+        QTest::qWait(60);
+        auto *middle = item("step-20");
+        if (!middle || !canvas->boundingRect().adjusted(0, 0, 0, -54)
+                .contains(middle->mapRectToItem(canvas, middle->boundingRect()))
+            || !item("unlink-19-20") || !item("unlink-20-21")) return false;
+        if (!check("page.reset(page.original); control.resetView(0); return true", canvas)) return false;
+        if (!check(R"JS(
+            const flow = page.form
+            flow.put("nodes", [{id:"dupe"}, {id:"dupe"}, {id:"third", phase:"investigate"}])
+            flow.choose(2)
+            flow.link(1,2)
+            return !flow.canLink(1,2) && !flow.canLink(2,1) && !flow.node.requires?.length
+        )JS") || !check("return !control.enabled", item("requires-dupe"))) return false;
+        if (!check(R"JS(
+            const flow = page.form
+            flow.put("nodes", [
+                {id:"dupe", phase:"investigate"}, {id:"dupe", phase:"investigate"},
+                {id:"", phase:"review", requires:["dupe"], reviews:"dupe"}
+            ])
+            page.change("layout", {dupe:[17,12]})
+            flow.choose(1)
+            return flow.pos(0).join() !== flow.pos(1).join()
+        )JS") || !type("stepID", "second")) return false;
+        QTest::keyClick(window, Qt::Key_Return);
+        if (!check(R"JS(
+            const flow = page.form
+            if (flow.nodes.map(n => n.id).join() !== "dupe,second," || control.currentText !== "second"
+                || flow.nodes[2].reviews !== "dupe" || flow.nodes[2].requires.join() !== "dupe") return false
+            return flow.choose(2)
+        )JS", item("stepSelector")) || !type("stepID", "third")) return false;
+        QTest::keyClick(window, Qt::Key_Return);
+        if (!check(R"JS(
+            if (control.currentText !== "third" || page.form.node.id !== "third" || !page.form.canLink(1,2)) return false
+            page.undoChange()
+            page.form.removeCurrent()
+            if (page.form.nodes.length !== 2) return false
+            page.reset(page.original)
+            return true
+        )JS", item("stepSelector"))) return false;
+        if (!check(R"JS(
+            page.change("layout", {check:[-163,12], follow:[17,-70]})
+            const layout = page.submission().layout
+            return page.draft.layout.check[0] === -163 && layout.check.join() === "0,82"
+                && layout.follow.join() === "180,0" && control.edges[0].horizontal
+        )JS", item("graphCanvas"))) return false;
+        QTest::qWait(50);
+        window->grabWindow().save("workflow-negative.png");
+        if (!check(R"JS(
+            const flow = page.form
+            page.undoChange()
+            flow.add()
+            flow.link(1,2)
+            flow.link(0,2)
+            const edge = control.edges.find(e => e.from === 0 && e.to === 2)
+            const other = flow.pos(1)
+            return edge.lane !== null && (edge.handle[0] > other[0] + 136 || edge.handle[0] < other[0])
+        )JS", item("graphCanvas"))) return false;
+        QTest::qWait(50);
+        window->grabWindow().save("workflow-bypass.png");
+        if (!click("unlink-0-2") || !check(R"JS(
+            if (page.form.nodes[2].requires.join() !== "follow") return false
+            page.reset(page.original)
+            return page.form.choose(1)
+        )JS")) return false;
+        auto *dependency = item("requires-check");
+        if (!dependency) return false;
+        dependency->forceActiveFocus();
+        for (bool included : {false, true}) {
+            QTest::keyClick(window, Qt::Key_Space);
+            if (item("requires-check") != dependency || !dependency->hasActiveFocus()
+                || dependency->property("checked").toBool() != included || !check(R"JS(
+                    return page.form.node.requires.includes("check") === control.checked && !page.form.node.reviews
+                )JS", dependency)) return false;
+        }
+        if (!check("page.reset(page.original); return true")) return false;
+        QTest::qWait(50);
         auto *step = item("step-0");
         if (!step) {
             qWarning() << "Missing graph step";
             return false;
         }
+        if (!click("step-0") || !check("return page.form.current === 0 && page.form.cycles.join() === 'follow'")
+            || item("requires-follow") || !item("showCycles")
+            || !click("unlink-0-1") || !check(R"JS(
+                if (page.form.nodes[1].requires.length || page.form.nodes[1].reviews || page.form.cycles.length) return false
+                page.undoChange()
+                return page.form.nodes[1].reviews === 'check'
+            )JS")) return false;
         auto before = step->position();
         auto start = step->mapToScene({40, 20}).toPoint();
         auto end = start + QPoint(40, 25);
@@ -112,9 +434,16 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, end);
         if (step->position() == before || !check(R"JS(
             let flow = page.form
+            if (flow.canLink(1,0) || flow.canLink(0,1)) return false
             if (page.undo.length !== 1 || flow.pos(0)[0] !== control.x) return false
             page.undoChange()
-            if (flow.pos(0)[0] !== control.x || flow.pos(0)[1] !== control.y) return false
+            return flow.pos(0)[0] === control.x && flow.pos(0)[1] === control.y
+        )JS", step) || step->position() != before) {
+            qWarning() << "Drag or undo failed" << start << before << step->position();
+            return false;
+        }
+        if (!check(R"JS(
+            const flow = page.form
             let variant = Object.assign({}, flow.graph, {description:"variant"})
             page.change("variants", [variant])
             let snapshot = JSON.stringify(page.draft)
@@ -123,20 +452,28 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
             page.undoChange()
             if (JSON.stringify(page.draft) !== snapshot) return false
             page.reset(page.original)
+            flow.add()
+            if (flow.current !== 2 || !flow.canLink(1,2)) return false
+            flow.link(1,2)
+            if (flow.node.requires.join(",") !== "follow" || flow.canLink(2,0)) return false
+            page.reset(page.original)
             return true
-        )JS", step) || step->position() != before) {
-            qWarning() << "Drag or undo failed" << start << before << step->position();
-            return false;
-        }
+        )JS")) return false;
         if (!check(R"JS(
             page.key = "renamed"
             page.change("graph", {kind:"multi", nodes:[], workflows:[]})
             return page.form.allowedWorkflows.join(",") === "sibling"
         )JS"))
             return false;
+        QTest::qWait(60);
+        window->grabWindow().save("workflow-set.png");
         auto *choice = item("workflow-sibling");
         if (!choice)
             return false;
+        if (!check(R"JS(
+            const alias = page.descriptor("team", {conflict_name:"workflow-team"})
+            return alias.subtitle === "$workflow-team · ID team" && control.commandLabel === "$sibling"
+        )JS", choice)) return false;
         choice->forceActiveFocus();
         for (bool selected : {true, false}) {
             QTest::keyClick(window, Qt::Key_Space);
@@ -164,11 +501,95 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
             page.refresh()
             if (page.revision !== win.revision || page.migrationPending) return false
             page.reset(saved)
+            page.form.current = 0
             return true
         )JS"))
             return false;
     }
 
+    if (page == 2) {
+        QTest::qWait(60);
+        window->grabWindow().save("workflow-step.png");
+        auto *inspector = item("stepInspector");
+        auto *outcome = item("stepOutcome");
+        if (!inspector || !outcome || !replaceText("stepOutcome", QString("Long outcome\n").repeated(30)))
+            return false;
+        QTest::keyClick(window, Qt::Key_X);
+        QTest::qWait(80);
+        auto cursor = outcome->mapRectToItem(inspector, outcome->property("cursorRectangle").toRectF());
+        if (cursor.top() < 0 || cursor.bottom() > inspector->height()
+            || !check("return page.form.node.outcome.endsWith('x')") || !replaceText("stepOutcome", "Inspect"))
+            return false;
+    }
+    if (page == 1) {
+        if (!check(R"JS(
+            const original = page.key
+            page.change("name", "Temporary")
+            page.change("name", page.saved.name)
+            if (page.dirty) return false
+            page.changeKey("other")
+            page.undoChange()
+            if (page.key !== original || page.dirty) return false
+            page.redoChange()
+            if (page.key !== "other" || !page.dirty) return false
+            // A preferences reply removes the tray while this draft is hidden.
+            win.hide()
+            win.trayAvailable = false
+            win.quitIfUnreachable()
+            return true
+        )JS") || !QTest::qWaitFor([&] { return window->isVisible(); }, 1200)) return false;
+        if (!check("win.requestQuit(); return page.dirty && page.key === 'other'")) return false;
+        QTest::qWait(100);
+        window->grabWindow().save("quit.png");
+        if (!click("cancelDialog") || !check(R"JS(
+            if (!page.dirty || page.key !== "other") return false
+            page.undoChange()
+            return !page.dirty
+        )JS")) return false;
+        if (!type("calls-input", "4294967296")) return false;
+        if (!check("control.forceActiveFocus(); page.send(false); return !page.saving", item("entryID"))
+            || !check("return !control.enabled && page.draft.calls === '4294967296'", item("saveEntry")))
+            return false;
+        if (!replaceText("calls-input", "4294967295") || !check("return control.enabled", item("saveEntry"))
+            || !replaceText("calls-input", "4294967296") || !check("return !control.enabled", item("saveEntry"))
+            || !replaceText("calls-input", "1,000") || !check("return !control.enabled", item("saveEntry")))
+            return false;
+        if (!type("calls-input", "4294967295") || !check(R"JS(
+            return control.enabled && page.draft.calls === 4294967295
+        )JS", item("saveEntry"))) return false;
+        if (!check("page.change('groups', {review:1}); control.click(); return true", item("groupLimits"))
+            || !type("limit-review-input", "0") || !check("return !control.enabled", item("saveEntry"))
+            || !type("limit-review-input", "2") || !check("return control.enabled", item("saveEntry")))
+            return false;
+    }
+    if (!QTest::qWaitFor([&] { return item("participantModels") != nullptr; }, 1200)) return false;
+    if (!check(R"JS(
+        const team = control
+        if (team.options.models.join() !== "fixture") return false
+        team.updateFields({model:"fixture", phase_effort:{review:"xhigh"}})
+        if (team.available.join() !== "low,high" || team.unavailablePhases.join() !== "review") return false
+        team.updateFields({phases:["implement"], levels:["medium"]})
+        if (team.unavailablePhases.join() !== "implement") return false
+        page.undoChange()
+        page.undoChange()
+        return !team.unavailablePhases.length && (win.page === 1 || !page.dirty)
+    )JS", item("participants"))) return false;
+    if (page == 2) {
+        if (!check(R"JS(
+            const flow = page.form
+            flow.keepVariant(page.draft.variants[1])
+            page.undoChange()
+            page.redoChange()
+            flow.choose(0)
+            const graph = page.submission().graph
+            const name = graph.nodes[0].participants[0].group
+            return name === " review " && graph.groups[name] === 1
+        )JS")) return false;
+    } else {
+        if (!check("control.click(); return true", item("participantAdvanced"))
+            || !type("participantGroup", " review ")
+            || !check("return page.submission().participants[0].group === 'review'")) return false;
+    }
     auto *effort = item("effortChoice");
     if (!effort || !check(R"JS(
         const team = control
@@ -197,16 +618,39 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         return true
     )JS", item("participants")))
         return false;
+    if (!check("return control.currentIndex === 98", item("participantSelector"))) return false;
     if (page == 2) {
-        if (!type("readPaths", "a, b,") || !type("writePaths", " c ")
+        if (!check("control.click(); return true", item("add-reads")) || !type("reads-0", "src/file,name.swift")
+            || !check("control.click(); return true", item("add-reads")) || !type("reads-1", " src/file name.swift ")
+            || !check("control.click(); return true", item("add-reads")) || !type("reads-2", " src/a")
+            || !check("control.click(); return true", item("add-writes")) || !type("writes-1", " c,d ")
             || !check(R"JS(
                 let step = page.form.normalizedGraph().nodes[0]
-                return step.reads.join("/") === "a/b" && step.writes.join("/") === "c"
+                return step.reads.join("|") === "src/file,name.swift|src/file name.swift|src/a" && step.writes.join("|") === " src/app |c,d"
             )JS") || !type("stepID", "follow")
             || !check("return !page.validID && !page.form.commitID() && page.form.node.id === 'check'")
             || !type("stepID", "renamed") || !check("return page.validID && !!page.rename"))
             return false;
     }
     // Send while the text editor still owns keyboard focus.
-    return check("page.send(false); return page.saving");
+    if (!check("page.send(false); return page.saving")) return false;
+    if (page == 1) return true;
+    auto savedWorkflow = [&](const QString &key) {
+        return QTest::qWaitFor([&] {
+            auto editor = qml.newQObject(window).property("fixturePage");
+            return !editor.property("saving").toBool() && !editor.property("editingWorkflow").toBool()
+                && editor.property("original").toString() == key;
+        }, 2000);
+    };
+    if (!savedWorkflow("review") || !click("createEntry")) return false;
+    QTest::qWait(100);
+    window->grabWindow().save("workflow-menu.png");
+    if (!click("createSet")) return false;
+    QTest::qWait(100);
+    window->grabWindow().save("workflow-new-set.png");
+    if (!check("return page.editingWorkflow && page.form.multi")
+        || !type("entryID", "demo") || !type("entryName", "Demo")) return false;
+    QTest::qWait(80);
+    return click("workflow-review") && check("return page.draft.graph.workflows.join() === 'review'")
+        && click("saveEntry") && savedWorkflow("demo");
 }

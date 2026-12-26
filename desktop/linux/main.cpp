@@ -15,6 +15,7 @@
 #include <QQuickWindow>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QStyle>
 #include <QSystemTrayIcon>
 #include <QTimer>
 #include <QUuid>
@@ -24,6 +25,7 @@
 
 class Bridge : public QObject {
     Q_OBJECT
+    Q_PROPERTY(bool animations READ animations CONSTANT)
     QProcess engine;
     QTimer watchdog;
     QHash<int, QString> pending;
@@ -47,6 +49,7 @@ class Bridge : public QObject {
                           QSettings::IniFormat};
 
   public:
+    bool animations() const { return QApplication::style()->styleHint(QStyle::SH_Widget_Animate); }
     QSystemTrayIcon tray;
     QMenu menu;
     explicit Bridge(QObject *parent) : QObject(parent) {
@@ -227,7 +230,12 @@ int main(int argc, char **argv) {
         window->requestActivate();
     };
     bridge.menu.addAction("Agent Routes", &app, show);
-    bridge.menu.addAction("Quit", &app, &QApplication::quit);
+    auto quit = bridge.menu.addAction("Quit", &app, [window] {
+        QMetaObject::invokeMethod(window, "requestQuit");
+    });
+    QObject::connect(&bridge.menu, &QMenu::aboutToShow, quit, [window, quit] {
+        quit->setText(window->property("ru").toBool() ? QString::fromUtf8("Выйти") : "Quit");
+    });
     QObject::connect(&bridge.tray, &QSystemTrayIcon::activated, &app, [&](auto why) {
         if (why == QSystemTrayIcon::Trigger)
             show();
@@ -252,11 +260,17 @@ int main(int argc, char **argv) {
 #endif
     app.setQuitOnLastWindowClosed(false);
 #ifdef AR_PANEL_TEST
+    if (qEnvironmentVariableIsSet("AR_COMPACT"))
+        window->resize(window->minimumSize());
     QTimer smoke;
+    smoke.setSingleShot(true);
+    smoke.setInterval(650);
     int tab = -1;
     QObject::connect(&smoke, &QTimer::timeout, &app, [&] {
-        if (!window->property("loaded").toBool())
+        if (!window->property("loaded").toBool()) {
+            smoke.start();
             return;
+        }
         if (!window->property("error").toString().isEmpty() &&
             window->property("error").toString() != "Saved" &&
             window->property("error").toString() != QString::fromUtf8("Сохранено")) {
@@ -264,23 +278,36 @@ int main(int argc, char **argv) {
             app.exit(3);
             return;
         }
-        if (tab == 5) {
+        if (tab == 6) {
             if (qml.newQObject(window).property("cfg").property("timeout_minutes").toInt() == 17)
                 app.exit(exercisePanel(qml, window, tab) ? 0 : 4);
+            else
+                smoke.start();
             return;
         }
-        if (tab >= 0)
+        if (tab >= 0) {
+            window->setProperty("error", "");
             window->grabWindow().save(QString("tab-%1.png").arg(tab));
+        }
         if (tab >= 0 && !exercisePanel(qml, window, tab)) {
             app.exit(4);
             return;
         }
-        if (++tab == 5)
+        // A test may spin the event loop while waiting for the engine. Let
+        // the next section settle for its own full interval before capture.
+        smoke.start();
+        if (++tab == 6)
             return;
-        window->setProperty("page", tab);
+        if (tab > 0) {
+            auto *button = visibleItem(window->contentItem(), QString("tab-%1").arg(tab));
+            if (!button) { app.exit(4); return; }
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                              button->mapToScene(button->boundingRect().center()).toPoint());
+            if (window->property("page").toInt() != tab) app.exit(4);
+        }
     });
-    smoke.start(400);
-    QTimer::singleShot(10000, &app, [&] { app.exit(5); });
+    smoke.start();
+    QTimer::singleShot(20000, &app, [&] { app.exit(5); });
 #endif
     return app.exec();
 }

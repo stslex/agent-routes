@@ -37,7 +37,18 @@ cmake --build build/linux
 AGENT_ROUTES_BIN="$PWD/target/debug/agent-routes" build/linux/agent-routes-panel
 ~~~
 
-The flake checks exercise the installed CLI in a disposable home and run a test-only Qt build with one hundred assignments in each editor. The panel test visits all five tabs in English with the light theme and Russian with the dark theme. It enters model names, paths and a step ID via keyboard events, saves with focus still in the field and verifies both saved catalogs after reordering. The test also drags a step, checks undo and variant selection, and removes active filter values during a refresh. QML diagnostics fail the test.
+The flake checks exercise the installed CLI in a disposable home and run a test-only Qt build with one hundred assignments in each editor. The panel test visits all six sections in English with the light theme and Russian with the dark theme. It repeats the Russian run at 800 × 540. QML diagnostics fail the test.
+
+The test enters model names, paths and a step ID via keyboard events, saves with focus still in the field and verifies both saved catalogs after reordering. It checks paths containing commas and spaces, numeric limits, incompatible effort settings and a draft hidden while the tray is disabled. Graph tests cover negative coordinates, connections around intermediate steps, undo and variant selection. Other checks exercise activity filters, agent selection, a 201-event log, expanded usage reports, archive recovery and keyboard search.
+
+To save screenshots with a local test build, run these commands from the development shell. Add `AR_COMPACT=1` to exercise the 800 × 540 layout. In a Wayland session, add `AR_WAYLAND=1` to display the test window with Qt’s default renderer. Both modes use a temporary profile.
+
+~~~sh
+cmake -S desktop/linux -B build/ui-test -G Ninja -DAR_PANEL_TEST=ON
+cmake --build build/ui-test
+mkdir -p build/shots
+AR_SHOTS="$PWD/build/shots" AR_THEME=dark AR_LANGUAGE=ru python3 -B tests/contracts/panel.py
+~~~
 
 The [Linux workflow](../.github/workflows/nix-flake.yml) runs on pull requests, pushes to main, manual dispatches and release tags. Publication requires a matching `nix-v*` tag. The workflow repeats the suite as an unprivileged user inside a disposable NixOS VM. This step starts real Bubblewrap sandboxes, uses the installed wrapper and checks the local model relay with fake clients. Run it on a KVM-capable Nix builder with `nix build --no-update-lock-file --no-link -L .#isolated-workers`.
 

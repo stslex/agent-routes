@@ -19,7 +19,9 @@ pkgs.testers.runNixOSTest {
     virtualisation.memorySize = 2048;
   };
   testScript = ''
+    from datetime import timedelta
+
     machine.wait_for_unit("multi-user.target")
-    print(machine.succeed("su - tester -c ${runSuite} 2>&1", timeout=240))
+    print(machine.succeed("su - tester -c ${runSuite} 2>&1", timeout=timedelta(minutes=4)))
   '';
 }

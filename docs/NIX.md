@@ -2,6 +2,11 @@
 
 Use **x86_64 Linux with Nix flakes enabled**. Upgrading from 0.x? Read the [migration guide](MIGRATION.md) before replacing the old version.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/linux/en/activity-dark.png">
+  <img src="screenshots/linux/en/activity-light.png" alt="Linux Activity view for a sample release. The second accessibility review is selected and three agents have finished.">
+</picture>
+
 ## Install and open
 
 Install the current version from `main` in your user profile and open the desktop app.
@@ -31,9 +36,16 @@ Workers need Bubblewrap with working user namespaces. Run `agent-routes doctor` 
 
 - **Hermes** uses a profile on Linux. For a connection imported with Codex login, choose **Use Hermes profile** and save. New Hermes connections using Codex login require macOS.
 - **Codex** workers also need a private writable directory on `/dev/shm`. The `codex_sandbox` check applies only to these workers.
+- **Antigravity** checks the system trust store and loads its model list over ACP. If the event log says the catalog was unavailable, Agent Routes stopped before sending a prompt. Check the connection and the command’s call limit before retrying.
 
 ## Desktop shortcuts
 
 `agent-routes tray` opens the background panel on desktops with a system tray. `agent-routes panel --routes` opens the route editor. `agent-routes bar --watch --details` prints activity for status-bar integrations.
+
+Press **Ctrl+F** to search the current list. In **Activity**, select a step and an agent to inspect the result. In **Usage**, choose a period and grouping, then expand a row for individual counters. Search filters the breakdown while the totals cover the entire period.
+
+Open **Workflows → Edit** to move steps or drag the plus below one step to its successor. Select a step to edit its properties or remove a link. Use **Ctrl+scroll** to zoom, **Ctrl+Z** to undo and **Ctrl+Shift+Z** to redo on the canvas. Choose **Create → Workflow set** to combine workflows. The archive button next to **Create** restores deleted entries.
+
+In the step inspector, use **Add path** for each file or folder. Paths are relative to the project root. A comma in a filename stays part of that path. Set a task or call limit to zero to remove it. To remove a group limit, click the minus button beside the group.
 
 [Build and test from source](DEVELOPMENT.md#linux)

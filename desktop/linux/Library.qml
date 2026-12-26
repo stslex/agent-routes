@@ -1,15 +1,61 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import "Draft.js" as Draft
 
 Item {
     id: lib
     required property var app
+    required property string search
     required property string group
     readonly property bool routes: group === "routes"
     readonly property bool graphs: group === "workflows"
     readonly property var entries: app.cfg[group]
-    readonly property var keys: Object.keys(entries).filter(k => (k + " " + entries[k].name).toLowerCase().includes(app.search))
+    property bool editingWorkflow: false
+    property bool newSet: false
+    property bool nextSet: false
+    property bool returning: false
+    property string selectAfterSave
+    readonly property bool validKey: /^[a-z][a-z0-9-]{0,39}$/.test(key)
+    readonly property var keys: Object.keys(entries).sort()
+    readonly property var items: keys.map(k => descriptor(k, entries[k])).filter(row =>
+        [row.key,row.title,row.subtitle].join(" ").toLowerCase().includes(search))
+    readonly property var current: descriptor(key, draft || {})
+    function descriptor(k, entry) {
+        let symbol = entry.kind, subtitle = app.client(symbol) + " · " + k;
+        if (routes || graphs) {
+            subtitle = entry.conflict_name ? "$" + entry.conflict_name + " · ID " + k : "$" + k;
+            if (graphs)
+                symbol = entry.graph?.kind === "multi" ? "workflows" : "workflow";
+            else if (entry.enabled === false) {
+                symbol = "interrupted";
+                subtitle += app.t(" · Off", " · Выкл.");
+            } else
+                symbol = (entry.participants?.length === 1 && app.cfg.targets[entry.participants[0].integration]?.kind) || "team";
+        } else if (symbol === "hermes" && (entry.codex_login || entry.profile))
+            subtitle = entry.codex_login ? app.t("Via Codex", "Через Codex") : app.t("Profile · ", "Профиль · ") + entry.profile;
+        else if (symbol === "agy")
+            subtitle = "Google";
+        return {key:k, title:entry.name || k, subtitle:subtitle, symbol:symbol || "targets"};
+    }
+    function select(k, multi = false, back = false) {
+        if (saving)
+            return;
+        nextKey = k;
+        nextSet = multi;
+        returning = back;
+        if (dirty)
+            discard.open();
+        else
+            loadNext();
+    }
+    function loadNext() {
+        newSet = nextSet;
+        reset(nextKey);
+        editingWorkflow = graphs && !nextKey && !returning;
+        if (editingWorkflow)
+            app.clearSearch();
+    }
     property string original: ""
     property string key: ""
     property var draft: null
@@ -17,26 +63,30 @@ Item {
     property string savedEntryJSON
     property bool migrationPending
     property bool saving: false
+    property bool renamingEntry: false
     enabled: app.loaded && !saving
-    property bool changed: false
+    property var saved: null
     property var rename: null
-    readonly property bool dirty: changed || rename !== null
+    readonly property string savedContent: JSON.stringify(saved)
+    readonly property bool dirty: key !== original || rename !== null
+        || (draft !== saved && JSON.stringify(draft) !== savedContent)
     readonly property bool validID: !rename || (/^[a-z][a-z0-9-]{0,39}$/.test(rename.text)
-        && draft.graph.nodes.some(n => n.id === rename.source) && !draft.graph.nodes.some(n => n.id === rename.text))
+        && draft.graph.nodes[rename.index]?.id === rename.source && !draft.graph.nodes.some(n => n.id === rename.text))
     readonly property var form: panelLoader.item
+    readonly property bool limitsValid: graphs ? !!form?.limitsValid : !routes || !!entryLoader.item?.limitsValid
     property string nextKey: ""
     property var undo: []
     property var redo: []
     property var kinds: ["codex", "hermes", "opencode", "zai", "agy"]
     function reset(k) {
         rename = null;
-        changed = false;
+        saved = draft;
+        key = original;
         edit(k);
     }
     function edit(k) {
         if (dirty) {
-            nextKey = k;
-            discard.open();
+            select(k);
             return;
         }
         if (k && !entries[k])
@@ -54,7 +104,7 @@ Item {
         } : graphs ? {
             key: app.uuid(),
             graph: {
-                kind: "workflow",
+                kind: newSet ? "multi" : "workflow",
                 nodes: [],
                 workflows: []
             },
@@ -64,6 +114,11 @@ Item {
             kind: "codex",
             proxy: "default"
         };
+        saved = draft;
+        if (graphs && form)
+            form.current = -1;
+        if (fields.contentItem)
+            fields.contentItem.contentY = 0;
     }
     function change(k, v) {
         if (!draft || draft[k] === v)
@@ -72,27 +127,67 @@ Item {
             [k]: v
         });
     }
-    function changeFields(values) {
-        if (graphs) {
-            undo = undo.slice(-49).concat([draft]);
-            redo = [];
+    function snapshot() {
+        return {key:key, draft:draft};
+    }
+    function remember() {
+        undo = undo.slice(-49).concat([snapshot()]);
+        redo = [];
+    }
+    function changeKey(value) {
+        if (key !== value) {
+            remember();
+            key = value;
         }
+    }
+    function changeFields(values) {
+        remember();
         draft = Object.assign({}, draft, values);
-        changed = true;
     }
     function undoChange() {
         if (rename) {
             rename = null;
         } else if (undo.length) {
-            redo = redo.concat([draft]);
-            draft = undo[undo.length - 1];
+            redo = redo.concat([snapshot()]);
+            const previous = undo[undo.length - 1];
+            key = previous.key;
+            draft = previous.draft;
             undo = undo.slice(0, -1);
         }
     }
-    function send(remove) {
-        if (!app.loaded || saving || !draft || (graphs && !remove && (!form || !form.commitID())))
+    function redoChange() {
+        if (!rename && redo.length) {
+            undo = undo.concat([snapshot()]);
+            const next = redo[redo.length - 1];
+            key = next.key;
+            draft = next.draft;
+            redo = redo.slice(0, -1);
+        }
+    }
+    function restore(record) {
+        if (!app.loaded || saving || dirty || entries[record.key])
             return;
         saving = true;
+        renamingEntry = false;
+        selectAfterSave = record.key;
+        app.call("save-" + group, {action:"save", group:group, key:record.key,
+            restore:record.id, revision:revision});
+    }
+    function submission() {
+        if (graphs)
+            return Object.assign({}, draft, {graph: form.normalizedGraph(), layout: form.portableLayout()});
+        if (routes)
+            return Object.assign({}, draft, {participants: Draft.participants(draft.participants)});
+        return draft;
+    }
+    function send(remove) {
+        if (!app.loaded || saving || !draft || (remove && !original))
+            return;
+        if (!remove && (!limitsValid || !validKey || (graphs && !form.commitID())))
+            return;
+        saving = true;
+        renamingEntry = !remove && !!original && key !== original;
+        selectAfterSave = remove ? "" : key;
         app.call("save-" + group, {
             action: "save",
             group: group,
@@ -100,9 +195,24 @@ Item {
             original: original,
             new: !original,
             delete: remove,
-            value: graphs && !remove ? Object.assign({}, draft, {graph: form.normalizedGraph()}) : draft,
+            value: remove ? saved : submission(),
             revision: revision
         });
+    }
+    function followRename(source, catalog) {
+        if (!draft || (!dirty && !undo.length && !redo.length) || revision !== source.revision)
+            return;
+        const update = entry => Draft.retarget(entry, source.group, source.original, source.selectAfterSave);
+        const baseline = update(saved);
+        // Never rebase an unrelated external change or a concurrent edit.
+        if (original && JSON.stringify(baseline) !== JSON.stringify(catalog[group][original]))
+            return;
+        const history = state => ({key: state.key, draft: update(state.draft)});
+        undo = undo.map(history);
+        redo = redo.map(history);
+        saved = baseline;
+        savedEntryJSON = original ? JSON.stringify(baseline) : "";
+        draft = update(draft);
     }
     onEntriesChanged: refresh()
     function refresh() {
@@ -116,9 +226,10 @@ Item {
                 edit(original);
             else
                 revision = app.revision;
-        } else if (!draft || original)
+        } else if (!draft || original) {
+            editingWorkflow = false;
             edit(keys[0] || "");
-        else {
+        } else {
             revision = app.revision;
             migrationPending = app.migrationPending;
         }
@@ -126,8 +237,7 @@ Item {
     Connections {
         target: lib.app
         function onLoadedChanged() {
-            if (!lib.draft && lib.keys.length)
-                lib.edit(lib.keys[0]);
+            lib.refresh();
         }
     }
     Connections {
@@ -136,263 +246,325 @@ Item {
             if (tag === "save-" + lib.group && lib.saving) {
                 if (message) {
                     lib.saving = false;
+                    lib.refresh();
                     return;
                 }
                 // Keep the component alive until all listeners have received
                 // the new catalog, then replace the document exactly once.
                 Qt.callLater(() => {
-                    let k = lib.entries[lib.key] ? lib.key : lib.keys[0];
+                    lib.editingWorkflow = false;
+                    // A create or rename can move the selected row outside
+                    // the current filter. Don't clear another tab's search.
+                    const k = lib.entries[lib.selectAfterSave] ? lib.selectAfterSave
+                        : (lib.visible ? lib.items[0]?.key : "") || lib.keys[0];
+                    if (lib.visible && k && lib.search && !lib.items.some(row => row.key === k))
+                        lib.app.clearSearch();
                     lib.reset(k || "");
                     lib.saving = false;
                 });
             }
         }
     }
-    Dialog {
+    PanelDialog {
+        app: lib.app
         id: discard
+        width: 410
+        confirmText: app.t("Discard", "Отменить изменения")
         title: app.t("Discard changes?", "Отменить изменения?")
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        modal: true
-        anchors.centerIn: Overlay.overlay
-        onAccepted: lib.reset(lib.nextKey)
+        onAccepted: lib.loadNext()
     }
-    Dialog {
+    PanelDialog {
+        app: lib.app
         id: remove
+        confirmText: app.t("Delete","Удалить")
         title: app.t("Delete", "Удалить") + " " + lib.original + "?"
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        modal: true
-        anchors.centerIn: Overlay.overlay
+        width: 400
         onAccepted: lib.send(true)
-    }
-    ColumnLayout {
-        id: sidebar
-        x: 12
-        y: 12
-        width: Math.min(295, lib.width * .28)
-        height: Math.max(1, lib.height - 24)
-        Button {
-            text: "+   " + app.t("New", "Создать")
-            Layout.fillWidth: true
-            onClicked: lib.edit("")
-        }
-        ListView {
-            Layout.fillHeight: true
-            Layout.fillWidth: true
-            model: lib.keys
-            clip: true
-            spacing: 4
-            delegate: ItemDelegate {
-                required property string modelData
-                property var entry: lib.entries[modelData] || ({})
-                width: ListView.view.width
-                height: 64
-                onClicked: lib.edit(modelData)
-                background: Rectangle {
-                    radius: 10
-                    color: lib.original === modelData ? app.chosen : app.group
-                }
-                contentItem: ColumnLayout {
-                    Label {
-                        Layout.fillWidth: true
-                        font.bold: true
-                        elide: Text.ElideRight
-                        text: entry.name || modelData
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        color: app.quiet
-                        elide: Text.ElideRight
-                        text: (entry.kind ? entry.kind + "  ·  " : "$") + (entry.conflict_name || modelData)
-                    }
-                }
-            }
-        }
-    }
-    Rectangle {
-        id: divider
-        anchors.left: sidebar.right
-        anchors.leftMargin: 12
-        width: 1
-        height: lib.height
-        color: app.line
-    }
-    ColumnLayout {
-        anchors.left: divider.right
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        anchors.margins: 16
         Label {
-            visible: !lib.draft
-            Layout.fillWidth: true
-            horizontalAlignment: Text.AlignHCenter
-            text: app.t("Create your first entry", "Создайте первую запись")
-            color: app.quiet
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: lib.dirty ? app.t("Only the last saved version goes to the archive. Unsaved changes will be lost.",
+                "В архив попадёт последняя сохранённая версия. Несохранённые изменения пропадут.")
+                : app.t("You can restore this item from the archive.", "Запись можно будет восстановить из архива.")
         }
-        RowLayout {
-            visible: !!lib.draft
+    }
+    PanelDialog {
+        app: lib.app
+        id: archive
+        title: app.t("Deleted items", "Архив удалённых")
+        property var records: []
+        width: 540
+        height: 394
+        Connections {
+            target: native
+            function onReply(tag, data, message) {
+                if (tag === "archive-" + lib.group && !message) {
+                    archive.records = data;
+                    archive.open();
+                }
+            }
+        }
+        contentItem: ColumnLayout {
             Label {
-                Layout.fillWidth: true
-                elide: Text.ElideRight
-                font.bold: true
-                font.pixelSize: 20
-                text: lib.draft?.name || lib.key || app.t("New", "Новая запись")
-            }
-            ToolButton {
-                visible: !!lib.original
-                text: app.t("Delete", "Удалить")
-                onClicked: remove.open()
-            }
-            ToolButton {
                 visible: lib.dirty
+                color: app.caution
+                text: app.t("Save or reset your edits before restoring.", "Перед восстановлением сохраните или сбросьте правки.")
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: archive.records
+                ScrollBar.vertical: ScrollBar {}
+                Label {
+                    visible: !parent.count
+                    anchors.centerIn: parent
+                    text: app.t("Archive is empty", "Архив пуст")
+                }
+                delegate: RowLayout {
+                    id: archived
+                    required property var modelData
+                    readonly property bool conflict: !!lib.entries[modelData.key]
+                    height: 74
+                    width: ListView.view.width
+                    spacing: 10
+                    Mark { symbol: lib.routes ? "team" : lib.graphs ? "workflows" : archived.modelData.kind }
+                    ColumnLayout {
+                        Label {
+                            Layout.fillWidth: true
+                            elide: Text.ElideMiddle
+                            textFormat: Text.PlainText
+                            text: archived.modelData.name || archived.modelData.key
+                            font.weight: Font.DemiBold
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            color: app.quiet
+                            elide: Text.ElideMiddle
+                            text: archived.modelData.key + " · " + Qt.formatDateTime(new Date(archived.modelData.deleted_at), "dd.MM.yyyy hh:mm:ss")
+                        }
+                        Label {
+                            visible: archived.conflict
+                            color: app.caution
+                            text: app.t("Rename the active item first.", "Сначала измените ID действующей записи.")
+                        }
+                    }
+                    ActionButton {
+                        objectName: "restore-" + archived.modelData.key
+                        symbol: "undo"
+                        text: app.t("Restore", "Восстановить")
+                        enabled: !lib.dirty && !archived.conflict
+                        onClicked: {
+                            archive.close();
+                            lib.restore(archived.modelData);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Divider { id: divider; visible: !lib.editingWorkflow }
+    Item {
+        visible: !lib.editingWorkflow
+        width: divider.x
+        height: parent.height
+        RowLayout {
+            x: 14
+            width: parent.width - 28
+            height: 64
+            ActionButton {
+                objectName: "createEntry"
+                symbol: "plus"
+                text: app.t("Create","Создать")
+                onClicked: lib.graphs ? createMenu.open() : lib.select("")
+                Menu {
+                    id: createMenu
+                    y: parent.height + 4
+                    width: 210
+                    padding: 5
+                    palette.highlightedText: app.ink
+                    background: Glass {}
+                    MenuItem {
+                        text: app.t("Workflow", "Сценарий")
+                        onTriggered: lib.select("")
+                        background: Rectangle { radius: 8; color: parent.highlighted ? app.chosen : "transparent" }
+                    }
+                    MenuItem {
+                        objectName: "createSet"
+                        text: app.t("Workflow set", "Набор сценариев")
+                        onTriggered: lib.select("", true)
+                        background: Rectangle { radius: 8; color: parent.highlighted ? app.chosen : "transparent" }
+                    }
+                }
+            }
+            Item { Layout.fillWidth: true }
+            ActionButton {
+                text: app.t("Deleted items", "Архив удалённых")
+                objectName: "archive-" + lib.group
+                symbol: "archive"; iconOnly: true
+                onClicked: app.call("archive-" + lib.group, {action:"archive", group:lib.group})
+            }
+        }
+        SideList {
+            x: 10; y: 64
+            width: parent.width - 20
+            height: parent.height - y - 10
+            app: lib.app
+            model: lib.items
+            selection: lib.original
+            onChosen: key => { if (key !== lib.original) lib.select(key); }
+        }
+        Label {
+            visible: !lib.items.length
+            anchors.centerIn: parent
+            color: app.quiet
+            text: lib.search ? app.t("No matches","Ничего не найдено") : app.t("No entries","Нет записей")
+        }
+    }
+    Item {
+        id: detail
+        x: lib.editingWorkflow ? 0 : divider.x + 1
+        width: parent.width - x
+        height: parent.height
+        readonly property bool summary: lib.graphs && !lib.editingWorkflow
+        RowLayout {
+            id: toolbar
+            visible: !detail.summary
+            x: 16
+            width: parent.width - 32
+            height: 64
+            spacing: 7
+            ActionButton {
+                visible: lib.editingWorkflow
+                text: app.t("Workflows", "Сценарии")
+                symbol: "left"
+                onClicked: lib.select(lib.original || lib.keys[0] || "", false, true)
+            }
+            Mark { symbol: lib.current.symbol; tone: app.toneFor(symbol); implicitWidth: 36 }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 3
+                Label {
+                    Layout.fillWidth: true
+                    elide: Text.ElideMiddle
+                    font.pixelSize: 20
+                    font.weight: Font.DemiBold
+                    textFormat: Text.PlainText
+                    text: lib.current.title || (lib.routes ? app.t("New route", "Новый маршрут") : lib.graphs
+                        ? (lib.newSet ? app.t("New workflow set","Новый набор") : app.t("New workflow","Новый сценарий"))
+                        : app.t("New integration", "Новая интеграция"))
+                }
+                Label {
+                    visible: !!lib.key
+                    Layout.fillWidth: true
+                    elide: Text.ElideMiddle
+                    color: app.quiet
+                    font.family: "monospace"
+                    font.pixelSize: 11
+                    text: lib.current.subtitle
+                }
+            }
+            ActionButton {
+                text: app.t("Undo", "Отменить правку")
+                iconOnly: true; symbol: "undo"
+                enabled: !!lib.rename || lib.undo.length > 0
+                onClicked: lib.undoChange()
+            }
+            ActionButton {
+                text: app.t("Redo", "Повторить правку")
+                iconOnly: true; symbol: "redo"
+                enabled: !lib.rename && lib.redo.length > 0
+                onClicked: lib.redoChange()
+            }
+            ActionButton {
+                visible: lib.dirty
+                iconOnly: true; symbol: "refresh"
                 text: app.t("Reset", "Сброс")
                 onClicked: lib.reset(lib.original)
             }
-            Button {
-                highlighted: true
+            ActionButton {
+                objectName: "deleteEntry"
+                visible: !lib.graphs && !!lib.original
+                destructive: true; symbol: "delete"
+                iconOnly: detail.width < 600
+                text: app.t("Delete", "Удалить")
+                onClicked: remove.open()
+            }
+            ActionButton {
+                prominent: true; symbol: "check"
+                objectName: "saveEntry"
                 text: app.t("Save", "Сохранить")
-                enabled: lib.dirty && lib.validID && !lib.saving && !!lib.key
+                enabled: lib.dirty && lib.validID && lib.validKey && lib.limitsValid && !lib.saving
+                    && (!lib.routes || !!lib.draft?.participants?.length)
+                    && (!lib.draft?.profile || /^[a-z][a-z0-9-]{0,39}$/.test(lib.draft.profile))
                 onClicked: lib.send(false)
             }
         }
+        Rectangle { visible: !detail.summary; y: 64; width: parent.width; height: 1; color: app.line }
+        WorkflowSummary {
+            visible: detail.summary
+            anchors.fill: parent
+            editor: lib
+            onRemove: remove.open()
+        }
         ScrollView {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
+            id: fields
+            visible: !lib.graphs && !!lib.draft
+            y: 65
+            height: parent.height - y - 8
+            width: parent.width
             contentWidth: availableWidth
             clip: true
             ColumnLayout {
-                visible: !!lib.draft
-                width: Math.max(1, parent.width - 12)
-                spacing: 10
-                RowLayout {
-                    TextField {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        text: lib.key
-                        placeholderText: "ID"
-                        onTextEdited: {
-                            lib.key = text;
-                            lib.changed = true;
-                        }
-                    }
-                    TextField {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        text: lib.draft?.name || ""
-                        placeholderText: app.t("Name", "Название")
-                        onTextEdited: lib.change("name", text)
-                    }
-                }
+                x: 18
+                width: Math.max(1, fields.availableWidth - 36)
+                spacing: 12
+                Item { implicitHeight: 6 }
+                EntryFields { editor: lib }
                 Loader {
-                    id: panelLoader
+                    id: entryLoader
                     Layout.fillWidth: true
-                    active: lib.app.loaded
-                    sourceComponent: lib.graphs ? graph : lib.routes ? team : connection
+                    active: lib.app.loaded && !lib.graphs
+                    sourceComponent: lib.routes ? team : connection
                 }
-                Item {
-                    implicitHeight: 14
-                }
+                Item { implicitHeight: 8 }
             }
         }
-    }
-    Component {
-        id: graph
-        Workflow {
-            app: lib.app
-            editor: lib
+        Loader {
+            id: panelLoader
+            y: 65
+            width: parent.width
+            height: parent.height - y
+            visible: lib.editingWorkflow
+            active: lib.graphs && lib.app.loaded
+            sourceComponent: Workflow { app: lib.app; editor: lib }
         }
     }
     Component {
         id: team
         ColumnLayout {
-            CheckBox {
-                text: app.t("Enabled", "Включён")
-                checked: !!lib.draft?.enabled
-                onClicked: lib.change("enabled", checked)
-            }
-            RowLayout {
-                Label {
-                    text: app.t("Parallel limit", "Параллельно")
-                }
-                SpinBox {
-                    from: 0
-                    to: 100
-                    value: lib.draft?.limit || 0
-                    onValueModified: lib.change("limit", value || null)
-                }
-                Label {
-                    text: app.t("0 · lead decides", "0 · решает ведущий")
-                    color: app.quiet
-                }
-            }
-            RowLayout {
-                Label {
-                    text: app.t("Call limit", "Лимит вызовов")
-                }
-                SpinBox {
-                    from: 0
-                    to: 10000
-                    value: lib.draft?.calls || 0
-                    onValueModified: lib.change("calls", value || null)
-                }
-            }
-            TextField {
-                Layout.fillWidth: true
-                text: lib.draft?.public_instructions || ""
-                placeholderText: app.t("Shared instructions", "Общие инструкции")
-                onTextEdited: lib.change("public_instructions", text)
-            }
+            readonly property bool limitsValid: routeLimits.valid
+            spacing: 12
             Participants {
-                Layout.fillWidth: true
                 app: lib.app
                 rows: lib.draft?.participants || []
                 onEdited: result => lib.change("participants", result)
             }
+            Label { text: app.t("Instructions", "Инструкции"); font.weight: Font.DemiBold }
+            FormGroup {
+                Field {
+                    Layout.fillWidth: true
+                    text: lib.draft?.public_instructions || ""
+                    placeholderText: app.t("Route instructions","Инструкции маршрута")
+                    onTextEdited: lib.change("public_instructions", text)
+                }
+            }
+            Label { text: app.t("Limits", "Ограничения"); font.weight: Font.DemiBold }
+            Limits { id: routeLimits; app: lib.app; document: lib.draft; onEdited: (key, value) => lib.change(key, value) }
         }
     }
     Component {
         id: connection
-        ColumnLayout {
-            ComboBox {
-                Layout.fillWidth: true
-                model: lib.kinds
-                currentIndex: model.indexOf(lib.draft?.kind)
-                onActivated: if (currentText !== lib.draft.kind)
-                    lib.changeFields({kind: currentText, google_login: false, codex_login: false})
-            }
-            TextField {
-                visible: lib.draft?.kind === "hermes"
-                Layout.fillWidth: true
-                placeholderText: app.t("Hermes profile", "Профиль Hermes")
-                text: lib.draft?.profile || ""
-                onTextEdited: lib.change("profile", text)
-            }
-            Label {
-                objectName: "loginWarning"
-                Layout.fillWidth: true
-                visible: !!lib.draft?.codex_login
-                wrapMode: Text.Wrap
-                text: app.t("This Hermes connection uses Codex login, which requires macOS. To use it on Linux, select a Hermes profile.",
-                            "Для входа в Hermes через Codex нужна macOS. Для Linux выберите профиль Hermes.")
-            }
-            Button {
-                visible: !!lib.draft?.codex_login
-                text: app.t("Use Hermes profile", "Использовать профиль Hermes")
-                onClicked: lib.change("codex_login", false)
-            }
-            TextField {
-                Layout.fillWidth: true
-                text: lib.draft?.proxy || ""
-                placeholderText: app.t("Proxy name", "Имя прокси")
-                onTextEdited: lib.change("proxy", text)
-            }
-            Button {
-                text: app.t("Available models", "Доступные модели")
-                enabled: !!lib.original && !lib.dirty
-                onClicked: app.call("models", {
-                    key: lib.key
-                })
-            }
-        }
+        Integration { editor: lib }
     }
 }

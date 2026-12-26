@@ -1,5 +1,6 @@
 """Run the test build against disposable catalogs, including entry-scoped edits."""
 
+import copy
 import json
 import os
 import sqlite3
@@ -14,6 +15,7 @@ with tempfile.TemporaryDirectory() as home:
     env = dict(
         os.environ,
         HOME=home,
+        CODEX_HOME=home + "/.codex",
         XDG_CONFIG_HOME=str(conf),
         XDG_STATE_HOME=home + "/.state",
         XDG_CACHE_HOME=home + "/.cache",
@@ -24,6 +26,16 @@ with tempfile.TemporaryDirectory() as home:
     )
     path = conf / "agent-routes/config.json"
     path.parent.mkdir(parents=True)
+    cache = Path(env["CODEX_HOME"]) / "models_cache.json"
+    cache.parent.mkdir()
+    cache.write_text(
+        json.dumps(
+            {"models": [
+                {"slug": "fixture", "supported_reasoning_levels": ["low", {"effort": "high"}]},
+                {"slug": "hidden", "hidden": True},
+            ]}
+        )
+    )
 
     (path.parent / "appearance.ini").write_text(
         "[General]\ntheme="
@@ -78,10 +90,12 @@ with tempfile.TemporaryDirectory() as home:
                             "acceptance": "Report",
                             "phase": "implement",
                             "participants": people(101),
+                            "writes": [" src/app "],
                         },
                         {
                             "id": "follow",
                             "phase": "review",
+                            "reads": [" src/a", "   "],
                             "requires": ["check"],
                             "reviews": "check",
                             "lead": True,
@@ -91,14 +105,33 @@ with tempfile.TemporaryDirectory() as home:
             },
         },
     }
+    review = config["workflows"]["review"]
+    variant = copy.deepcopy(review["graph"])
+    variant["groups"] = {" review ": 1}
+    variant["nodes"][0]["participants"][0]["group"] = " review "
+    review["variants"] = [review["graph"], variant]
     path.write_text(json.dumps(config))
+    archive = path.parent / "archive-v2.json"
+    archive.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "a" * 32,
+                    "group": "targets",
+                    "key": "spare",
+                    "deleted_at": 1700000000000,
+                    "value": {"name": "Spare", "kind": "codex"},
+                }
+            ]
+        )
+    )
     subprocess.run([engine, "status"], env=env, check=True, stdout=subprocess.DEVNULL)
     with sqlite3.connect(Path(home) / ".state/agent-routes/v2/history.sqlite3") as db:
         for i, (command, lead, title, phase) in enumerate(
             [
-                ("review", "Codex", "Check the login changes", "review"),
-                ("team", "Hermes", "Investigate a flaky test", "investigate"),
-                ("docs", "OpenCode", "Update the setup guide", "implement"),
+                ("review", "Codex", "Check login flow", "review"),
+                ("team", "Hermes", "Trace a flaky test", "investigate"),
+                ("docs", "OpenCode", "Update setup guide", "implement"),
             ]
         ):
             run = f"{i + 1:032x}"
@@ -107,7 +140,7 @@ with tempfile.TemporaryDirectory() as home:
                 "run_id": run,
                 "command_id": command,
                 "host": lead,
-                "lead_model": "Lead model",
+                "lead_model": "Example Pro",
                 "title": title,
                 "phase": phase,
                 "attempt": 1,
@@ -129,7 +162,7 @@ with tempfile.TemporaryDirectory() as home:
                 worker = {
                     "name": name,
                     "integration": "test",
-                    "participant_id": f"{n:08x}" + "a" * 24,
+                    "participant_id": f"{n:08x}" + "a" * 16 + f"{n:08x}",
                     "recipient": {
                         "model": "Model " + str(n),
                         "provider": "Example",
@@ -138,6 +171,15 @@ with tempfile.TemporaryDirectory() as home:
                         "funding": "API",
                     },
                 }
+                result = Path(home) / ".state/agent-routes/v2" / run / str(n)
+                result.mkdir(parents=True)
+                usage = {
+                    "input_tokens" if n == 1 else "input": 1000 * (i + 1) * n,
+                    "output": 200 * n,
+                    "cache": {"read": 100, "write": 10},
+                    "partial": i == 2,
+                }
+                (result / "result.json").write_text(json.dumps({"usage": usage}))
                 db.execute(
                     "INSERT INTO jobs VALUES(?,?,?,?,?,?)",
                     (
@@ -148,6 +190,12 @@ with tempfile.TemporaryDirectory() as home:
                         json.dumps(worker),
                         1700000000000,
                     ),
+                )
+            if i == 1:
+                # The final event must still be visible past the API's 200-row limit.
+                db.executemany(
+                    "INSERT INTO events(run,worker,at,body) VALUES(?,?,?,?)",
+                    [(run, 1, 1699999999000, '{"state":"running"}')] * 200,
                 )
             db.execute(
                 "INSERT INTO events(run,worker,at,body) VALUES(?,?,?,?)",
@@ -169,11 +217,13 @@ with tempfile.TemporaryDirectory() as home:
             capture_output=True,
             text=True,
             timeout=8,
-            check=True,
         )
-        assert "qrc:/" not in hidden.stderr, hidden.stderr
+        assert not hidden.returncode and "qrc:/" not in hidden.stderr, hidden.stderr
         assert path.read_text() == contents
         assert not (path.parent / "ui.lock").exists()
+    if os.environ.get("AR_WAYLAND") == "1":
+        env["QT_QPA_PLATFORM"] = "wayland"
+        del env["QT_QUICK_BACKEND"]
     with subprocess.Popen(
         [panel],
         cwd=os.environ.get("AR_SHOTS", home),
@@ -181,16 +231,37 @@ with tempfile.TemporaryDirectory() as home:
         stderr=subprocess.PIPE,
         text=True,
     ) as proc:
-        _, log = proc.communicate(timeout=14)
+        _, log = proc.communicate(timeout=25)
         assert not proc.returncode and "qrc:/" not in log, (proc.returncode, log)
     saved = json.loads(path.read_text())
     assert saved["timeout_minutes"] == 17
+    assert "team" not in saved["routes"] and "test" not in saved["targets"]
+    team = saved["routes"]["other-team"]
+    assert team["calls"] == 4294967295 and team["name"] == "test"
+    assert team["groups"] == {"review": 2}
+    assert team["participants"][-1]["group"] == "review"
+    assert saved["targets"]["spare"]["name"] == "Spare"
+    assert "lab" not in saved["targets"]
+    assert saved["targets"]["renamed-lab"]["name"] == "local lab"
+    assert saved["targets"]["renamed-lab"]["profile"] == "science"
+    assert json.loads(archive.read_text()) == []
     assert saved["targets"]["zz-mac"]["codex_login"]
-    first, second = saved["workflows"]["review"]["graph"]["nodes"]
+    workflow_set = saved["workflows"]["demo"]
+    assert workflow_set["name"] == "Demo" and workflow_set["graph"]["kind"] == "multi"
+    assert workflow_set["graph"]["workflows"] == ["review"]
+    chosen = saved["workflows"]["review"]
+    assert not chosen["variants"] and chosen["graph"]["groups"] == {" review ": 1}
+    first, second = chosen["graph"]["nodes"]
+    assert first["participants"][-1]["group"] == " review "
     assert first["id"] == "renamed" and second["requires"] == ["renamed"]
     assert second["reviews"] == "renamed"
-    assert first["reads"] == ["a", "b"] and first["writes"] == ["c"]
-    for before, after in zip(members(config), members(saved)):
+    assert first["reads"] == ["src/file,name.swift", "src/file name.swift", "src/a"]
+    assert first["writes"] == [" src/app ", "c,d"]
+    assert second["reads"] == [" src/a", "   "]
+    assert chosen["name"] == "test" and first["routes"] == ["other-team"]
+    for before, after in zip(members(config), (team["participants"], first["participants"])):
+        for person in before:
+            person["integration"] = "new-test"
         before[0]["model"] = "typed"
         before[50]["name"] = "Changed"
         assert len(after) == 100
@@ -199,5 +270,5 @@ with tempfile.TemporaryDirectory() as home:
             for a, b in zip(reversed(before), after)
         ), after[49]
     print(
-        "Qt panel · 100 participants, edits, filters, recovery and preferences passed"
+        "Qt panel · six sections, 100 participants, graph edits, usage, archive and preferences passed"
     )
