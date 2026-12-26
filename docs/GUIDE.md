@@ -1,5 +1,36 @@
 # Chat and MCP guide
 
+## Connect any stdio client
+
+In your MCP client, add a local **stdio** server named `agent-routes`. Use this launch command.
+
+~~~sh
+agent-routes mcp
+~~~
+
+If your client uses separate fields, enter `agent-routes` under **Command** and a single argument `mcp` under **Arguments**. For an absolute path, see [Linux](NIX.md#connect-your-chat) or [macOS](MACOS.md#connect-your-chat).
+
+Restart the client in your working folder or supply a single MCP file root. The client starts the server. Check that the tool list includes `routes_open`. This works without registration, including for the clients listed below.
+
+Your chat leads the work. Choose workers independently under **Integrations**. For example, you can use Hermes with its own profile without installing Codex.
+
+## Optional client registration
+
+To have Agent Routes write the server entry for you, open **Settings → MCP clients**. Choose **Connect** beside your client or **Update** to replace an outdated launcher path. Restart the client. If you already configured the server manually, skip this step.
+
+The CLI offers the same shortcut. Use just the row for your client. The `--host` option on `register` selects which configuration to edit.
+
+| MCP client | Registration command |
+| --- | --- |
+| Antigravity | `agent-routes register --host agy` |
+| Codex | `agent-routes register --host codex` |
+| OpenCode | `agent-routes register --host opencode` |
+| ZCode | `agent-routes register --host zcode` |
+
+`agent-routes hosts` lists the paths and registration status. For a customized entry, JSONC or a managed configuration, edit the original configuration using the [stdio settings above](#connect-any-stdio-client). If ZCode reports a conflict with shared servers, import `~/.agents/mcp.json` in ZCode before connecting.
+
+## Chat commands
+
 Create commands with IDs made of lowercase letters, digits and hyphens, beginning with a letter. New IDs have up to 40 characters. A route and a workflow share the command namespace.
 
 | Example chat command | Configuration |

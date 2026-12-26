@@ -72,4 +72,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" "agent-routes-$GITHUB_REF_NAME.tar.gz" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
             --title "Agent Routes · $GITHUB_REF_NAME" \
-            --notes "Linux x86_64 flake at $revision. Run \`nix run $reference -- doctor\`."
+            --notes "On x86_64 Linux with Nix flakes, open the panel with \`nix run $reference -- panel\`. See [installation and MCP setup](https://github.com/$GITHUB_REPOSITORY/blob/$revision/docs/NIX.md)."

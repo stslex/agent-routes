@@ -1,29 +1,28 @@
 # Agent Routes
 
-Agent Routes gives a coding chat a named team or a graph of steps. Invoke a command from a working folder. The agent already in the chat plans the work, selects participants, compares results and integrates changes. Workers run on filtered copies. The desktop edits configuration and monitors activity.
+Give your coding chat a team of workers or a workflow to run. The agent in your chat plans the work, compares results and integrates changes. Workers get filtered copies of your files. Use the desktop app to configure the team and follow its progress.
 
-[Linux installation](docs/NIX.md) · [macOS installation](docs/MACOS.md) · [Upgrade from 0.x](docs/MIGRATION.md) · [MCP guide](docs/GUIDE.md) · [По-русски](docs/RU.md)
+[Linux](docs/NIX.md) · [macOS](docs/MACOS.md) · [Upgrade from 0.x](docs/MIGRATION.md) · [MCP guide](docs/GUIDE.md) · [По-русски](docs/RU.md)
+
+## Connect your chat
+
+Install Agent Routes for [Linux](docs/NIX.md) or [macOS](docs/MACOS.md). In your MCP client, add a local **stdio** server with this launch command.
+
+~~~sh
+agent-routes mcp
+~~~
+
+If your client has separate fields, use `agent-routes` as the executable and `mcp` as the only argument. On macOS, copy the [bundled executable path](docs/MACOS.md#connect-your-chat) from Settings. Restart the client in your working folder. The client starts the server for you.
+
+Any compatible stdio client works without Codex or registration. [Optional client registration](docs/GUIDE.md#optional-client-registration) lets Agent Routes fill in these settings for you.
+
+## Run your first team
+
+1. Install and sign in to the worker CLI you want to use. In **Integrations**, select that worker (for example, Hermes with its own profile) and save the connection.
+2. In **Routes**, create `team`, add the connection as a participant and save. You can add it again with a different role. Leave model or effort blank to let the chat agent choose.
+3. In your chat, type `$team Investigate the intermittent build failure`. If the client cannot discover commands, ask it to call `routes_open` with `command_id` set to `team` and your task as the goal. The agent should supply its active model as `lead_model`.
+4. Open **Activity** to follow the run, inspect a result or stop a worker.
 
 ![Activity in the Linux client with synthetic data](docs/activity-light.png)
 
-## First run
-
-1. Install the package for your platform and a supported worker CLI. Run `agent-routes doctor`. For an existing installation, review `agent-routes migrate --preview` before opening the panel.
-2. Open the panel. In **Integrations** configure the connection. In **Routes** create a route called `team`. Add the integration twice, give each occurrence a role and save. Leave either model or effort empty to let the lead choose it.
-3. In **Settings** connect your MCP client and restart it. For another client, configure an absolute path to the executable and the argument `mcp`. Use the working folder as the server's launch directory or provide a single MCP file root.
-4. Type `$team Investigate the intermittent build failure` in your chat. A client without command discovery can invoke `routes_open` with `command_id` set to `team`.
-5. In **Activity** filter by the calling client or state. Select an invocation to see its steps, workers, effective models, funding sources and recent events. Stop an individual worker or inspect its result.
-
-## Local development
-
-The Rust workspace builds the CLI, MCP server, worker supervisor and private desktop protocol. The Qt 6 client uses C++20 and QML. The SwiftUI client uses [RyokuDesign from Sprint](https://github.com/stslex/ryoku-sprint/tree/8989edcaf2c7ec9c3a73a06f6e5ad92217645d47), pinned in [design/RyokuDesign](design/RyokuDesign) with its MIT license. Both clients use the same local engine and store.
-
-~~~sh
-cargo build --locked
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-AR_ISOLATION_TEST=1 python3 -B tests/contracts/test_engine.py
-~~~
-
-Python is used by the black-box test driver. The [0.x snapshot](tests/legacy) is retained for migration comparisons. Neither desktop package includes that tree. See the [implementation and verification notes](docs/ENGINE.md).
+[Build and test from source](docs/DEVELOPMENT.md) · [Engine internals](docs/ENGINE.md)

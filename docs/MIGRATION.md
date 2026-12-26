@@ -5,15 +5,15 @@ This release replaces the runtime with Rust, the Linux Python bridge with C++20 
 ## Upgrade
 
 1. Finish active 0.x work and close old panels and MCP servers. Keep the 0.x binary until the migration is verified.
-2. Run `agent-routes migrate --preview` from the new installation. This prints the converted catalog locally. Review command names, model choices and notices before sharing this output.
-3. Opening the desktop with a 0.x catalog now previews it without replacing the catalog or commands. Run `agent-routes migrate` or choose **Migrate and refresh commands** in Settings when ready. Saving a catalog edit, including a tray or timeout change, also commits the migration. The engine writes a v2 catalog, records a rollback manifest and updates owned command files. Repeating migration returns the same saved IDs.
-4. Check **Settings → MCP clients**. Update outdated paths, especially versioned Nix store paths. `agent-routes register --host codex` updates a recognized launcher explicitly. Custom entries, JSONC and managed files require a manual edit. Restart the MCP client.
+2. Open the new app. It previews the 0.x catalog without changing the catalog or commands. Review command names, model choices and notices. To preview in a terminal, run `agent-routes migrate --preview` and review the local output before sharing it.
+3. When ready, choose **Settings → Migrate and refresh commands** or run `agent-routes migrate`. Saving a catalog edit, including a tray or timeout change, also commits the migration. The engine writes a v2 catalog, records a rollback manifest and updates owned command files. Repeating migration returns the same saved IDs.
+4. Check that your MCP client launches `agent-routes mcp` using the new executable. Update old paths, especially versioned Nix store paths, then restart the client. See [stdio setup](GUIDE.md#connect-any-stdio-client) and [optional client registration](GUIDE.md#optional-client-registration).
 5. Resolve notices in **Workflows**. Select a variant if project policies supplied different worker choices. For a legacy `native` node that has no other executor, choose a participant, a route or an explicit lead. You can no longer create native subagent nodes.
-6. Verify a command with `agent-routes preview ID` and inspect old runs in Activity.
+6. Try a migrated command in your chat and inspect old runs in **Activity**. For a local preview, run `agent-routes preview ID`.
 
 Old project registrations, host grants, strict pins and global access switches grant no access in 1.0. A new invocation starts at its folder. Additional folders need fresh user approval. Existing configurations retain route order, profile names, explicit choices, phase overrides, old caps, graph links and layout where present. Existing log files remain in place. The v2 supervisor cannot resume old processes.
 
-The preview also detects a standalone `workflows-v1.json` without `config.json`. Project templates with the same name are disambiguated. Previously removed templates stay removed. Command registration updates the selected host configuration separately from catalog migration. A missing integration stays visible for reassignment and blocks execution of the affected graph.
+The preview also detects a standalone `workflows-v1.json` without `config.json`. Project templates with the same name are disambiguated. Previously removed templates stay removed. Migrating the catalog leaves your MCP client configuration unchanged. A missing integration stays visible for reassignment and blocks execution of the affected graph.
 
 `$workflow-review` becomes `$review` when available. A command conflict retains the prefixed ID, with a unique disambiguator if needed. The notices list shows changed names and edited files. Edited command files are preserved. Inspect them before use because their instructions may still refer to the 0.x server.
 

@@ -95,4 +95,4 @@ jobs:
           if [[ "$SIGNED" == true ]]; then note='Developer ID signed and notarized.'; fi
           gh release create "$tag" ./*.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --latest=false --title "Agent Routes for macOS $VERSION" \
-            --notes "Requires macOS 26 or newer and Apple Silicon. See the migration guide before upgrading. Move Agent Routes.app to Applications before installing MCP. $note [Setup and updates](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/MACOS.md). Built from $GITHUB_SHA."
+            --notes "Requires macOS 26 or newer and Apple Silicon. Open the ZIP in Finder, drag Agent Routes.app to Applications and open it there. The app includes the MCP server. If upgrading from 0.x, read the [migration guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/MIGRATION.md) first. $note [Setup and updates](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/MACOS.md). Built from $GITHUB_SHA."
