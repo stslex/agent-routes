@@ -6,6 +6,81 @@ import Testing
 @testable import AgentRoutes
 
 extension PanelWindowTests {
+    @MainActor private func descendants<T: NSView>(_ view: NSView, _: T.Type) -> [T] {
+        let nested = view.subviews.flatMap { descendants($0, T.self) }
+        guard let match = view as? T else { return nested }
+        return [match] + nested
+    }
+
+    @MainActor @Test func switchingActivityStepsKeepsOneHighlightAndAStableLead() async throws {
+        _ = NSApplication.shared
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency else { return }
+        let panel = Panel()
+        let rows = DemoFixtures.liveRows(frame: 0, russian: true)
+        #if !AGENT_ROUTES_DEMO
+        panel.rows = rows
+        #endif
+        let host = NSHostingView(rootView: Activity().environment(panel).slexTheme())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1020, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        window.alphaValue = 0.01
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+        window.display()
+        try await Task.sleep(for: .milliseconds(350))
+
+        func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: host) }
+        let history = try #require(descendants(host, NSScrollView.self).first {
+            $0.bounds.height < 90 && $0.bounds.width > 250
+        })
+        let strip = frame(history)
+        func controls() -> [NSVisualEffectView] {
+            descendants(host, NSVisualEffectView.self).filter {
+                !$0.isHiddenOrHasHiddenAncestor && $0.identifier?.rawValue == "SlexUi.controlMaterial"
+                    && frame($0).minX >= strip.minX
+            }
+        }
+        func highlights() -> [NSVisualEffectView] { controls().filter { strip.intersects(frame($0)) } }
+        func leads() -> [NSVisualEffectView] { controls().filter { frame($0).height > 90 } }
+        let highlight = try #require(highlights().first)
+        let lead = try #require(leads().first)
+        let initial = frame(lead)
+        let last = frame(highlight).midX
+        let first = strip.minX + 32
+
+        func select(_ x: CGFloat) async throws {
+            let point = host.convert(NSPoint(x: x, y: strip.midY), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+                window.sendEvent(try #require(event))
+            }
+            try await Task.sleep(for: .milliseconds(60))
+            #expect(highlights() == [highlight])
+            #expect(leads() == [lead])
+            #expect(frame(lead) == initial)
+        }
+
+        // Interrupt the transition, then reorder the list while inspecting an earlier step.
+        try await select(first)
+        try await select(last)
+        try await select(first)
+        var other = rows[0]
+        other["run_id"] = .string("other-run")
+        other["invocation_id"] = .string("other-invocation")
+        panel.rows.insert(other, at: 0)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(highlights() == [highlight])
+        #expect(frame(highlight).minX < first && frame(highlight).maxX > first)
+        #expect(leads() == [lead])
+        #expect(frame(lead) == initial)
+    }
+
     @MainActor @Test func routeRowsAndWorkflowInspectorRespondToPointerClicks() async throws {
         _ = NSApplication.shared
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -33,10 +108,6 @@ extension PanelWindowTests {
         window.orderBack(nil)
         window.display()
 
-        func descendants<T: NSView>(_ view: NSView, _: T.Type) -> [T] {
-            if let match = view as? T { return [match] }
-            return view.subviews.flatMap { descendants($0, T.self) }
-        }
         func click(_ point: NSPoint) async throws {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],

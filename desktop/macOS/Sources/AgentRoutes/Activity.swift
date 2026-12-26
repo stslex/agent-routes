@@ -161,7 +161,7 @@ struct Activity: View {
             }
             .frame(minWidth: 232, idealWidth: 278, maxWidth: 334)
             if let group = current {
-                InvocationDetails(group: group, active: p.windowActive && p.tab == 0)
+                InvocationDetails(group: group, active: p.windowActive && p.tab == 0, selectedInvocation: $selected)
                     #if DEBUG && AGENT_ROUTES_DEMO
                     .environment(playback)
                     #endif
@@ -233,12 +233,19 @@ struct Activity: View {
     }
 }
 
+private struct SelectedStepBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
 private struct InvocationDetails: View {
     @Environment(Panel.self) private var p
     @Environment(\.slexMotion) private var motion
     let group: [Doc]
     let active: Bool
-    @Namespace private var stepSelection
+    @Binding var selectedInvocation: String?
     #if DEBUG && AGENT_ROUTES_DEMO
     @Environment(DemoPlayback.self) private var playback
     private var animating: Bool { active && playback.playing }
@@ -246,7 +253,6 @@ private struct InvocationDetails: View {
     private var animating: Bool { active }
     #endif
     @State private var selectedRun: String?
-    @State private var events: [Doc] = []
 
     var body: some View {
         let row = group[0]
@@ -255,9 +261,11 @@ private struct InvocationDetails: View {
             VStack(alignment: .leading, spacing: 17) {
                 HStack {
                     Text(row.commandTitle).font(SlexType.title).textSelection(.enabled)
-                    Spacer()
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     AgentBadge(state: AgentState(run["state"].str), pill: true)
+                        .fixedSize().frame(minWidth: 120, alignment: .trailing)
                 }
+                .frame(minHeight: SlexMetrics.control)
                 HStack(spacing: 7) {
                     Image(systemName: "folder")
                     Text(row["workspace"].str).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
@@ -275,8 +283,8 @@ private struct InvocationDetails: View {
                     Text(run.activityHeading(phase: p.label(run["phase"].str))).font(SlexType.section)
                     Spacer()
                     #if DEBUG && AGENT_ROUTES_DEMO
-                    if run["simulation"].yes && run.runID == row.runID {
-                        demoControls(run)
+                    if row["simulation"].yes {
+                        demoControls(row)
                     }
                     #endif
                     if !run["legacy"].yes && !run["simulation"].yes {
@@ -284,45 +292,44 @@ private struct InvocationDetails: View {
                             Label(p.t("Log","Журнал"), systemImage: "list.bullet.rectangle")
                         }.buttonStyle(SlexActionStyle()).controlSize(.small)
                     }
-                }
-                if !run["workflow_reason"].str.isEmpty {
-                    Label(run["workflow_reason"].str, systemImage: "arrow.triangle.branch")
-                        .foregroundStyle(SlexInk.secondary).textSelection(.enabled)
-                }
-                AgentMap(run: run, active: animating)
-                    .id(run.runID)
-                    .modifier(LibraryArrival(selection: run.runID))
+                }.frame(minHeight: SlexMetrics.control)
+                reason(for: run)
+                AgentMap(run: run, active: animating, reservedSlots: group.lazy.map { $0["workers"].list.count }.max() ?? 0)
                 if run["read_scope"] != .null {
                     Text(p.t("Read", "Чтение") + " · " + run.readScope(p))
                         .font(SlexType.detail).textSelection(.enabled)
                 }
-                if !events.isEmpty { Text(p.t("Latest events","Последние события")).font(SlexType.section) }
-                ForEach(events.indices, id: \.self) { i in
-                    let event = events[i]
-                    let message = event["data"]["message"].str
-                    Text(["#\(event["worker"].int)", p.label(event["data"]["state"].str), p.eventMessage(message)]
-                        .filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(SlexInk.secondary)
+                if !run["legacy"].yes && !run["simulation"].yes {
+                    RunEvents(run: run, active: active).id(run.runID)
                 }
             }.padding(22)
         }
-        .task(id: active ? run : .null) {
-            guard active else { return }
-            events = []
-            guard !run["legacy"].yes && !run["simulation"].yes else { return }
-            await p.call("journal", ["run_id":run["run_id"]]) { reply in
-                if !Task.isCancelled { events = Array(reply["events"].list.suffix(6).reversed()) }
+    }
+
+    @ViewBuilder private func reason(for run: Doc) -> some View {
+        let text = run["workflow_reason"].str
+        let longest = group.lazy.map { $0["workflow_reason"].str }.max { $0.count < $1.count } ?? ""
+        if !longest.isEmpty {
+            ZStack(alignment: .topLeading) {
+                // Reserve up to two wrapped lines at the current width without
+                // truncating a longer explanation on the selected step.
+                Label(longest, systemImage: "arrow.triangle.branch").lineLimit(2).hidden()
+                if !text.isEmpty {
+                    Label(text, systemImage: "arrow.triangle.branch")
+                        .foregroundStyle(SlexInk.secondary).textSelection(.enabled)
+                }
             }
         }
     }
 
     #if DEBUG && AGENT_ROUTES_DEMO
     @ViewBuilder private func demoControls(_ run: Doc) -> some View {
-        if run["state"].str == "running" {
+        if run["state"].str != "completed" {
             Button { playback.playing.toggle() } label: {
                 Label(playback.playing ? p.t("Pause demo", "Пауза демо") : p.t("Resume demo", "Продолжить демо"),
                       systemImage: playback.playing ? "pause.fill" : "play.fill")
             }.buttonStyle(SlexActionStyle()).controlSize(.small)
-        } else if run["state"].str == "completed" {
+        } else {
             Button { playback.frame = 0; playback.playing = true } label: {
                 Label(p.t("Replay demo", "Повторить демо"), systemImage: "arrow.counterclockwise")
             }.buttonStyle(SlexActionStyle()).controlSize(.small)
@@ -330,54 +337,101 @@ private struct InvocationDetails: View {
     }
     #endif
 
+    private func stepButton(_ step: Doc, returning: Bool, chosen: Bool) -> some View {
+        let name = step["workflow"].str.isEmpty ? step["phase"].str : step["workflow"].str
+        let pass = step["workflow_pass"].int
+        let attempt = step["attempt"].int
+        return Button {
+            selectedInvocation = step.invocationID
+            selectedRun = step.runID
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Image(systemName: returning ? "arrow.uturn.backward" : AgentState(step["state"].str).symbol)
+                        .frame(width: 16, height: 16)
+                    Text((returning ? p.t("Resume ", "Возврат · ") : "") + name + (pass > 1 ? " · \(pass)" : ""))
+                }.font(.system(size: 12, weight: .semibold))
+                Text(step["step"].str + (attempt > 1 ? " · #\(attempt)" : ""))
+                    .font(SlexType.identifier).foregroundStyle(SlexInk.secondary)
+            }.padding(.horizontal, 12).frame(minHeight: 49)
+                .background(SlexMetrics.rowShape.fill(.primary.opacity(0.022)))
+                .contentShape(Rectangle())
+        }.buttonStyle(SlexActionStyle(.row))
+            .anchorPreference(key: SelectedStepBounds.self, value: .bounds) { chosen ? $0 : nil }
+            // A completed step's checkmark can otherwise imply selection to VoiceOver.
+            .accessibilityRemoveTraits(chosen ? [] : .isSelected)
+            .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
     private func history(_ run: Doc) -> some View {
         let steps = Doc.orderedSteps(group)
         return ScrollViewReader { reader in
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
-                    ForEach(steps.indices, id: \.self) { index in
-                        let step = steps[index]
-                        let returning = Doc.isReturn(steps, at: index)
-                        let name = step["workflow"].str.isEmpty ? step["phase"].str : step["workflow"].str
-                        let pass = step["workflow_pass"].int
-                        if index != 0 { Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary) }
-                        let chosen = step.runID == run.runID
-                        Button {
-                            withAnimation(motion.settle) { selectedRun = step.runID }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Label((returning ? p.t("Resume ", "Возврат · ") : "") + name + (pass > 1 ? " · \(pass)" : ""),
-                                      systemImage: returning ? "arrow.uturn.backward" : AgentState(step["state"].str).symbol)
-                                    .font(.system(size: 12, weight: chosen ? .semibold : .medium))
-                                Text(step["step"].str + (step["attempt"].int > 1 ? " · #\(step["attempt"].int)" : ""))
-                                    .font(SlexType.identifier).foregroundStyle(SlexInk.secondary)
-                            }.padding(.horizontal, 12).frame(minHeight: 49)
-                                .background {
-                                    if chosen {
-                                        SlexSelection(in: SlexMetrics.rowShape)
-                                            .overlay(alignment: .leading) {
-                                                Capsule().fill(.primary).frame(width: 2, height: 19).padding(.leading, 5)
-                                            }
-                                            .matchedGeometryEffect(id: "step", in: stepSelection)
-                                    } else {
-                                        SlexMetrics.rowShape.fill(.primary.opacity(0.022))
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                        }.buttonStyle(SlexActionStyle(.row))
-                            .accessibilityRemoveTraits(step.runID == run.runID ? [] : .isSelected)
-                            .accessibilityAddTraits(step.runID == run.runID ? .isSelected : [])
-                            .id(step.runID)
+                    ForEach(Array(steps.enumerated()), id: \.element.runID) { index, step in
+                        // One scroll target per step, including its leading separator.
+                        HStack(spacing: 8) {
+                            if index != 0 { Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary) }
+                            stepButton(step, returning: Doc.isReturn(steps, at: index), chosen: step.runID == run.runID)
+                        }
                     }
-                }.padding(.horizontal, 3).padding(.vertical, 5)
+                }
+                // Move one glass plate. Animating the selection itself also crossfades
+                // the worker cards and interpolates the surrounding scroll layout.
+                .backgroundPreferenceValue(SelectedStepBounds.self) { anchor in
+                    GeometryReader { proxy in
+                        if let anchor {
+                            let rect = proxy[anchor]
+                            SlexSelection(in: SlexMetrics.rowShape)
+                                .overlay(alignment: .leading) {
+                                    Capsule().fill(.primary).frame(width: 2, height: 19).padding(.leading, 5)
+                                }
+                                .frame(width: rect.width, height: rect.height)
+                                .offset(x: rect.minX, y: rect.minY)
+                                .animation(motion.settle, value: run.runID)
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+                .padding(.horizontal, 3).padding(.vertical, 5)
             }
             .defaultScrollAnchor(.trailing, for: .initialOffset)
-            .onChange(of: run.runID, initial: true) { previous, id in
-                withAnimation(previous == id ? nil : motion.settle) { reader.scrollTo(id) }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in
+                reader.scrollTo(run.runID, anchor: run.runID == group.first?.runID ? .trailing : nil)
+            }
+            .onChange(of: run.runID) { _, id in
+                withAnimation(motion.settle) { reader.scrollTo(id) }
             }
         }
     }
 }
+
+private struct RunEvents: View {
+    @Environment(Panel.self) private var p
+    let run: Doc
+    let active: Bool
+    @State private var events: [Doc] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 17) {
+            if !events.isEmpty { Text(p.t("Latest events","Последние события")).font(SlexType.section) }
+            ForEach(events.indices, id: \.self) { i in
+                let event = events[i]
+                let message = event["data"]["message"].str
+                Text(["#\(event["worker"].int)", p.label(event["data"]["state"].str), p.eventMessage(message)]
+                    .filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(SlexInk.secondary)
+            }
+        }
+        .task(id: active ? run : .null) {
+            guard active else { return }
+            // Retain this run's last snapshot while polling. A different run
+            // gets its own view identity and cannot display these events.
+            await p.call("journal", ["run_id":run["run_id"]]) { reply in
+                if !Task.isCancelled { events = Array(reply["events"].list.suffix(6).reversed()) }
+            }
+        }
+    }
+}
+
 extension Array where Element == Doc { var firstID: String { first?.invocationID ?? "" } }
 extension Doc {
     var commandTitle: String {

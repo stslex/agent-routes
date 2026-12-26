@@ -55,11 +55,15 @@ extension Doc {
 struct AgentMap: View {
     let run: Doc
     let active: Bool
+    let reservedSlots: Int
     @Environment(Panel.self) private var p
     @Environment(\.slexMotion) private var motion
-    @State private var selected = 0
+    @State private var selectedByRun: [String: Int] = [:]
     private var jobs: [Doc] { run["workers"].list }
-    private var current: Int { jobs.indices.contains(selected) ? selected : 0 }
+    private var current: Int {
+        guard let index = selectedByRun[run.runID], jobs.indices.contains(index) else { return 0 }
+        return index
+    }
     private var completed: Int { jobs.filter { ["completed","accepted"].contains($0["state"].str) }.count }
     private let stride: CGFloat = 66
 
@@ -104,15 +108,20 @@ struct AgentMap: View {
                         .background(alignment: .top) {
                             SlexListSelection(index: current, rowHeight: stride - 8, spacing: 8)
                         }
+                        // Travel and status animation are meaningful only within one team.
+                        .id(run.runID)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                     }.frame(width: width, height: height)
                 }
-                .frame(height: max(134, CGFloat(jobs.count) * stride))
+                // Keep the hub and detail card still when a small team hands off to
+                // a single worker. Larger teams only take the space they need.
+                .frame(height: max(134, CGFloat(max(jobs.count, min(reservedSlots, 3))) * stride))
                 .padding(16)
                 .background(.primary.opacity(0.028), in: SlexMetrics.formShape)
                 .overlay(SlexMetrics.formShape.strokeBorder(.primary.opacity(0.07)))
                 details(current)
                     .modifier(LibraryArrival(selection: String(current)))
+                    .id(run.runID)
             }
             if !run["lead_model"].str.isEmpty {
                 Text(p.t("Lead model", "Модель ведущего") + " · " + run["lead_model"].str)
@@ -128,7 +137,7 @@ struct AgentMap: View {
 
     private func node(_ i: Int) -> some View {
         let job = jobs[i], state = AgentState(job["state"].str)
-        return Button { selected = i } label: {
+        return Button { selectedByRun[run.runID] = i } label: {
             HStack(spacing: 10) {
                 Image(systemName: state.symbol)
                     .font(.system(size: 17, weight: .medium))
