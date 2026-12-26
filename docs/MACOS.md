@@ -4,11 +4,11 @@ Requires **Apple Silicon and macOS 26 or later**. Upgrading from 0.x? Read the [
 
 ## Install
 
-1. Open [Agent Routes releases](https://github.com/stslex/agent-routes/releases) and find the newest **Agent Routes for macOS** release. Download the file ending in `-macos26-arm64.zip` under **Assets**.
-2. In Finder, double-click the ZIP to extract **Agent Routes.app**.
-3. Drag **Agent Routes.app** to **Applications** and open it there.
+1. In the newest [Agent Routes for macOS release](https://github.com/stslex/agent-routes/releases), choose **Download the DMG**. The filename ends in `-macos26-arm64.dmg`.
+2. Double-click the DMG. In the window that opens, drag **Agent Routes.app** onto **Applications**.
+3. Eject **Agent Routes** in Finder and open the app from **Applications**.
 
-The app includes the MCP server. Installation needs no Terminal commands or build scripts. The release notes list the signing and notarization status. [Archive verification](DEVELOPMENT.md#verify-a-downloaded-macos-release) is optional. If macOS blocks the app, check those notes and your Mac’s security policy.
+The app includes the MCP server. The ZIP is for automatic updates. You only need the DMG for installation. The release notes list the signing and notarization status. If macOS blocks the app, check those notes and your Mac’s security policy.
 
 ## Connect your chat
 
@@ -33,4 +33,4 @@ With **Menu bar** enabled, closing the window leaves the panel running. Click th
 
 Agent Routes looks for worker CLIs on the launch path, in `~/.local/bin` and in Homebrew locations. The sandbox must be able to start the selected executable. A wrapper that depends on a separate interpreter or a private package tree outside the sandbox can fail. The engine never falls back to running that worker unrestricted.
 
-[Build and test from source](DEVELOPMENT.md#macos)
+[Verify the download](DEVELOPMENT.md#verify-a-downloaded-macos-release) · [Build and test from source](DEVELOPMENT.md#build-and-test-the-app)

@@ -40,10 +40,28 @@ if [[ -n "${NOTARY_PROFILE:-}" ]]; then
   xcrun stapler staple "$app"
   xcrun stapler validate "$app"
 fi
-archive="AgentRoutes-$version-macos26-arm64.zip"
-ditto -c -k --keepParent "$app" "$work/$archive"
-mv "$work/$archive" "dist/$archive"
-(cd dist && shasum -a 256 "$archive" > "$archive.sha256")
+name="AgentRoutes-$version-macos26-arm64"
+# Existing installations look for this exact ZIP name when checking for updates.
+ditto -c -k --keepParent "$app" "$work/$name.zip"
+
+mkdir "$work/volume"
+ditto "$app" "$work/volume/Agent Routes.app"
+ln -s /Applications "$work/volume/Applications"
+image="$work/$name.dmg"
+hdiutil create -volname "Agent Routes" -srcfolder "$work/volume" -fs HFS+ -format UDZO "$image"
+if [[ "$identity" != "-" ]]; then
+  codesign --sign "$identity" --timestamp --identifier io.github.stslex.AgentRoutes.dmg "$image"
+  codesign --verify --strict "$image"
+fi
+if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+  xcrun notarytool submit "$image" "${auth[@]}" --wait
+  xcrun stapler staple "$image"
+  xcrun stapler validate "$image"
+fi
+for file in "$name.dmg" "$name.zip"; do
+  mv "$work/$file" "dist/$file"
+  (cd dist && shasum -a 256 "$file" > "$file.sha256")
+done
 if [[ -d "dist/Agent Routes.app" ]]; then mv "dist/Agent Routes.app" "$work/previous.app"; fi
 mv "$app" dist/
-echo "Built dist/$archive"
+echo "Built dist/$name.dmg and dist/$name.zip"

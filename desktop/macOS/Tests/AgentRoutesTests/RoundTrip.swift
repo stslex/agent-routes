@@ -71,16 +71,20 @@ private func people() -> [Doc] {
 
 @Test func updatesRequireStableExactAssetAndDigest() throws {
     func release(_ version: String, host: String = "github.com", draft: Bool = false,
-                 pre: Bool = false, size: Int = 64) throws -> Release {
-        let name = "AgentRoutes-\(version)-macos26-arm64.zip"
-        let url = try #require(URL(string: "https://\(host)/stslex/agent-routes/releases/download/macos-v\(version)/\(name)"))
-        let asset = Release.Asset(name: name, browser_download_url: url, digest: "sha256:" + String(repeating: "a", count: size))
-        return Release(tag_name: "macos-v" + version, draft: draft, prerelease: pre, assets: [asset])
+                 pre: Bool = false, size: Int = 64, formats: [String] = ["zip"]) throws -> Release {
+        let assets = try formats.map { format in
+            let name = "AgentRoutes-\(version)-macos26-arm64.\(format)"
+            let url = try #require(URL(string: "https://\(host)/stslex/agent-routes/releases/download/macos-v\(version)/\(name)"))
+            return Release.Asset(name: name, browser_download_url: url, digest: "sha256:" + String(repeating: "a", count: size))
+        }
+        return Release(tag_name: "macos-v" + version, draft: draft, prerelease: pre, assets: assets)
     }
-    let list = try [release("1.0.10"), release("1.0.9"), release("1.1.0", draft: true),
+    let list = try [release("1.0.10", formats: ["dmg", "zip"]), release("1.0.11", formats: ["dmg"]),
+                    release("1.0.9"), release("1.1.0", draft: true),
                     release("1.2.0", pre: true), release("2.0.0", host: "invalid.example"),
                     release("2.1.0", size: 63), release("3.01.0")]
     #expect(Release.latest(list, after: "1.0.8")?.version == "1.0.10")
+    #expect(list[0].asset?.name == "AgentRoutes-1.0.10-macos26-arm64.zip")
     #expect(Release.latest(list, after: "1.0.10") == nil)
     #expect(Release.latest(list, after: "invalid") == nil)
     #expect(throws: Problem.self) { try list[0].verify(Data("damaged archive".utf8)) }

@@ -1,6 +1,6 @@
 # 1.0 release notes and migration
 
-This release replaces the runtime with Rust, the Linux Python bridge with C++20 and the macOS UI with a SwiftUI client for Apple Silicon on macOS 26+. The zipped macOS artifact uses a new platform suffix so 0.x updaters cannot select it.
+This release replaces the runtime with Rust, the Linux Python bridge with C++20 and the macOS UI with a SwiftUI client for Apple Silicon on macOS 26+. The 0.x updater cannot select the new platform-specific ZIP. On Mac, [install the new app from the DMG](MACOS.md#install) after completing step 1.
 
 ## Upgrade
 

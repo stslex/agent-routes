@@ -6,7 +6,10 @@ Give your coding chat a team of workers or a workflow to run. The agent in your 
 
 ## Connect your chat
 
-Install Agent Routes for [Linux](docs/NIX.md) or [macOS](docs/MACOS.md). In your MCP client, add a local **stdio** server with this launch command.
+- **[macOS](docs/MACOS.md)** · Open the [release DMG](https://github.com/stslex/agent-routes/releases) and drag **Agent Routes.app** onto **Applications**.
+- **[Linux](docs/NIX.md)** · Install with Nix and open the panel.
+
+In your MCP client, add a local **stdio** server with this launch command.
 
 ~~~sh
 agent-routes mcp

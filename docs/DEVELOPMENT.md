@@ -53,7 +53,7 @@ The optional package arguments `openCodeCA` and `proxyPorts` configure the OpenC
 
 ### Verify a downloaded macOS release
 
-To check a published archive, download its ZIP and `SHA256SUMS` from the same release. In the download directory, run `shasum -a 256 -c SHA256SUMS`. After extracting the app into Applications, run `codesign --verify --deep --strict "/Applications/Agent Routes.app"` to check the bundle signature.
+Download the DMG and `SHA256SUMS` from the same release into an empty folder. In that folder, run `grep '\.dmg$' SHA256SUMS | shasum -a 256 -c -` and check for `OK` beside the DMG filename. After [installing the app](MACOS.md#install), run `codesign --verify --deep --strict "/Applications/Agent Routes.app"` to check the bundle signature.
 
 ### Build and test the app
 
@@ -71,19 +71,13 @@ swift test --package-path desktop/macOS
 
 For interactive QA use a disposable macOS account or VM with synthetic data. A Finder or window manager relaunch may drop a temporary `HOME` and reconnect the app to the signed-in user's configuration. Keep a test bundle out of Applications. Opening an existing 0.x catalog displays a preview. Saving changes or refreshing commands still performs migration.
 
-Build and exercise an extracted archive on a **disposable macOS account or VM**. Start in a clean checkout. The build replaces its previous output in `dist`. The archive check launches the GUI.
+Build and exercise both packages on a **disposable macOS account or VM**. Start in a clean checkout. The build replaces its previous output in `dist`. The package check launches the GUI.
 
 ~~~sh
-set -euo pipefail
 desktop/macOS/scripts/build.sh 1.0.0
-archive=AgentRoutes-1.0.0-macos26-arm64.zip
-(cd dist && shasum -a 256 -c "$archive.sha256")
-lab=$(mktemp -d)
-trap 'rm -rf "$lab"' EXIT
-ditto -x -k "dist/$archive" "$lab"
-app="$lab/Agent Routes.app"
-desktop/macOS/scripts/check-archive.sh "$app" 1.0.0
-AR_BIN="$app/Contents/Resources/engine/agent-routes" AR_ISOLATION_TEST=1 python3 -B tests/contracts/test_engine.py -v
+desktop/macOS/scripts/check-packages.sh 1.0.0
 ~~~
 
-The default signature is ad hoc. The script checks architecture, nested signatures, update validation, both themes, all five tabs, a window-local drag, status button activation and two upgrade previews. The Swift tests separately save and reopen the graph layout through Rust. A synthetic button action and mouse events do not establish physical pointer behavior, VoiceOver quality or visual layout on every display. Google login requires a signed Antigravity CLI, its credential scope and the login Keychain. The offline checks use no live sign-ins.
+The DMG contains the app and a link to `/Applications`. Keep the matching ZIP for the built-in updater. By default the app is ad hoc signed. With the release credentials configured, CI signs and notarizes the app and the disk image, then computes both checksums.
+
+The package check mounts the DMG read-only, verifies the link, copies the app into a temporary Applications directory and ejects the image. It compares the copy with the extracted update ZIP and tests the installed copy. Checks cover architecture, nested signatures, update validation, both themes, all five tabs, a window-local drag, status button activation and two upgrade previews. The Swift tests separately save and reopen the graph layout through Rust. A synthetic button action and mouse events do not establish physical pointer behavior, VoiceOver quality or visual layout on every display. Google login requires a signed Antigravity CLI, its credential scope and the login Keychain. The offline checks use no live sign-ins.
