@@ -18,7 +18,10 @@ ColumnLayout {
     readonly property bool multi: graph.kind === "multi"
     readonly property var allowedWorkflows: multi ? Object.keys(app.cfg.workflows).filter(k =>
         k !== editor.original && k !== editor.key && app.cfg.workflows[k].graph.kind === "workflow") : []
-    readonly property var workflowChoices: multi ? [...new Set(allowedWorkflows.concat(graph.workflows || []))] : []
+    // Keep the Repeater model (and keyboard focus) until the ordered IDs change.
+    readonly property string workflowChoiceIds: JSON.stringify(
+        multi ? [...new Set(allowedWorkflows.concat(graph.workflows || []))] : [])
+    readonly property var workflowChoices: JSON.parse(workflowChoiceIds)
     readonly property var layouts: editor.draft?.layout || ({})
     property var motion: null
     readonly property var phases: ["investigate", "implement", "review"]
@@ -210,6 +213,7 @@ ColumnLayout {
         model: flow.workflowChoices
         delegate: CheckBox {
             required property string modelData
+            objectName: "workflow-" + modelData
             text: "$" + modelData + " · " + (flow.allowedWorkflows.includes(modelData)
                 ? (app.cfg.workflows[modelData]?.name || "") : app.t("Unavailable", "Недоступен"))
             checked: (flow.graph.workflows || []).includes(modelData)

@@ -69,14 +69,28 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         auto *spin = item("timeoutSpin");
         return tray && spin && check(R"JS(
             control.checked = !win.cfg.tray
-            page.finish(true)
-            return control.checked === win.cfg.tray
+            page.finish()
+            if (control.checked !== win.cfg.tray) return false
+            // Detach the binding again before the successful write below.
+            control.checked = win.cfg.tray
+            return true
         )JS", tray) && check(R"JS(
             if (!control.enabled || control.value !== 10) return false
             control.value = 17
             control.valueModified()
             return true
         )JS", spin);
+    }
+    if (page == 5) {
+        // The real preferences reply has arrived. A later catalog reload must
+        // still update both controls, without submitting another write.
+        auto *tray = item("traySwitch");
+        auto *spin = item("timeoutSpin");
+        return tray && spin && check(R"JS(
+            if (!page.ready || control.value !== 17) return false
+            win.cfg = Object.assign({}, win.cfg, {tray:true, timeout_minutes:23})
+            return control.value === 23
+        )JS", spin) && check("return control.checked && control.enabled && page.ready", tray);
     }
     if (page == 3)
         return check("page.edit('zz-mac'); return page.draft.codex_login && !page.dirty")
@@ -117,7 +131,26 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         if (!check(R"JS(
             page.key = "renamed"
             page.change("graph", {kind:"multi", nodes:[], workflows:[]})
-            if (page.form.allowedWorkflows.join(",") !== "sibling") return false
+            return page.form.allowedWorkflows.join(",") === "sibling"
+        )JS"))
+            return false;
+        auto *choice = item("workflow-sibling");
+        if (!choice)
+            return false;
+        choice->forceActiveFocus();
+        for (bool selected : {true, false}) {
+            QTest::keyClick(window, Qt::Key_Space);
+            if (item("workflow-sibling") != choice || !choice->hasActiveFocus()
+                || choice->property("checked").toBool() != selected || !check(R"JS(
+                const flow = page.form
+                const ids = flow.workflowChoices
+                flow.put("description", "updated")
+                return ids === flow.workflowChoices && control.activeFocus
+                    && flow.graph.workflows.includes("sibling") === control.checked
+            )JS", choice))
+                return false;
+        }
+        if (!check(R"JS(
             page.key = "sibling"
             if (page.form.allowedWorkflows.length !== 0) return false
             page.form.put("workflows", ["sibling","missing"])

@@ -13,18 +13,16 @@ ScrollView {
         writing = true;
         app.call(values ? "preferences" : "sync", Object.assign({revision: app.revision}, values || {}));
     }
-    function finish(failed) {
+    function finish() {
+        traySwitch.checked = Qt.binding(() => !!view.app.cfg.tray);
+        timeoutSpin.value = Qt.binding(() => view.app.cfg.timeout_minutes || 30);
         writing = false;
-        if (failed) {
-            traySwitch.checked = Qt.binding(() => !!view.app.cfg.tray);
-            timeoutSpin.value = Qt.binding(() => view.app.cfg.timeout_minutes || 30);
-        }
     }
     Connections {
         target: native
-        function onReply(tag, data, message) {
+        function onReply(tag) {
             if (tag === "preferences" || tag === "sync")
-                view.finish(!!message);
+                view.finish();
         }
     }
     contentWidth: availableWidth

@@ -266,7 +266,7 @@ int main(int argc, char **argv) {
         }
         if (tab == 5) {
             if (qml.newQObject(window).property("cfg").property("timeout_minutes").toInt() == 17)
-                app.quit();
+                app.exit(exercisePanel(qml, window, tab) ? 0 : 4);
             return;
         }
         if (tab >= 0)
