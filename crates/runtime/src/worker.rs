@@ -126,7 +126,14 @@ async fn one(p: std::sync::Arc<Plan>, n: usize) -> Result<()> {
         tokio::select! {
         res=&mut task=>{match res{
         Ok(Ok(out))=>{save(&job(run,n)?.join("result.json"),&out)?;db.finish(run,n,"completed","result ready")?;}
-        Ok(Err(_))=>{db.finish(run,n,"failed","Verify provider, assignment and input scope before retrying.")?;}
+        Ok(Err(error))=>{
+            // Only publish the fixed diagnostic, never raw provider output.
+            if let Some(catalog) = error.downcast_ref::<providers::CatalogUnavailable>() {
+                db.finish(run, n, "failed", &catalog.to_string())?;
+            } else {
+                db.finish(run,n,"failed","Verify provider, assignment and input scope before retrying.")?;
+            }
+        }
         Err(_)=>db.finish(run,n,"interrupted","timeout, check provider before retry")?
         }break}
         _=tokio::time::sleep(Duration::from_millis(100))=>{if db.state(run,n)?=="cancelling"{db.finish(run,n,"cancelled","stopped")?;break}}

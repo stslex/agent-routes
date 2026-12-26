@@ -339,6 +339,8 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
             "/etc/resolv.conf",
             "/etc/hosts",
             "/etc/ssl/certs",
+            // NixOS links its CA bundles through /etc/static before /nix/store.
+            "/etc/static/ssl/certs",
             "/etc/nsswitch.conf",
         ] {
             if Path::new(file).exists() {

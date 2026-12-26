@@ -1,5 +1,17 @@
 use super::*;
+use std::time::Duration;
 use tokio::process::{ChildStdin, ChildStdout};
+
+#[derive(Debug)]
+pub struct CatalogUnavailable;
+
+impl std::fmt::Display for CatalogUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Antigravity did not return its model catalog. No prompt was sent.")
+    }
+}
+impl std::error::Error for CatalogUnavailable {}
+
 struct Client<'a> {
     input: &'a mut ChildStdin,
     lines: &'a mut BufReader<ChildStdout>,
@@ -99,14 +111,19 @@ pub async fn run(
     client.call("initialize",json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"agent-routes","version":"1.0.0"}})).await?;
     let params = json!({"cwd":cwd,"mcpServers":[]});
     let mut session = client.call("session/new", params.clone()).await?;
-    // A cold Antigravity catalog may arrive after the initial session.
-    // Retry session creation once, never a prompt or a failed selection.
-    if t.kind == "agy"
-        && !session["configOptions"]
+    // Two back-to-back sessions can both predate Antigravity's catalog.
+    // Retry only before selection, never a failed request or a prompt.
+    if t.kind == "agy" {
+        let mut delays = [250, 1000, 2500].into_iter();
+        while !session["configOptions"]
             .as_array()
             .is_some_and(|options| options.iter().any(|o| o["category"] == "model"))
-    {
-        session = client.call("session/new", params).await?;
+        {
+            text(&session["sessionId"])?;
+            let delay = delays.next().ok_or(CatalogUnavailable)?;
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            session = client.call("session/new", params.clone()).await?;
+        }
     }
     let sid = text(&session["sessionId"])?;
     client.session_id = Some(sid.to_owned());
@@ -180,4 +197,100 @@ pub async fn run(
         "incomplete ACP result"
     );
     Ok(client.output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A local ACP peer, with no network or access to a provider account.
+    async fn agy(script: &str) -> Result<Output> {
+        let mut peer = Command::new("sh")
+            .args(["-ec", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut lines = BufReader::new(peer.stdout.take().unwrap());
+        let integration = Integration {
+            kind: "agy".into(),
+            ..Default::default()
+        };
+        let exchange = run(
+            peer.stdin.as_mut().unwrap(),
+            &mut lines,
+            &integration,
+            "test",
+            "xhigh",
+            false,
+            ("/project", "test"),
+        );
+        let result = tokio::time::timeout(Duration::from_secs(10), exchange).await?;
+        drop(peer.stdin.take());
+        assert!(peer.wait().await?.success());
+        result
+    }
+
+    #[tokio::test]
+    async fn waits_for_catalog_before_selecting_and_prompting_once() {
+        let output = agy(
+            r#"
+            read -r line
+            echo '{"id":1,"result":{}}'
+            for id in 2 3; do
+                read -r line
+                case "$line" in *session/new*) ;; *) exit 1 ;; esac
+                printf '{"id":%d,"result":{"sessionId":"cold","configOptions":[{"category":"mode"}]}}\n' "$id"
+            done
+            read -r line
+            case "$line" in *session/new*) ;; *) exit 1 ;; esac
+            echo '{"id":4,"result":{"sessionId":"ready","configOptions":[{"id":"m","category":"model","currentValue":"test"},{"id":"e","category":"thought_level","currentValue":"high"}]}}'
+            read -r line
+            case "$line" in *session/set_config_option*ready*xhigh*) ;; *) exit 1 ;; esac
+            echo '{"id":5,"result":{"configOptions":[{"id":"m","currentValue":"test"},{"id":"e","currentValue":"xhigh"}]}}'
+            read -r line
+            case "$line" in *session/prompt*ready*) ;; *) exit 1 ;; esac
+            echo '{"method":"session/update","params":{"sessionId":"ready","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"ok"}}}}'
+            echo '{"id":6,"result":{"stopReason":"end_turn"}}'
+            ! read -r line
+            "#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.report, "ok");
+    }
+
+    #[tokio::test]
+    async fn rejected_model_selection_is_not_retried() {
+        let result = agy(
+            r#"
+            read -r line
+            echo '{"id":1,"result":{}}'
+            read -r line
+            echo '{"id":2,"result":{"sessionId":"ready","configOptions":[{"id":"m","category":"model","currentValue":"other"}]}}'
+            read -r line
+            case "$line" in *session/set_config_option*test*) ;; *) exit 1 ;; esac
+            echo '{"id":3,"error":{"code":-32602,"message":"unavailable"}}'
+            ! read -r line
+            "#,
+        )
+        .await;
+        assert!(result.is_err_and(|e| e.to_string() == "ACP request failed"));
+    }
+
+    #[tokio::test]
+    async fn missing_catalog_stops_without_a_prompt() {
+        let result = agy(r#"
+            read -r line
+            echo '{"id":1,"result":{}}'
+            for id in 2 3 4 5; do
+                read -r line
+                case "$line" in *session/new*) ;; *) exit 1 ;; esac
+                printf '{"id":%d,"result":{"sessionId":"cold","configOptions":[]}}\n' "$id"
+            done
+            ! read -r line
+            "#)
+        .await;
+        assert!(result.is_err_and(|e| e.is::<CatalogUnavailable>()));
+    }
 }

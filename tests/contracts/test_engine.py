@@ -698,13 +698,17 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         (shadow / "codex").write_text("non-executable")
         self.env["PATH"] = str(shadow) + ":" + self.env["PATH"]
         fake = home / "codex"
+        # On NixOS the files in /etc/ssl/certs link through /etc/static.
+        bundle = Path("/etc/ssl/certs/ca-certificates.crt")
+        check_ca = f"[[ -r {bundle} && -s {bundle} ]]" if bundle.is_file() else ""
         fake.write_text(
             fake.read_text().replace(
                 "set -eu",
-                """set -eu
+                f"""set -eu
 [[ -e .agent-routes.diff ]]
 rm .agent-routes.diff
 if [[ "$OSTYPE" == linux* ]]; then
+    {check_ca}
     command -v mv >/dev/null
     if mv "$HOME/.codex" "$HOME/moved" 2>/dev/null; then exit 42; fi
     : > "$HOME/.codex/cache"
@@ -2550,6 +2554,7 @@ config="$HOME/.config/opencode/opencode.json"
 if (: > "$config") 2>/dev/null; then exit 42; fi
 if [[ "$OSTYPE" == linux* ]]; then
     [[ -S /model.sock && ! -e "$HOME/.codex/auth.json" ]]
+    [[ ! -e /etc/ssl/certs && ! -e /etc/static/ssl/certs ]]
     command -v mv >/dev/null
     for parent in "$HOME/.config/opencode" "$HOME/.config"; do
         if mv "$parent" "$HOME/moved" 2>/dev/null; then exit 42; fi

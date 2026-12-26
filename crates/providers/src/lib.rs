@@ -11,6 +11,7 @@ use tokio::{
     process::Command,
 };
 mod acp;
+pub use acp::CatalogUnavailable;
 mod antigravity;
 pub mod quota;
 mod relay;
