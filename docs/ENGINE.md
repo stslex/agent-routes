@@ -23,7 +23,9 @@ The lead supplies concrete tasks. A user-approved connection may communicate wit
 
 The local relay authenticates a short-lived token before reading an upload. It accepts chunked HTTP/1 requests and limits the body to 32 MiB. Hermes Codex login receives that token in a private read-only profile. The configured Responses effort overrides the client value, and the default leaves the choice to the service. Linux waits for the private loopback listener before launching the client.
 
-For ACP and OpenCode reviews the engine can recover a structured final answer after tool use. Finding decisions must identify an actual finding from a completed worker. The CLI and both desktops use the same validation before changing a mark.
+Codex keeps the last nonblank completed message. OpenCode separates complete text parts with line breaks and sums token counts across steps, including cache reads and writes. Empty messages cannot replace an earlier answer. A CLI run with no substantive text fails. For ACP and OpenCode reviews the engine can recover a structured final answer after tool use.
+
+Finding decisions must identify an actual finding from a completed worker. The CLI and both desktops use the same validation before changing a mark.
 
 ## Local inspection
 

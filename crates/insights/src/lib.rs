@@ -111,7 +111,7 @@ pub fn mark_finding(db: &Db, run: &str, key: &str, decision: &str) -> Result<()>
     db.mark(run, key, &json!(decision))
 }
 pub fn analytics() -> Result<Value> {
-    let mut totals = Map::<u64>::new();
+    let mut totals = json!({});
     let mut known = 0;
     let mut workers = 0;
     let mut groups = Map::<Map<u64>>::new();
@@ -153,16 +153,9 @@ pub fn analytics() -> Result<Value> {
             } else {
                 Value::Null
             };
-            if let Some(usage) = metrics.as_object() {
+            if metrics.is_object() {
                 known += 1;
-                for (k, n) in usage {
-                    if k != "turns"
-                        && let Some(n) = n.as_u64()
-                    {
-                        let total = totals.entry(k.clone()).or_default();
-                        *total = total.saturating_add(n);
-                    }
-                }
+                add_token_counts(&mut totals, &metrics);
             }
         }
     }

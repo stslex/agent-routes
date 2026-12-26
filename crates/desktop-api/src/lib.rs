@@ -66,9 +66,6 @@ fn save_edit(req: &Value) -> Result<Value> {
             );
             node.legacy_native = !assigned;
         }
-        if entry.installed {
-            ar_workflows::check(&c, &c.workflows[k].graph)?
-        }
     }
     if k != old || remove {
         // Unresolved migration variants remain selectable after a rename.
@@ -105,6 +102,18 @@ fn save_edit(req: &Value) -> Result<Value> {
                     _ => unreachable!(),
                 }
             }
+        }
+    }
+    // Validate the graph that will actually be committed, including old -> k.
+    // Drafts can be incomplete, but a workflow must never include itself.
+    if group == "workflows" && !remove {
+        let entry = &c.workflows[k];
+        ensure!(
+            !entry.graph.workflows.iter().any(|id| id == k),
+            "a workflow cannot reference itself"
+        );
+        if entry.installed {
+            ar_workflows::check(&c, &entry.graph)?
         }
     }
     Ok(view(&catalog::commit(&c, field(req, "revision")?)?))

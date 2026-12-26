@@ -710,6 +710,68 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         profile = save({**connection, "codex_login": False}, saved["revision"])["value"]
         self.assertFalse(profile["catalog"]["targets"]["test"]["codex_login"])
 
+    def test_multi_rename_checks_final_references_before_commit(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_bytes())
+        leaf = {
+            "key": "a" * 32,
+            "name": "Leaf",
+            "graph": {
+                "kind": "workflow",
+                "nodes": [
+                    {
+                        "id": "inspect",
+                        "phase": "investigate",
+                        "lead": True,
+                        "outcome": "Inspect",
+                        "acceptance": "Report",
+                    }
+                ],
+            },
+        }
+        bundle = {
+            "key": "b" * 32,
+            "name": "Bundle",
+            "graph": {"kind": "multi", "workflows": ["leaf"]},
+        }
+        doc["workflows"] = {"leaf": leaf, "bundle": bundle}
+        self.file.write_text(json.dumps(doc))
+        before = self.file.read_bytes()
+        state = self.panel("load")["value"]
+
+        def save(original, key, value):
+            return self.panel(
+                "save",
+                group="workflows",
+                original=original,
+                key=key,
+                revision=state["revision"],
+                value=value,
+            )
+
+        for installed in (True, False):
+            for original, key, reference in [
+                ("bundle", "renamed", "bundle"),
+                ("bundle", "renamed", "renamed"),
+                ("bundle", "bundle", "bundle"),
+                ("leaf", "converted", "leaf"),
+            ]:
+                with self.subTest(installed=installed, key=key, reference=reference):
+                    value = {
+                        **doc["workflows"][original],
+                        "installed": installed,
+                        "graph": {"kind": "multi", "workflows": [reference]},
+                    }
+                    reply = save(original, key, value)
+                    self.assertIn("itself", reply.get("error", ""))
+                    self.assertEqual(self.file.read_bytes(), before)
+        state = save("leaf", "source", leaf)["value"]
+        updated = state["catalog"]["workflows"]["bundle"]
+        self.assertEqual(updated["graph"]["workflows"], ["source"])
+        state = save("bundle", "renamed", {**updated, "installed": True})["value"]
+        self.assertTrue(state["catalog"]["workflows"]["renamed"]["installed"])
+        self.assertEqual(self.panel("load")["value"], state)
+
     def test_rename_keeps_pending_migration_variants_editable(self):
         node = {
             "id": "ask",
@@ -1655,6 +1717,41 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
             self.assertEqual((self.root.parent / "private").read_text(), "PRIVATE")
 
     @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_codex_ignores_blank_messages_but_requires_a_report(self):
+        peer, req = self.replica()
+        req["assignments"] = req["assignments"][:1]
+        fake = Path(self.env["HOME"]) / "codex"
+        shell = fake.read_text().splitlines()[0] + "\nread -r -d '' task || true\n"
+        for key, messages, expected in [
+            ("empty", ["", "earlier", "final", ""], "final"),
+            ("spaces", ["answer", " \n"], "answer"),
+            ("missing", ["", "\t"], None),
+        ]:
+            with self.subTest(key=key):
+                frames = [
+                    {
+                        "type": "item.completed",
+                        "item": {"type": "agent_message", "text": s},
+                    }
+                    for s in messages
+                ]
+                fake.write_text(
+                    shell
+                    + "".join(
+                        f"printf '%s\\n' '{json.dumps(frame)}'\n" for frame in frames
+                    )
+                )
+                run = self.dispatch(peer, req, key)
+                status = self.wait_done(peer, run)["workers"][0]["state"]
+                if expected is None:
+                    self.assertEqual(status, "failed")
+                else:
+                    self.assertEqual(status, "completed")
+                    self.assertEqual(
+                        peer.call("result", run_id=run, worker=1)["report"], expected
+                    )
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
     def test_relay_model_ids(self):
         import socket
 
@@ -1702,7 +1799,11 @@ for model in "wrong" "${4#route/}"; do
     fi
 done
 echo '{"type":"text","part":{"text":"Reading"}}'
+echo '{"type":"step_finish","part":{"tokens":{"input":3,"output":2,"cache":{"read":1}}}}'
 echo '{"type":"tool_use","part":{"tool":"read"}}'
+echo '{"type":"text","part":{"text":""}}'
+echo '{"type":"step_finish","part":{"tokens":{"input":4,"cache":{"read":2,"write":1}}}}'
+echo '{"type":"step_finish","part":{}}'
 printf '%s\n' '{"type":"text","part":{"text":"[{\"severity\":\"low\",\"path\":\"file\",\"line\":1,\"risk\":\"'"$model"'\",\"evidence\":\"test\",\"reproduction\":\"test\"}]"}}'
 """
         )
@@ -1769,10 +1870,18 @@ printf '%s\n' '{"type":"text","part":{"text":"[{\"severity\":\"low\",\"path\":\"
                 )
                 result = peer.call("result", run_id=run, worker=1)
                 self.assertTrue(result["structured"])
+                self.assertTrue(result["report"].startswith("["))
+                self.assertEqual(
+                    result["usage"],
+                    {"input": 7, "output": 2, "cache": {"read": 3, "write": 1}},
+                )
                 self.assertEqual(result["findings"][0]["risk"], model.split("/", 1)[1])
                 proxy.setblocking(False)
                 with self.assertRaises(BlockingIOError):
                     proxy.accept()
+        usage = self.cli("analytics")["usage"]
+        self.assertEqual((usage["input"], usage["output"]), (14, 4))
+        self.assertEqual(usage["cache"], {"read": 6, "write": 2})
 
     @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
     def test_review_inputs_and_delegated_fix(self):

@@ -11,6 +11,39 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 pub type Map<T> = std::collections::BTreeMap<String, T>;
+
+/// OpenCode reports the counters of one step, including nested cache hits
+/// and writes. Use the same addition for step totals and worker totals.
+pub fn add_token_counts(total: &mut Value, sample: &Value) {
+    let Some(fields) = sample
+        .as_object()
+        .filter(|_| total.is_object() || total.is_null())
+    else {
+        return;
+    };
+    for (name, value) in fields {
+        if name == "turns" {
+            continue;
+        }
+        if name == "cache"
+            && value.is_object()
+            && (total[name].is_null() || total[name].is_object())
+        {
+            for kind in ["read", "write"] {
+                if let Some(n) = value[kind].as_u64() {
+                    let old = total[name][kind].as_u64().unwrap_or_default();
+                    total[name][kind] = json!(old.saturating_add(n));
+                }
+            }
+        } else if let Some(n) = value.as_u64()
+            && !total[name].is_object()
+        {
+            let old = total[name].as_u64().unwrap_or_default();
+            total[name] = json!(old.saturating_add(n));
+        }
+    }
+}
+
 pub fn uid() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }

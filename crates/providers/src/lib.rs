@@ -227,6 +227,42 @@ pub struct Output {
     pub usage: Value,
 }
 
+impl Output {
+    fn cli_event(&mut self, frame: &Value) -> Result<()> {
+        fn message(value: &Value) -> Option<&str> {
+            value.as_str().filter(|s| !s.trim().is_empty())
+        }
+        match frame["type"].as_str().unwrap_or_default() {
+            "item.completed" if frame["item"]["type"] == "agent_message" => {
+                if let Some(text) = message(&frame["item"]["text"]) {
+                    self.report = text.to_owned();
+                    self.after_tool = 0;
+                }
+            }
+            "turn.completed" if frame["usage"].is_object() => self.usage = frame["usage"].clone(),
+            "text" => {
+                if let Some(part) = message(&frame["part"]["text"]) {
+                    // OpenCode text parts are complete messages.
+                    let previous = self.report.len();
+                    if previous > 0 && !self.report.ends_with('\n') && !part.starts_with('\n') {
+                        self.report.push('\n');
+                    }
+                    if self.after_tool == previous {
+                        self.after_tool = self.report.len();
+                    }
+                    self.report.push_str(part);
+                }
+            }
+            "tool_use" | "tool_call" => self.after_tool = self.report.len(),
+            "step_finish" => add_token_counts(&mut self.usage, &frame["part"]["tokens"]),
+            "error" | "turn.failed" => bail!("provider error"),
+            _ => {}
+        }
+        ensure!(self.report.len() < 2 * 1024 * 1024, "oversize report");
+        Ok(())
+    }
+}
+
 pub async fn execute(
     t: &Integration,
     expected: &Value,
@@ -495,23 +531,51 @@ pub async fn execute(
         while let Some(line) = lines.next_line().await? {
             ensure!(line.len() < 32 * 1024 * 1024, "oversized frame");
             let frame: Value = serde_json::from_str(&line)?;
-            match frame["type"].as_str().unwrap_or_default() {
-                "item.completed" if frame["item"]["type"] == "agent_message" => {
-                    output.report = text(&frame["item"]["text"])?.to_string();
-                    output.after_tool = 0;
-                }
-                "turn.completed" => output.usage = frame["usage"].clone(),
-                "text" => output.report.push_str(text(&frame["part"]["text"])?),
-                "tool_use" | "tool_call" => output.after_tool = output.report.len(),
-                "step_finish" => output.usage = frame["part"]["tokens"].clone(),
-                "error" | "turn.failed" => bail!("provider error"),
-                _ => {}
-            }
-            ensure!(output.report.len() < 2 * 1024 * 1024, "oversize report");
+            output.cli_event(&frame)?;
         }
         ensure!(!output.report.is_empty(), "empty result");
         Ok(output)
     };
     let ((), result) = tokio::try_join!(exit, output)?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opencode_keeps_distinct_parts_and_a_clean_review_suffix() -> Result<()> {
+        let mut out = Output::default();
+        for frame in [
+            json!({"type":"text","part":{"text":"Читаю"}}),
+            json!({"type":"text","part":{"text":"Second part"}}),
+            json!({"type":"tool_use"}),
+            json!({"type":"text","part":{"text":"  "}}),
+            json!({"type":"text","part":{"text":"[]"}}),
+            json!({"type":"text","part":{"text":""}}),
+        ] {
+            out.cli_event(&frame)?;
+        }
+        assert_eq!(out.report, "Читаю\nSecond part\n[]");
+        assert_eq!(&out.report[out.after_tool..], "[]");
+        Ok(())
+    }
+
+    #[test]
+    fn step_totals_keep_missing_counts_and_saturate() -> Result<()> {
+        let mut out = Output::default();
+        for tokens in [
+            json!({"input": u64::MAX,"output": 1,"cache":{"read":2}}),
+            json!({"input": 1, "output": -1, "cache":{"write":3},"other":"ignored"}),
+            Value::Null,
+        ] {
+            out.cli_event(&json!({"type":"step_finish","part":{"tokens":tokens}}))?;
+        }
+        assert_eq!(
+            out.usage,
+            json!({"input":u64::MAX,"output":1,"cache":{"read":2,"write":3}})
+        );
+        Ok(())
+    }
 }
