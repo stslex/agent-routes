@@ -82,6 +82,45 @@ import Testing
     #expect(editor.draft["layout"] == .object(["step-10":point]))
 }
 
+@MainActor @Test func dragCommitsTheIDBeforeCapturingLayout() throws {
+    let editor = EditorSession("workflows")
+    let steps: [Doc] = ["first", "second"].map { .object(["id": .string($0)]) }
+    editor.draft["graph"]["nodes"] = .array(steps)
+    let point = Doc.array([.number(12), .number(7)])
+    editor.draft["layout"]["first"] = point
+    let original = editor.draft
+    for invalid in ["", "second"] {
+        editor.stageID(invalid, for: "first")
+        #expect(GraphCanvas.Drag(editor, index: 0) == nil)
+        #expect(GraphCanvas.Drag(editor, index: 1) == nil)
+        #expect(editor.undo.isEmpty && editor.draft == original)
+    }
+
+    editor.stageID("renamed", for: "first")
+    let drag = try #require(GraphCanvas.Drag(editor, index: 0))
+    let renamed = editor.draft
+    #expect(renamed["layout"] == .object(["renamed": point]))
+    #expect(editor.undo == [original])
+    #expect(drag.finish(editor, delta: CGSize(width: 8, height: 3)))
+    #expect(editor.undo == [original, renamed])
+    #expect(editor.draft["layout"] == .object(["renamed": .array([.number(20), .number(10)])]))
+    editor.draft = original
+    #expect(!drag.finish(editor, delta: CGSize(width: 4, height: 4)))
+    #expect(editor.draft == original)
+}
+
+@MainActor @Test func multiWorkflowExcludesSavedAndEditedIDs() {
+    let editor = EditorSession("workflows")
+    editor.original = "existing"
+    editor.key = "edited"
+    let single = Doc.object(["graph": .object(["kind": .string("workflow")])])
+    let workflows = Doc.object(["existing": single, "edited": single, "other": single,
+                                "multi": .object(["graph": .object(["kind": .string("multi")])])])
+    #expect(editor.allowedWorkflows(in: workflows) == ["other"])
+    editor.key = "fresh"
+    #expect(editor.allowedWorkflows(in: workflows) == ["edited", "other"])
+}
+
 @Test func updateAcceptsParentAliasesButRejectsLinkedBundleComponents() throws {
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)

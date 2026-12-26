@@ -16,6 +16,8 @@ ColumnLayout {
         current = 0
     readonly property var node: nodes[current] || ({})
     readonly property bool multi: graph.kind === "multi"
+    readonly property var allowedWorkflows: multi ? Object.keys(app.cfg.workflows).filter(k =>
+        k !== editor.original && k !== editor.key && app.cfg.workflows[k].graph.kind === "workflow") : []
     readonly property var layouts: editor.draft?.layout || ({})
     property var motion: null
     readonly property var phases: ["investigate", "implement", "review"]
@@ -204,7 +206,7 @@ ColumnLayout {
         }
     }
     Repeater {
-        model: flow.multi ? Object.keys(app.cfg.workflows).filter(k => k !== editor.key && app.cfg.workflows[k].graph.kind === "workflow") : []
+        model: flow.allowedWorkflows
         delegate: CheckBox {
             required property string modelData
             text: "$" + modelData + " · " + app.cfg.workflows[modelData].name

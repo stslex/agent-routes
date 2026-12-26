@@ -91,6 +91,16 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
             qWarning() << "Drag or undo failed" << start << before << step->position();
             return false;
         }
+        if (!check(R"JS(
+            page.key = "renamed"
+            page.change("graph", {kind:"multi", nodes:[], workflows:[]})
+            if (page.form.allowedWorkflows.join(",") !== "sibling") return false
+            page.key = "sibling"
+            if (page.form.allowedWorkflows.length !== 0) return false
+            page.reset(page.original)
+            return true
+        )JS"))
+            return false;
     }
 
     if (!type("modelField", "typed") || !check(R"JS(

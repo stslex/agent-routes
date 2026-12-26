@@ -61,6 +61,11 @@ with tempfile.TemporaryDirectory() as home:
         },
         "routes": {"team": {"name": "Team", "participants": people(1)}},
         "workflows": {
+            "sibling": {
+                "key": "f" * 32,
+                "name": "Sibling",
+                "graph": {"kind": "workflow", "nodes": []},
+            },
             "review": {
                 "name": "Review",
                 "key": "e" * 32,
@@ -83,7 +88,7 @@ with tempfile.TemporaryDirectory() as home:
                         },
                     ],
                 },
-            }
+            },
         },
     }
     path.write_text(json.dumps(config))

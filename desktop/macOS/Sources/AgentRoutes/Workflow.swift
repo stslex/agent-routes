@@ -4,7 +4,6 @@ import RyokuDesign
 struct Workflow: View {
     @EnvironmentObject var p: Panel
     @Binding var entry: Doc
-    let key: String
     @ObservedObject var editor: EditorSession
     @State private var selection = 0
     var graph: Binding<Doc> { $entry["graph"] }
@@ -47,10 +46,8 @@ struct Workflow: View {
         }
         if multi {
             Section(p.t("Allowed workflows","Доступные сценарии")) {
-                ForEach(p.catalog["workflows"].fields.keys.sorted(),id:\.self) { id in
-                    if id != key && p.catalog["workflows"][id]["graph"]["kind"].str == "workflow" {
-                        Toggle("$"+id,isOn:graph["workflows"].includes(id))
-                    }
+                ForEach(editor.allowedWorkflows(in: p.catalog["workflows"]), id: \.self) { id in
+                    Toggle("$"+id,isOn:graph["workflows"].includes(id))
                 }
             }
         } else {
@@ -75,7 +72,7 @@ struct Workflow: View {
                         ForEach(nodes.indices, id: \.self) { i in Text(nodes[i]["id"].str).tag(i) }
                     }
                 }
-                GraphCanvas(nodes:nodes,layout:$entry["layout"],current:selected)
+                GraphCanvas(editor: editor, current: selected)
             }
             if nodes.indices.contains(current) {
                 NodeFields(node:node, editor:editor, others:nodes.map { $0["id"].str }.filter { $0 != nodes[current]["id"].str })
@@ -154,13 +151,16 @@ struct Paths: View {
 // repositions it. Window coordinates avoid adding the live offset twice.
 final class NodeMouseView: NSView {
     override var intrinsicContentSize: NSSize { NSSize(width: 136, height: 56) }
+    var began: () -> Bool = { false }
     var changed: (CGSize) -> Void = { _ in }
     var ended: (CGSize?) -> Void = { _ in }
     private var start: NSPoint?
 
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) { start = event.locationInWindow }
+    override func mouseDown(with event: NSEvent) {
+        start = began() ? event.locationInWindow : nil
+    }
     override func mouseDragged(with event: NSEvent) {
         guard let start else { return }
         changed(Self.translation(from: start, to: event.locationInWindow))
@@ -177,10 +177,12 @@ final class NodeMouseView: NSView {
 }
 
 private struct NodeMouseArea: NSViewRepresentable {
+    let began: () -> Bool
     let changed: (CGSize) -> Void
     let ended: (CGSize?) -> Void
     func makeNSView(context: Context) -> NodeMouseView { NodeMouseView() }
     func updateNSView(_ view: NodeMouseView, context: Context) {
+        view.began = began
         view.changed = changed
         view.ended = ended
     }
@@ -188,10 +190,9 @@ private struct NodeMouseArea: NSViewRepresentable {
 
 struct GraphCanvas: View {
     @EnvironmentObject var p: Panel
-    let nodes: [Doc]
-    @Binding var layout: Doc
+    @ObservedObject var editor: EditorSession
     @Binding var current: Int
-    @State private var moving: Int?
+    @State private var drag: Drag?
     @State private var offset = CGSize.zero
     static func position(_ origin: CGPoint, by translation: CGSize) -> CGPoint {
         CGPoint(x:max(68,origin.x+translation.width), y:max(28,origin.y+translation.height))
@@ -200,15 +201,45 @@ struct GraphCanvas: View {
         let end = position(origin, by: translation)
         return .array([.number(Int(end.x.rounded())-68), .number(Int(end.y.rounded())-28)])
     }
-    func origin(_ i: Int) -> CGPoint {
-        let coords = layout[nodes[i]["id"].str]
+    static func origin(_ i: Int, coords: Doc) -> CGPoint {
         return coords.list.count == 2 ? CGPoint(x:coords[0].int+68,y:coords[1].int+28)
             : CGPoint(x:85+(i%3)*160,y:40+(i/3)*86)
     }
-    func point(_ i: Int) -> CGPoint {
-        Self.position(origin(i), by: moving == i ? offset : .zero)
+    // The mouse area can receive a press while the ID field still has focus.
+    // Resolve the node against the live draft after committing the rename.
+    @MainActor struct Drag {
+        let index: Int
+        let id: String
+        let origin: CGPoint
+
+        init?(_ editor: EditorSession, index: Int) {
+            guard !editor.busy, editor.draft["graph"]["nodes"].list.indices.contains(index),
+                  editor.commitID() else { return nil }
+            self.index = index
+            id = editor.draft["graph"]["nodes"][index]["id"].str
+            origin = GraphCanvas.origin(index, coords: editor.draft["layout"][id])
+        }
+
+        func finish(_ editor: EditorSession, delta: CGSize?) -> Bool {
+            guard !editor.busy, editor.rename == nil,
+                  editor.draft["graph"]["nodes"][index]["id"] == .string(id) else { return false }
+            if let delta {
+                var next = editor.draft
+                next["layout"][id] = GraphCanvas.coordinates(origin, by: delta)
+                editor.edit(next)
+            }
+            return true
+        }
     }
+
     var body: some View {
+        let nodes = editor.draft["graph"]["nodes"].list
+        let layout = editor.draft["layout"]
+        let points = nodes.enumerated().map { index, node in
+            let id = node["id"].str
+            if let drag, drag.index == index, drag.id == id { return Self.position(drag.origin, by: offset) }
+            return Self.position(Self.origin(index, coords: layout[id]), by: .zero)
+        }
         ScrollView([.horizontal,.vertical]) {
             ZStack(alignment:.topLeading) {
                 Canvas { context,_ in
@@ -216,7 +247,7 @@ struct GraphCanvas: View {
                         for parent in nodes[i]["requires"].list {
                             guard let j = nodes.firstIndex(where:{ $0["id"] == parent }) else { continue }
                             var line = Path()
-                            let a = point(j), b = point(i)
+                            let a = points[j], b = points[i]
                             line.move(to:a); line.addLine(to:b)
                             let angle = atan2(b.y-a.y,b.x-a.x)
                             let edge = min(68/max(0.001,abs(cos(angle))),28/max(0.001,abs(sin(angle)))) + 3
@@ -235,25 +266,26 @@ struct GraphCanvas: View {
                         .background(current == i ? RyokuInk.accent.opacity(0.18) : Color.gray.opacity(0.12),in:RoundedRectangle(cornerRadius:12))
                         .background(.background, in: RoundedRectangle(cornerRadius: 12))
                         .overlay {
-                            NodeMouseArea(changed: { delta in
-                                moving = i
+                            NodeMouseArea(began: {
+                                let start = Drag(editor, index: i)
+                                drag = start
+                                offset = .zero
+                                return start != nil
+                            }, changed: { delta in
                                 offset = delta
                             }, ended: { delta in
-                                moving = nil
-                                offset = .zero
-                                if let delta {
-                                    layout[nodes[i]["id"].str] = Self.coordinates(origin(i), by: delta)
-                                }
-                                current = i
+                                defer { drag = nil; offset = .zero }
+                                guard let drag, drag.index == i, drag.finish(editor, delta: delta) else { return }
+                                current = drag.index
                             })
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction { current = i }
-                        .position(point(i))
+                        .position(points[i])
                 }
-            }.frame(width:max(520,(nodes.indices.map { point($0).x }.max() ?? 0)+180),
-                    height:max(160,(nodes.indices.map { point($0).y }.max() ?? 0)+110))
+            }.frame(width:max(520,(points.map(\.x).max() ?? 0)+180),
+                    height:max(160,(points.map(\.y).max() ?? 0)+110))
         }.frame(height:180)
     }
 }

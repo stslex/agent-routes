@@ -250,9 +250,9 @@ import RyokuDesign
     // detached from the installed catalog, including during upgrade previews.
     private func exerciseCanvas(_ panel: Panel, log: (String) -> Void) async -> Bool {
         let editor = EditorSession("workflows")
-        let layout = Binding(get: { editor.draft["layout"] }, set: { editor.draft["layout"] = $0 })
         let node: Doc = .object(["id": .string("check"), "phase": .string("review")])
-        let view = GraphCanvas(nodes: [node], layout: layout, current: .constant(0)).environmentObject(panel)
+        editor.draft["graph"]["nodes"] = .array([node])
+        let view = GraphCanvas(editor: editor, current: .constant(0)).environmentObject(panel)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 180),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -282,14 +282,20 @@ import RyokuDesign
             (.leftMouseDown, 0, 0), (.leftMouseDragged, 23, 8),
             (.leftMouseDragged, 64, 32), (.leftMouseUp, 64, 32)
         ]
-        for (type, x, y) in events {
-            guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: center.x + x, y: center.y - y),
-                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) else { return false }
-            window.sendEvent(event)
-            try? await Task.sleep(for: .milliseconds(100))
+        for id in ["", "renamed"] {
+            editor.stageID(id, for: "check")
+            for (type, x, y) in events {
+                guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: center.x + x, y: center.y - y),
+                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) else { return false }
+                window.sendEvent(event)
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            if id.isEmpty && (!editor.undo.isEmpty || editor.draft["layout"] != .null) { return false }
         }
-        let position = editor.draft["layout"]["check"]
+        guard editor.undo.count == 2, editor.undo[1]["graph"]["nodes"][0]["id"].str == "renamed",
+              editor.draft["layout"]["check"] == .null else { return false }
+        let position = editor.draft["layout"]["renamed"]
         log("drag saved \(position[0].int), \(position[1].int)")
         return position == .array([.number(81), .number(44)])
     }

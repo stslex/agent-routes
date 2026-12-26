@@ -44,6 +44,12 @@ extension Binding where Value == Doc {
     init(_ group: String) { self.group = group }
     var dirty: Bool { rename != nil || draft != saved || key != original }
 
+    func allowedWorkflows(in entries: Doc) -> [String] {
+        entries.fields.keys.filter { id in
+            id != original && id != key && entries[id]["graph"]["kind"].str == "workflow"
+        }.sorted()
+    }
+
     func edit(_ value: Doc) {
         guard value != draft else { return }
         if undo.count >= 50 { undo.removeFirst() }
@@ -203,7 +209,7 @@ struct Library: View {
                         }
                         TextField(p.t("Proxy","Прокси"),text:editable["proxy"].text)
                         Button(p.t("Available models","Доступные модели")) { p.send("models",["key":.string(key)]) }.disabled(dirty || original.isEmpty)
-                    } else if draft != .null { Workflow(entry: editable, key: key, editor: editor) }
+                    } else if draft != .null { Workflow(entry: editable, editor: editor) }
                 }.formStyle(.grouped).id(original)
             }.frame(minWidth: 480)
         }.disabled(editor.busy || p.revision == .null)

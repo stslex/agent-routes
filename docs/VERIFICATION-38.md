@@ -11,7 +11,7 @@ The rows follow the issue in order. This is a map of checks and their limits. Us
 | 1 · Participant | Each occurrence has a separate ID, name, instructions, specialization, model and effort. The caller supplies the task. `many`, `many_workflow_participants_and_review` and Swift `bothEditorsRoundTripThroughRust` verify both kinds of assignment. |
 | 1 · Route | A reusable group can contribute a subset of its participants to a task. `retry_slots` and `live_route_and_joint_steps` select by ID. |
 | 1 · Specialized workflow | The graph contains steps, dependencies, expected outcomes, acceptance criteria and inputs. Rust `joins_live_references_and_cycles` checks broken graphs. |
-| 1 · Multi-workflow | `graph` and `multi_budgets_and_selected_material` exercise a subset and the chosen order. Nested multi-workflows and missing references are rejected by the graph validator. |
+| 1 · Multi-workflow | `graph` and `multi_budgets_and_selected_material` exercise a subset and the chosen order. `multi_rename_checks_final_references_before_commit` rejects self-references after renaming, including in drafts. Both editors exclude the original and pending IDs. |
 | 1 · Fixed and unset fields | `lead_aliases_and_independent_choices` preserves explicit fields and rejects overrides. `codex_local_catalog_and_efforts` rejects a known unsupported level. `live_route_and_joint_steps` checks the preview destination. |
 | 1 · Repeated occurrences | Swift `repeatedAssignments` tests duplicate, deletion, edit and reversal. Both editors save 100 separate occurrences of the same integration. `many` rejects duplicate IDs. `retry_slots` checks cancellation, stable IDs and fresh attempt IDs. |
 | 1 · Local skills | `hermes_profile` checks that the worker can use the selected skills without receiving the profile environment or Codex login. The provider relay holds the account material. No shared workflow skill store is created. |
@@ -53,7 +53,7 @@ The rows follow the issue in order. This is a map of checks and their limits. Us
 
 | Issue checklist | Evidence and remaining boundary |
 | --- | --- |
-| A1 · Custom client and second caller | `graph`, `isolated_worker`, `review_visibility_and_disconnect`. The local fake executable substitutes for an installed provider. |
+| A1 · Custom client and second caller | `graph`, `isolated_worker`, `review_visibility_and_disconnect`. Local fake executables exercise blank CLI messages and multi-step usage in `codex_ignores_blank_messages_but_requires_a_report` and `relay_model_ids`. |
 | A2 · Subtree, expansion, links and aliases | `client_roots_and_ambiguous_folder`, `confirm`, `subtree_and_consent`, `private_roots_with_aliased_home`, Rust scope tests and Darwin process guard. |
 | A3 · 100 occurrences | Swift `bothEditorsRoundTripThroughRust`, Qt `panel.py`, `many`, `many_workflow_participants_and_review` and `retry_slots`. The Qt fixture also exercises keyboard edits, selection changes, a mouse drag, single-step undo and filter refresh. |
 | A4 · Dynamic choices and consent | `lead_aliases_and_independent_choices`, `lead_takeover_declined`, `hermes_profile` and provider tests. |
