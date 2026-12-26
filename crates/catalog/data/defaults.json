@@ -1,0 +1,73 @@
+{
+  "name": "Agent Routes",
+  "targets": {
+    "glm": {
+      "name": "Hermes",
+      "kind": "hermes",
+      "model": "GLM",
+      "profile": "work",
+      "codex_login": false,
+      "google_login": false,
+      "proxy": "default",
+      "effort": "high",
+      "deep": "max",
+      "phase_effort": {}
+    },
+    "neon": {
+      "name": "Antigravity",
+      "kind": "agy",
+      "model": "gemini-4-neon",
+      "profile": "work",
+      "codex_login": false,
+      "google_login": false,
+      "proxy": "default",
+      "effort": "xhigh",
+      "deep": "xhigh",
+      "phase_effort": {}
+    }
+  },
+  "routes": {
+    "work-glm": {
+      "name": "GLM",
+      "members": [
+        "glm"
+      ],
+      "limit": 3,
+      "enabled": true,
+      "review_policy": "always",
+      "review_mode": "independent",
+      "review_roles": {},
+      "member_effort": {},
+      "public_instructions": ""
+    },
+    "work-neon": {
+      "name": "Neon",
+      "members": [
+        "neon"
+      ],
+      "limit": 2,
+      "enabled": true,
+      "review_policy": "always",
+      "review_mode": "independent",
+      "review_roles": {},
+      "member_effort": {},
+      "public_instructions": ""
+    },
+    "work-mixed": {
+      "name": "Mixed",
+      "members": [
+        "glm",
+        "neon"
+      ],
+      "limit": 2,
+      "enabled": true,
+      "review_policy": "always",
+      "review_mode": "independent",
+      "review_roles": {},
+      "member_effort": {},
+      "public_instructions": ""
+    }
+  },
+  "timeout_minutes": 30,
+  "tray": true
+}

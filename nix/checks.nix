@@ -1,67 +1,39 @@
-{ pkgs, package }:
+{pkgs, package}:
 let
-  # The same public entry point used by non-flake consumers.
-  withCA = import ../default.nix {
-    inherit pkgs;
-    openCodeCA = "/etc/ssl/certs/agent-routes-test.pem";
-    proxyPorts.work-lab = 3128;
-  };
-  tests = builtins.path {
-    path = ../tests;
-    name = "agent-routes-tests";
-    filter =
-      path: type:
-      baseNameOf path != "__pycache__"
-      && (type == "directory" || pkgs.lib.hasSuffix ".py" path || pkgs.lib.hasSuffix ".json" path);
-  };
-in
-{
-  smoke = pkgs.runCommand "agent-routes-smoke" { } ''
-    set -euo pipefail
-    bin="${pkgs.lib.getExe package}"
-    grep -Fx "Exec=$bin panel" "${package}/share/applications/agent-routes.desktop"
-    grep -Fq "/etc/ssl/certs/agent-routes-test.pem" "${pkgs.lib.getExe withCA}"
-    grep -F "AGENT_ROUTES_PROXY_WORK_LAB" "${pkgs.lib.getExe withCA}" | grep -Fq 'http://127.0.0.1:3128'
-    if grep -Fq "AGENT_ROUTES_PROXY_" "$bin"; then exit 1; fi
-
-    # Clients can start the MCP from an arbitrary working directory.
-    export HOME="$TMPDIR/home"
-    mkdir -p "$HOME" agent_routes
-    echo 'raise RuntimeError("shadowed")' > agent_routes/__init__.py
-    run_cli() {
-      env -i HOME="$HOME" PYTHONPATH="$PWD" "$bin" "$@"
-    }
-    run_cli init
-    run_cli bar
-    run_cli analytics --json | grep -F '"estimated_api_usd": null'
-    run_cli hosts
-    run_cli register --host codex
-    grep -Fx "command = \"$bin\"" "$HOME/.codex/config.toml"
-    run_cli doctor > doctor.txt
-    for tool in bwrap socat xdg-dbus-proxy git; do
-      grep -Fx "$tool found" doctor.txt
-    done
+  panel = package.overrideAttrs (old: {
+    pname = "agent-routes-panel-test";
+    cmakeFlags = [ "-DAR_PANEL_TEST=ON" ];
+  });
+in {
+  panel = pkgs.runCommand "agent-routes-qt-contract" {
+    AR_PANEL = "${panel}/bin/agent-routes-panel";
+    FONTCONFIG_FILE = pkgs.writeText "agent-routes-fonts.conf" ''
+      <fontconfig>
+        <dir>${pkgs.dejavu_fonts}/share/fonts</dir>
+        <cachedir prefix="xdg">fontconfig</cachedir>
+      </fontconfig>
+    '';
+    AR_BIN = pkgs.lib.getExe package;
+    nativeBuildInputs = [pkgs.python3];
+  } ''
+    AR_THEME=light AR_LANGUAGE=en python3 -B ${../tests/contracts/panel.py}
+    AR_THEME=dark AR_LANGUAGE=ru python3 -B ${../tests/contracts/panel.py}
     touch "$out"
   '';
 
-  unittest =
-    pkgs.runCommand "agent-routes-unittest"
-      {
-        nativeBuildInputs = package.tools;
-        FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
-        QT_QPA_PLATFORM = "offscreen";
-        QT_QUICK_BACKEND = "software";
-        QML_IMPORT_PATH = package.qtQmlPath;
-        QT_PLUGIN_PATH = package.qtPluginPath;
-        PYTHONPATH = "${package}/lib";
-      }
-      ''
-        export HOME="$TMPDIR/home" XDG_RUNTIME_DIR="$TMPDIR/runtime"
-        mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
-        # The offline pilot is a test helper, not part of the installed engine.
-        mkdir -p macOS/scripts
-        cp ${../macOS/scripts/review_fixtures.py} macOS/scripts/review_fixtures.py
-        ${package.python}/bin/python3 -B -m unittest discover -s ${tests} -v
-        touch "$out"
-      '';
+  contracts = pkgs.runCommand "agent-routes-contracts" {
+    nativeBuildInputs = package.tools ++ [pkgs.python3];
+    AR_BIN = pkgs.lib.getExe package;
+  } ''
+    export HOME="$TMPDIR/home"
+    mkdir -p "$HOME"
+    "$AR_BIN" init
+    # The builder checks tool discovery. The VM also checks actual launches.
+    "$AR_BIN" doctor | grep '"sandbox_installed":true'
+    "$AR_BIN" analytics --json
+    "$AR_BIN" register --host codex
+    grep 'agent-routes' "$HOME/.codex/config.toml"
+    python3 -B ${../tests/contracts/test_engine.py}
+    touch "$out"
+  '';
 }

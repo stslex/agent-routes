@@ -1,0 +1,357 @@
+//! One session per stdio transport. Only the peer may answer an elicitation.
+use anyhow::{Context, Result, ensure};
+use ar_core::{Value, json};
+use ar_runtime::{Request, Session, field};
+use rmcp::{RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
+use std::path::{Path, PathBuf};
+use tokio::sync::Mutex;
+type Ctx = RequestContext<RoleServer>;
+#[cfg(target_os = "macos")]
+mod files;
+#[cfg(target_os = "macos")]
+pub use files::serve_snapshot;
+struct Server {
+    session: Mutex<Session>,
+    cwd: PathBuf,
+}
+fn tools() -> Vec<Tool> {
+    let mut out = vec![];
+    let mut add = |name: &'static str, description: &'static str, fields: &str| {
+        let mut schema =
+            json!({"type":"object","properties":{},"required":[],"additionalProperties":false});
+        for f in fields.split_whitespace() {
+            let k = f.trim_end_matches('?');
+            let property = match k {
+                "preview_only" | "lead" | "patch" | "diff" | "competing" | "compare"
+                | "full_snapshot" => json!({"type":"boolean"}),
+                "after" | "limit" | "worker" | "parallelism" => {
+                    json!({"type":"integer","minimum":if k=="after"{0}else{1},"maximum":i64::MAX})
+                }
+                "sequence" | "files" => json!({"type":"array","items":{"type":"string"}}),
+                "graph" => json!({"type":"object"}),
+                "assignments" => {
+                    json!({"type":"array","items":{"type":"object","required":["participant_id","goal"],"additionalProperties":false,"properties":{"participant_id":{"type":"string"},"goal":{"type":"string"},"specialization":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}}}}})
+                }
+                "inputs" => {
+                    json!({"type":"array","items":{"type":"object","properties":{"source":{"enum":["patch","report"]},"run_id":{"type":"string"},"worker":{"type":"integer"}},"required":["source","run_id","worker"]}})
+                }
+                "phase" => json!({"enum":["implement","investigate","review"]}),
+                "action" => json!({"enum":["accepted","failed","rejected","cancelled"]}),
+                _ => json!({"type":"string"}),
+            };
+            schema["properties"][k] = property;
+            if f == k {
+                schema["required"].as_array_mut().unwrap().push(json!(k));
+            }
+        }
+        out.push(Tool::new(
+            name,
+            description,
+            schema.as_object().unwrap().clone(),
+        ));
+    };
+    add("routes_list", "List explicit commands.", "");
+    add(
+        "routes_capabilities",
+        "Local client and command availability.",
+        "command_id?",
+    );
+    add(
+        "routes_open",
+        "Open a user-selected command in this invocation folder. Report the exact active model.",
+        "command_id goal lead_model? preview_only?",
+    );
+    add(
+        "routes_workflow",
+        "Inspect current steps or choose a sequence from a multi-workflow.",
+        "invocation_id sequence?",
+    );
+    add(
+        "routes_authorize",
+        "Directly ask the user to approve an external folder or last-resort takeover.",
+        "invocation_id purpose folder? patch? workflow? step? phase?",
+    );
+    add(
+        "routes_preview",
+        "Preview one ready step. Provide explicit read files or full_snapshot. Only implementation paths may be patched.",
+        "invocation_id phase assignments? lead? workflow? step? scope_id? files? diff? base? full_snapshot? inputs? competing? compare? parallelism?",
+    );
+    add(
+        "routes_start",
+        "Start the exact preview. Reuse request_id only for the identical call.",
+        "invocation_id preview_id request_id",
+    );
+    add(
+        "routes_status",
+        "Read this connection's run status.",
+        "run_id? limit?",
+    );
+    add(
+        "routes_events",
+        "Read worker events from cursor.",
+        "run_id after?",
+    );
+    add(
+        "routes_result",
+        "Read a completed attempt and its isolated patch.",
+        "run_id worker",
+    );
+    add(
+        "routes_cancel",
+        "Stop one worker or the run.",
+        "run_id worker?",
+    );
+    add(
+        "routes_decide",
+        "Record lead decision after integration. Pick a worker for competing patches.",
+        "run_id action worker? report?",
+    );
+    add(
+        "routes_retry_preview",
+        "Preview a new attempt of one worker. Check possible previous charges.",
+        "run_id worker",
+    );
+    add(
+        "routes_retry",
+        "Dispatch the reviewed retry with a new request ID.",
+        "invocation_id preview_id request_id",
+    );
+    add("routes_check_plan", "Validate graph offline.", "graph");
+    add(
+        "routes_delivery",
+        "Read the run and its local checks.",
+        "run_id",
+    );
+    add(
+        "routes_diagnose",
+        "Read cached model information.",
+        "integration",
+    );
+    out
+}
+async fn ask(ctx: &Ctx, message: String, folder: bool) -> Result<Value> {
+    ensure!(
+        ctx.peer
+            .peer_info()
+            .is_some_and(|p| p.capabilities.elicitation.is_some()),
+        "client cannot confirm directly, no permission granted"
+    );
+    let schema = if folder {
+        json!({"type":"object","properties":{"folder":{"type":"string","title":"Absolute invocation folder"}},"required":["folder"]})
+    } else {
+        json!({"type":"object","properties":{"allow":{"type":"boolean","title":"Allow this action once","default":false}},"required":["allow"]})
+    };
+    let request =
+        serde_json::from_value(json!({"mode":"form","message":message,"requestedSchema":schema}))?;
+    let response = ctx.peer.create_elicitation(request).await?;
+    ensure!(response.action == ElicitationAction::Accept, "declined");
+    let v = response.content.context("no answer")?;
+    ensure!(folder || v["allow"] == true, "declined");
+    Ok(v)
+}
+async fn root(ctx: &Ctx, cwd: &Path) -> Result<Value> {
+    let mut selected = Some(cwd.to_owned());
+    if ctx
+        .peer
+        .peer_info()
+        .is_some_and(|p| p.capabilities.roots.is_some())
+    {
+        #[allow(deprecated)] // Compatibility with clients advertising the roots capability.
+        let roots = ctx.peer.list_roots().await?.roots;
+        if !roots.is_empty() {
+            selected = None;
+            if roots.len() == 1
+                && let Ok(url) = url::Url::parse(&roots[0].uri)
+                && url.scheme() == "file"
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && let Ok(p) = url.to_file_path()
+                && let Ok(r) = p.canonicalize()
+            {
+                if r.starts_with(cwd) || ar_workspace::root(cwd).is_err() {
+                    selected = Some(r)
+                } else if cwd.starts_with(r) {
+                    selected = Some(cwd.to_owned())
+                }
+            }
+        }
+    }
+    if let Some(p) = selected
+        && let Ok(root) = ar_workspace::root(&p)
+    {
+        return Ok(root);
+    }
+    let reply = ask(
+        ctx,
+        "Identify the folder where you invoked this command.".into(),
+        true,
+    )
+    .await?;
+    ar_workspace::root(Path::new(field(&reply, "folder")?))
+}
+impl Server {
+    async fn execute(&self, ctx: &Ctx, name: &str, mut v: Value) -> Result<Value> {
+        let tool = tools()
+            .into_iter()
+            .find(|t| t.name == name)
+            .context("unknown tool")?;
+        for k in tool.input_schema["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            ensure!(
+                !v[k.as_str().unwrap()].is_null(),
+                "missing required argument {k}"
+            );
+        }
+        let props = &tool.input_schema["properties"];
+        let args = v.as_object_mut().context("arguments")?;
+        for (k, x) in &mut *args {
+            let p = props.get(k).context("unsupported v2 argument")?;
+            if x.is_null() {
+                continue;
+            }
+            if k == "assignments"
+                && let Some(entries) = x.as_array_mut()
+            {
+                for entry in entries {
+                    if let Some(fields) = entry.as_object_mut() {
+                        fields.retain(|name, v| {
+                            !v.is_null()
+                                || !matches!(
+                                    name.as_str(),
+                                    "effort" | "model" | "specialization" | "paths"
+                                )
+                        });
+                    }
+                }
+            }
+            ensure!(
+                p["enum"]
+                    .as_array()
+                    .is_none_or(|options| options.contains(x))
+                    && match p["type"].as_str() {
+                        Some("boolean") => x.is_boolean(),
+                        Some("integer") => x.as_u64().is_some_and(|n| {
+                            p["minimum"].as_u64().is_none_or(|m| n >= m)
+                                && p["maximum"].as_u64().is_none_or(|m| n <= m)
+                        }),
+                        Some("string") => x.is_string(),
+                        Some("array") => x.is_array(),
+                        Some("object") => x.is_object(),
+                        _ => true,
+                    },
+                "invalid argument: {k}"
+            );
+        }
+        args.retain(|_, x| !x.is_null());
+        if name == "routes_open" {
+            let r = root(ctx, &self.cwd).await?;
+            let mut s = self.session.lock().await;
+            if s.host == "MCP"
+                && let Some(info) = ctx.peer.peer_info()
+            {
+                s.host = info
+                    .client_info
+                    .name
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(80)
+                    .collect();
+            }
+            return s.open(&ar_catalog::load()?, &v, r);
+        }
+        if name == "routes_authorize" {
+            let purpose = field(&v, "purpose")?;
+            // Elicitation can last minutes. Do not block cancellation or status.
+            let command = self.session.lock().await.invocation(&v)?.command.clone();
+            if let Some(path) = v["folder"].as_str() {
+                let r = ar_workspace::root(Path::new(path))?;
+                let patch = v["patch"] == true;
+                let mode = if patch {
+                    "read and prepare a separate patch"
+                } else {
+                    "read only"
+                };
+                ask(ctx,format!("Command: ${command}\nFolder: {}\nPermission: {mode}\nFor this invocation only.\nPurpose: {purpose}",r["path"]),false).await?;
+                ar_workspace::physical(&r)?;
+                return Ok(self
+                    .session
+                    .lock()
+                    .await
+                    .invocation(&v)?
+                    .authorize(r, patch));
+            }
+            let q = Request {
+                phase: field(&v, "phase")?.into(),
+                workflow: v["workflow"].as_str().unwrap_or("").into(),
+                step: v["step"].as_str().unwrap_or("").into(),
+                ..Default::default()
+            };
+            let (goal, stamp) = {
+                let mut session = self.session.lock().await;
+                let inv = session.invocation(&v)?;
+                let stamp = inv.takeover_stamp(&ar_catalog::load()?, &q)?;
+                (inv.goal.clone(), stamp)
+            };
+            ask(
+                ctx,
+                format!(
+                    "No eligible replacement. Allow the lead to perform this task itself once?\nCommand: ${command}\nPhase: {}\nWorkflow: {}\nStep: {}\nGoal: {}\nPurpose: {purpose}",
+                    q.phase, q.workflow, q.step, goal
+                ),
+                false,
+            )
+            .await?;
+            let mut session = self.session.lock().await;
+            let inv = session.invocation(&v)?;
+            ensure!(
+                stamp == inv.takeover_stamp(&ar_catalog::load()?, &q)?,
+                "selection changed during approval"
+            );
+            inv.takeover(stamp);
+            return Ok(json!({"approved":true}));
+        }
+        self.session.lock().await.call(name, v)
+    }
+}
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerInfo {
+        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions("Only explicit commands. You are the lead. Use routes_open with your active model, preview, then start. No additional planner. Never delegate to your own model or alias. Ask directly for external folders and last-resort takeover.")
+    }
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: Ctx,
+    ) -> Result<ListToolsResult, rmcp::ErrorData> {
+        Ok(ListToolsResult::with_all_items(tools()))
+    }
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        ctx: Ctx,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let result = self
+            .execute(
+                &ctx,
+                &request.name,
+                Value::Object(request.arguments.unwrap_or_default()),
+            )
+            .await;
+        Ok(match result {
+            Ok(v) => CallToolResult::structured(v),
+            Err(e) => CallToolResult::structured_error(json!({"error":e.to_string()})),
+        })
+    }
+}
+pub async fn serve(host: Option<String>, model: Option<String>) -> Result<()> {
+    let service = Server {
+        session: Mutex::new(Session::new(host.unwrap_or_else(|| "MCP".into()), model)),
+        cwd: std::env::current_dir()?.canonicalize()?,
+    }
+    .serve(rmcp::transport::stdio())
+    .await?;
+    service.waiting().await?;
+    Ok(())
+}

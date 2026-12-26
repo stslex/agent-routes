@@ -1,0 +1,2645 @@
+"""Black-box v2 contracts. No imports from the Python implementation."""
+
+import json
+import os
+import select
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+BIN = Path(os.environ.get("AR_BIN", "target/debug/agent-routes")).resolve()
+
+
+class Peer:
+    def __init__(self, case, allow=None, roots=None, folder=None):
+        self.p = subprocess.Popen(
+            [BIN, "mcp"],
+            env=case.env,
+            cwd=case.root,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.allow = allow
+        self.roots = roots
+        self.folder = folder
+        self.prompts = []
+        self.seq = 0
+        case.addCleanup(self.close)
+        capabilities = {"elicitation": {"form": {}}} if allow is not None else {}
+        if roots is not None:
+            capabilities["roots"] = {}
+        self.request(
+            "initialize",
+            {
+                "protocolVersion": "2025-11-25",
+                "capabilities": capabilities,
+                "clientInfo": {"name": "Lab", "version": "1"},
+            },
+        )
+        self.send({"method": "notifications/initialized"})
+
+    def close(self):
+        self.p.stdin.close()
+        self.p.wait(timeout=3)
+        self.p.stdout.close()
+
+    def send(self, body):
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", **body}) + "\n")
+        self.p.stdin.flush()
+
+    def request(self, method, params):
+        self.seq += 1
+        self.send({"method": method, "params": params, "id": self.seq})
+        while True:
+            msg = json.loads(self.p.stdout.readline())
+            if msg.get("method") == "roots/list":
+                self.send(
+                    {
+                        "id": msg["id"],
+                        "result": {"roots": [{"uri": p.as_uri()} for p in self.roots]},
+                    }
+                )
+                continue
+            if msg.get("method") == "elicitation/create":
+                self.prompts.append(msg["params"]["message"])
+                self.send(
+                    {
+                        "id": msg["id"],
+                        "result": {
+                            "action": "accept",
+                            "content": {"folder": str(self.folder)}
+                            if self.folder
+                            else {"allow": self.allow},
+                        },
+                    }
+                )
+                continue
+            if "method" not in msg:
+                assert "result" in msg, msg
+                return msg["result"]
+
+    def call(self, tool, error=False, **args):
+        r = self.request("tools/call", {"name": "routes_" + tool, "arguments": args})
+        assert bool(r.get("isError")) == error, r
+        return r["structuredContent"]
+
+
+class Engine(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name).resolve()
+        self.root = home / "code/nested"
+        self.root.mkdir(parents=True)
+        self.env = {
+            "HOME": str(home),
+            "PATH": str(home) + ":" + os.environ["PATH"],
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_STATE_HOME": str(home / ".state"),
+            "AGENT_ROUTES_PATH_ONLY": "1",
+        }
+        self.file = home / ".config/agent-routes/config.json"
+        self.file.parent.mkdir(parents=True)
+        self.file.write_text(
+            json.dumps(
+                {
+                    "targets": {
+                        "test": {
+                            "name": "Test",
+                            "kind": "codex",
+                            "model": "offline-test",
+                            "deep": "high",
+                        }
+                    },
+                    "routes": {
+                        "team": {"name": "Team", "members": ["test"], "limit": 1}
+                    },
+                    "allow_all": True,
+                }
+            )
+        )
+        (home / ".codex").mkdir()
+        (home / ".codex/auth.json").write_text(
+            '{"tokens":{"account_id":"synthetic","access_token":"synthetic"}}'
+        )
+        (self.root / "file").write_text("before\n")
+        (self.root.parent / "private").write_text("PRIVATE")
+        (self.root / ".env").write_text("SECRET")
+        fake = home / "codex"
+        fake.write_text(
+            "#!"
+            + (
+                "/bin/bash"
+                if os.uname().sysname == "Darwin"
+                else str(Path(shutil.which("bash")).resolve())
+            )
+            + "\n"
+            + """set -eu
+read -r -d '' task || true
+[[ "$task" == *"local test"* && ! -e .env && ! -e ../private ]]
+if [[ "$task" == *"local test wait"* ]]; then """
+            + (
+                "/bin/sleep"
+                if os.uname().sysname == "Darwin"
+                else str(Path(shutil.which("sleep")).resolve().with_name("sleep"))
+            )
+            + """ 1; fi
+if [[ "$task" == *implement* ]]; then printf 'after\\n' >file; fi
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"okay"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
+"""
+        )
+        fake.chmod(0o700)
+
+    def cli(self, *args):
+        return json.loads(
+            subprocess.check_output([BIN, *args], cwd=self.root, env=self.env)
+        )
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_doctor_checks_worker_launch(self):
+        before = self.file.read_bytes()
+        status = self.cli("doctor")
+        for field in ("sandbox_installed", "sandbox", "codex_sandbox"):
+            self.assertTrue(status[field], status)
+        if os.uname().sysname == "Linux":
+            # The Nix wrapper prepends its own tools. Use the same binary with
+            # a failing bwrap first in PATH to reproduce a denied launch.
+            raw = BIN.with_name("agent-routes-engine")
+            stub = Path(self.env["HOME"]) / "bwrap"
+            # A zero exit without setting up the requested mounts must fail too.
+            for code in (1, 0):
+                stub.write_text(f"#!{shutil.which('bash')}\nexit {code}\n")
+                stub.chmod(0o700)
+                denied = json.loads(
+                    subprocess.check_output(
+                        [raw if raw.exists() else BIN, "doctor"],
+                        cwd=self.root,
+                        env=self.env,
+                    )
+                )
+                self.assertTrue(denied["sandbox_installed"])
+                self.assertFalse(denied["sandbox"])
+                self.assertFalse(denied["codex_sandbox"])
+        self.assertEqual(self.file.read_bytes(), before)
+
+    def test_migration(self):
+        self.cli("init")
+        first = self.file.read_bytes()
+        self.cli("migrate")
+        self.assertEqual(self.file.read_bytes(), first)
+        self.assertNotIn(b"allow_all", first)
+        self.cli("migrate", "--restore")
+        self.assertTrue(json.loads(self.file.read_text())["allow_all"])
+
+    def test_panel_launch_preserves_legacy_files_until_explicit_save(self):
+        before = self.file.read_bytes()
+        manifest = self.file.parent / "backup-v1/manifest.json"
+        skills = Path(self.env["HOME"]) / ".agents/skills"
+        for _ in range(2):
+            loaded = self.panel("load")["value"]
+            self.panel("hosts")
+            self.panel("activity")
+            self.assertEqual(self.file.read_bytes(), before)
+            self.assertFalse(manifest.exists())
+            self.assertFalse(skills.exists())
+            self.assertTrue(loaded["migration_pending"])
+            self.assertEqual(loaded["catalog"]["version"], 2)
+
+        saved = self.panel(
+            "preferences", revision=loaded["revision"], timeout_minutes=20
+        )["value"]
+        self.assertEqual(saved["catalog"]["timeout_minutes"], 20)
+        self.assertTrue(manifest.is_file())
+        self.assertTrue((skills / "team/SKILL.md").is_file())
+        self.assertEqual(self.panel("load")["value"], saved)
+        self.cli("migrate", "--restore")
+        self.assertTrue(self.panel("load")["value"]["migration_pending"])
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertFalse((skills / "team/SKILL.md").exists())
+
+    def test_stale_panel_cannot_undo_rollback(self):
+        before = self.file.read_bytes()
+        self.cli("migrate")
+        old = self.panel("load")["value"]
+        self.cli("migrate", "--restore")
+        stale = old["revision"]
+        for action, args in [
+            ("sync", {}),
+            ("preferences", {"tray": False}),
+            (
+                "save",
+                {
+                    "group": "routes",
+                    "key": "team",
+                    "value": old["catalog"]["routes"]["team"],
+                },
+            ),
+        ]:
+            with self.subTest(action=action):
+                self.assertIn("error", self.panel(action, revision=stale, **args))
+                self.assertEqual(self.file.read_bytes(), before)
+        fresh = self.panel("load")["value"]
+        self.assertNotEqual(fresh["revision"], stale)
+        synced = self.panel("sync", revision=fresh["revision"])["value"]
+        self.assertEqual(synced, old)
+        self.assertEqual(json.loads(self.file.read_bytes())["version"], 2)
+
+    def test_optional_null_preserves_required_and_unknown_checks(self):
+        self.cli("init")
+        peer = Peer(self)
+        peer.call("open", command_id="team", goal=None, error=True)
+        peer.call("open", command_id="team", goal="test", extra=None, error=True)
+        peer.call("status", limit=None, run_id=None)
+        for limit in (0, -1, 2**63):
+            peer.call("status", limit=limit, error=True)
+        opened = peer.call(
+            "open",
+            command_id="team",
+            goal="test",
+            lead_model="other",
+            preview_only=None,
+        )
+        peer.call(
+            "preview",
+            invocation_id=opened["invocation_id"],
+            phase="investigate",
+            parallelism=None,
+            files=None,
+            step=None,
+            assignments=[
+                {
+                    "participant_id": opened["participants"][0]["id"],
+                    "goal": "test",
+                    "model": None,
+                    "effort": None,
+                    "paths": None,
+                }
+            ],
+        )
+        peer.call(
+            "preview", invocation_id=opened["invocation_id"], phase=None, error=True
+        )
+
+    def test_aliased_open_spec_root_keeps_internal_links_blocked(self):
+        alias = self.root.parent / "alias"
+        alias.symlink_to(self.root)
+        spec = alias / "openspec/specs/review/spec.md"
+        spec.parent.mkdir(parents=True)
+        spec.write_text("### Requirement: Review\n#### Scenario: Example\n")
+        args = ["coordinate", "propose", "--input"]
+        self.assertEqual(
+            self.cli(*args, str(spec)), self.cli(*args, str(spec.relative_to(alias)))
+        )
+        spec.rename(spec.with_name("other"))
+        spec.symlink_to(spec.with_name("other"))
+        rejected = subprocess.run(
+            [BIN, *args, str(spec)],
+            env=self.env,
+            cwd=alias,
+            capture_output=True,
+            check=False,
+        )
+        self.assertNotEqual(rejected.returncode, 0)
+
+    def test_reassign_legacy_variant_and_reject_injected_native(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_bytes())
+        node = {
+            "id": "before",
+            "outcome": "Inspect",
+            "acceptance": "Report",
+            "phase": "review",
+            "lead": True,
+        }
+        graph = {"kind": "workflow", "nodes": [node]}
+        other = {
+            "kind": "workflow",
+            "nodes": [dict(node, id="old", lead=False, legacy_native=True)],
+        }
+        doc["workflows"] = {
+            "inspect": {
+                "name": "Inspect",
+                "key": "a" * 32,
+                "graph": graph,
+                "variants": [graph, other],
+            }
+        }
+        self.file.write_text(json.dumps(doc))
+
+        def save(view, item):
+            return self.panel(
+                "save",
+                group="workflows",
+                key="inspect",
+                revision=view["revision"],
+                value=item,
+            )
+
+        view = self.panel("load")["value"]
+        item = view["catalog"]["workflows"]["inspect"]
+        item.update(graph=item["variants"][1], variants=[])
+        view = save(view, item)["value"]
+        self.assertIn("error", self.panel("check", graph=item["graph"]))
+        item["graph"]["nodes"][0].update(id="ready", routes=["team"])
+        view = save(view, item)["value"]
+        current = view["catalog"]["workflows"]["inspect"]
+        self.assertFalse(current["graph"]["nodes"][0]["legacy_native"])
+        current["variants"] = [other]
+        self.assertIn("error", save(view, current))
+        current["variants"] = []
+        current["graph"]["nodes"][0].update(id="old", routes=[], legacy_native=True)
+        self.assertIn("error", save(view, current))
+
+    def test_finding_rejects_reserved_marks_and_unknown_runs(self):
+        for key in ["report", "criteria_version", "criteria/123", "1/no-finding"]:
+            with self.subTest(key=key):
+                reply = self.panel(
+                    "finding", run_id="a" * 32, key=key, decision="confirmed"
+                )
+                self.assertIn("error", reply)
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_decisions_are_bound_to_actual_findings(self):
+        peer, req = self.replica()
+        finding = {
+            "path": "app/[id].ts",
+            "line": 2,
+            "severity": "medium",
+            "risk": "risk",
+            "evidence": "test",
+            "reproduction": "steps",
+        }
+        fake = Path(self.env["HOME"]) / "codex"
+        fake.write_text(
+            fake.read_text().replace(
+                '"okay"',
+                json.dumps(json.dumps([finding, dict(finding, line=3, risk="second")])),
+            )
+        )
+        req.update(phase="review", assignments=req["assignments"][:1])
+        run = self.dispatch(peer, req, "findings")
+        self.wait_done(peer, run)
+        item, other = (
+            f["id"] for f in peer.call("result", run_id=run, worker=1)["findings"]
+        )
+        peer.call("events", run_id=run, after=2**63 - 1)
+        for bad in (-1, 2**63):
+            peer.call("events", run_id=run, after=bad, error=True)
+        for invalid in [
+            {"tests": "suite.test"},
+            {"source": "spec.md"},
+            {"spec_hash": True},
+            {"source": 23, "spec_hash": "abc"},
+        ]:
+            bad = subprocess.run(
+                [
+                    BIN,
+                    "coordinate",
+                    "define",
+                    "--run",
+                    run,
+                    "--json",
+                    json.dumps(
+                        {"criteria": [{"id": "test", "text": "check", **invalid}]}
+                    ),
+                ],
+                check=False,
+                env=self.env,
+                cwd=self.root,
+                capture_output=True,
+            )
+            self.assertNotEqual(bad.returncode, 0, invalid)
+        self.assertEqual(peer.call("cancel", run_id=run, worker=None)["cancelled"], 0)
+        key = f"1/{item}"
+        for invalid, decision in [
+            ("report", "unchecked"),
+            ("criteria_version", "confirmed"),
+            ("criteria/x", "confirmed"),
+            ("1/unknown", "duplicate"),
+            (f"2/{item}", "unchecked"),
+            (key, "accepted"),
+            (key, {"confirmed": True}),
+        ]:
+            self.assertIn(
+                "error",
+                self.panel("finding", run_id=run, key=invalid, decision=decision),
+            )
+        self.assertTrue(
+            self.panel("finding", run_id=run, key=key, decision="confirmed")["value"]
+        )
+        self.assertEqual(
+            self.cli("findings", run, "1")["decisions"], {key: "confirmed"}
+        )
+        self.assertEqual(
+            self.cli("findings", run, "1", "--set", item, "duplicate")["decisions"],
+            {key: "duplicate"},
+        )
+
+        failed = subprocess.run(
+            [
+                BIN,
+                "findings",
+                run,
+                "1",
+                "--set",
+                item,
+                "confirmed",
+                "--set",
+                "unknown",
+                "duplicate",
+            ],
+            check=False,
+            env=self.env,
+            cwd=self.root,
+            capture_output=True,
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(
+            self.cli("findings", run, "1")["decisions"], {key: "duplicate"}
+        )
+        self.assertEqual(
+            self.cli(
+                "findings",
+                run,
+                "1",
+                "--set",
+                item,
+                "confirmed",
+                "--set",
+                other,
+                "duplicate",
+            )["decisions"],
+            {key: "confirmed", f"1/{other}": "duplicate"},
+        )
+
+    def test_graph(self):
+        self.cli("init")
+        cfg = json.loads(self.file.read_text())
+
+        def entry(n):
+            return {
+                "name": str(n),
+                "key": str(n) * 32,
+                "graph": {
+                    "kind": "workflow",
+                    "nodes": [
+                        {
+                            "id": "check",
+                            "phase": "review",
+                            "lead": True,
+                            "outcome": "Inspect",
+                            "acceptance": "Report",
+                        }
+                    ],
+                },
+            }
+
+        cfg["workflows"] = {
+            "review": entry(1),
+            "research": entry(2),
+            "triage": {
+                "name": "triage",
+                "key": "3" * 32,
+                "graph": {"kind": "multi", "workflows": ["review", "research"]},
+            },
+        }
+        self.file.write_text(json.dumps(cfg))
+        a, b = Peer(self), Peer(self)
+        inv = a.call("open", command_id="triage", goal="test")["invocation_id"]
+        a.call("workflow", invocation_id=inv, sequence=["other"], error=True)
+        a.call("workflow", invocation_id=inv, sequence=["research", "review"])
+        req = {"invocation_id": inv, "lead": True, "phase": "review", "step": "check"}
+        a.call("preview", **req, workflow="review", error=True)
+        plan = a.call("preview", **req, workflow="research")
+        args = {
+            "invocation_id": inv,
+            "preview_id": plan["preview_id"],
+            "request_id": "one",
+        }
+        run = a.call("start", **args)["run_id"]
+        self.assertEqual(a.call("start", **args)["run_id"], run)
+        for action in ["status", "cancel", "events", "delivery"]:
+            b.call(action, run_id=run, error=True)
+        b.call("decide", run_id=run, action="accepted", error=True)
+        b.call("result", run_id=run, worker=1, error=True)
+        self.assertEqual(b.call("status")["runs"], [])
+        a.call("decide", run_id=run, action="accepted")
+        a.call("preview", **req, workflow="review")
+
+    def test_client_roots_and_ambiguous_folder(self):
+        self.cli("init")
+        child = self.root / "sub folder"
+        child.mkdir()
+        outer = self.root.parent
+        sibling = outer / "sibling"
+        sibling.mkdir()
+        for root, expected in [(outer, self.root), (child, child)]:
+            peer = Peer(self, roots=[root])
+            self.assertEqual(
+                peer.call("open", command_id="team", goal="test")["workspace"],
+                str(expected),
+            )
+        for roots in [[sibling], [self.root, sibling]]:
+            peer = Peer(self, roots=roots)
+            peer.call("open", command_id="team", goal="test", error=True)
+            trusted = Peer(self, True, roots=roots, folder=child)
+            trusted.call(
+                "open", command_id="team", goal="test", folder=str(outer), error=True
+            )
+            self.assertEqual(trusted.prompts, [])
+            self.assertEqual(
+                trusted.call("open", command_id="team", goal="test")["workspace"],
+                str(child),
+            )
+            self.assertEqual(len(trusted.prompts), 1)
+
+    def test_confirmation_does_not_block_status(self):
+        self.cli("init")
+        peer = Peer(self, True)
+        inv = peer.call("open", command_id="team", goal="test")["invocation_id"]
+        peer.send(
+            {
+                "id": 90,
+                "method": "tools/call",
+                "params": {
+                    "name": "routes_authorize",
+                    "arguments": {
+                        "invocation_id": inv,
+                        "purpose": "read sibling",
+                        "folder": str(self.root.parent),
+                    },
+                },
+            }
+        )
+        prompt = json.loads(peer.p.stdout.readline())
+        self.assertEqual(prompt["method"], "elicitation/create")
+        peer.send(
+            {
+                "id": 91,
+                "method": "tools/call",
+                "params": {"name": "routes_status", "arguments": {}},
+            }
+        )
+        try:
+            self.assertTrue(select.select([peer.p.stdout], [], [], 3)[0])
+            status = json.loads(peer.p.stdout.readline())
+            self.assertEqual(status["id"], 91)
+            self.assertEqual(status["result"]["structuredContent"]["runs"], [])
+        finally:
+            peer.send({"id": prompt["id"], "result": {"action": "decline"}})
+        refused = json.loads(peer.p.stdout.readline())
+        self.assertEqual(refused["id"], 90)
+        self.assertTrue(refused["result"]["isError"])
+
+    def test_confirm(self):
+        self.cli("init")
+        for allow in (None, False, True):
+            a = Peer(self, allow)
+            inv = a.call("open", command_id="team", goal="test")["invocation_id"]
+            req = {
+                "invocation_id": inv,
+                "folder": str(self.root.parent),
+                "purpose": "additional repo",
+                "patch": True,
+            }
+            a.call("authorize", **req, confirmed=True, error=True)
+            self.assertEqual(a.prompts, [])
+            a.call("authorize", **req, error=not allow)
+            self.assertEqual(len(a.prompts), int(allow is not None))
+
+    def test_private_roots_with_aliased_home(self):
+        self.cli("init")
+        home = Path(self.env["HOME"])
+        alias = home / "alias"
+        alias.symlink_to(home, target_is_directory=True)
+        for key in ["HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"]:
+            self.env[key] = str(alias / Path(self.env[key]).relative_to(home))
+        peer = Peer(self, True)
+        inv = peer.call("open", command_id="team", goal="test")["invocation_id"]
+        history = home / ".state/agent-routes/v2"
+        history.mkdir(parents=True, exist_ok=True)
+        for folder in [
+            home,
+            self.file.parent,
+            history,
+            history.parents[1],
+            self.file.parents[1],
+        ]:
+            with self.subTest(folder=folder):
+                self.assertTrue(folder.is_dir())
+                peer.call(
+                    "authorize",
+                    invocation_id=inv,
+                    folder=str(folder),
+                    purpose="private folder must stay excluded",
+                    error=True,
+                )
+
+    def test_lead_aliases_and_independent_choices(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        rows = doc["routes"]["team"]["participants"]
+        rows[0].update(phase_effort={}, effort=None)
+        rows.append(dict(rows[0], id="a" * 32, model=None, effort="high"))
+        self.file.write_text(json.dumps(doc))
+        a = Peer(self, True)
+        for alias in ("custom:route:", "custom:", "openai-codex:"):
+            inv = a.call(
+                "open",
+                command_id="team",
+                goal="test",
+                lead_model=alias + "offline-test",
+            )
+            self.assertTrue(inv["participants"][0]["excluded"])
+            args = {"invocation_id": inv["invocation_id"], "phase": "review"}
+            fixed = {"participant_id": rows[0]["id"], "goal": "test", "effort": "high"}
+            dynamic = {
+                "participant_id": rows[1]["id"],
+                "goal": "test",
+                "model": "offline-test",
+            }
+            for assignment in [
+                fixed,
+                dynamic,
+                dict(dynamic, model="other", effort="low"),
+            ]:
+                a.call("preview", **args, assignments=[assignment], error=True)
+            a.call("authorize", **args, purpose="substitute", error=True)
+            plan = a.call("preview", **args, assignments=[dict(dynamic, model="other")])
+            self.assertEqual(plan["workers"][0]["recipient"]["effort"], "high")
+            self.assertEqual(plan["workers"][0]["recipient"]["model"], "other")
+        self.assertEqual(a.prompts, [])
+
+    def test_lead_excluded(self):
+        self.cli("init")
+        a = Peer(self)
+        inv = a.call(
+            "open", command_id="team", goal="test", lead_model="other/offline-test"
+        )
+        self.assertTrue(inv["participants"][0]["excluded"])
+        a.call(
+            "preview",
+            invocation_id=inv["invocation_id"],
+            phase="review",
+            assignments=[{"participant_id": inv["participants"][0]["id"], "goal": "x"}],
+            error=True,
+        )
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_isolated_worker(self):
+        home = Path(self.env["HOME"])
+        shadow = home / "shadow"
+        shadow.mkdir()
+        (shadow / "codex").write_text("non-executable")
+        self.env["PATH"] = str(shadow) + ":" + self.env["PATH"]
+        fake = home / "codex"
+        fake.write_text(
+            fake.read_text().replace(
+                "set -eu",
+                """set -eu
+[[ -e .agent-routes.diff ]]
+rm .agent-routes.diff
+if [[ "$OSTYPE" == linux* ]]; then
+    command -v mv >/dev/null
+    if mv "$HOME/.codex" "$HOME/moved" 2>/dev/null; then exit 42; fi
+    : > "$HOME/.codex/cache"
+fi""",
+            )
+        )
+        self.cli("init")
+        a = Peer(self)
+        for only in (True, False):
+            inv = a.call(
+                "open",
+                command_id="team",
+                goal="test",
+                lead_model="other",
+                preview_only=only,
+            )
+            req = {
+                "invocation_id": inv["invocation_id"],
+                "phase": "implement",
+                "diff": True,
+                "files": ["file"],
+                "assignments": [
+                    {
+                        "participant_id": inv["participants"][0]["id"],
+                        "goal": "local test",
+                        "paths": ["file"],
+                    }
+                ],
+            }
+            plan = a.call("preview", **req)
+            args = {
+                "invocation_id": inv["invocation_id"],
+                "preview_id": plan["preview_id"],
+                "request_id": "one",
+            }
+            if only:
+                a.call("start", **args, error=True)
+                continue
+            (self.root / "file").write_text("changed\n")
+            a.call("start", **args, error=True)
+            args["preview_id"] = a.call("preview", **req)["preview_id"]
+            run = a.call("start", **args)["run_id"]
+            for _ in range(100):
+                status = a.call("status", run_id=run)
+                if status["finished"]:
+                    break
+                time.sleep(0.1)
+            self.assertEqual(
+                status["workers"][0]["state"], "completed", a.call("events", run_id=run)
+            )
+            result = a.call("result", run_id=run, worker=1)
+            self.assertIn("+after", result["patch"])
+            self.assertEqual((self.root / "file").read_text(), "changed\n")
+            a.call("decide", run_id=run, action="accepted", error=True)
+            (self.root / "file").write_text("after\n")
+            a.call("decide", run_id=run, action="accepted")
+
+    def panel(self, action, **args):
+        data = {"version": 2, "id": 1, "action": action, **args}
+        return json.loads(
+            subprocess.check_output(
+                [BIN, "_panel"],
+                input=json.dumps(data) + "\n",
+                text=True,
+                env=self.env,
+                cwd=self.root,
+            )
+        )
+
+    def test_panel_hermes_login_portability(self):
+        state = self.panel("load")["value"]
+        connection = {"name": "Shared", "kind": "hermes", "codex_login": True}
+
+        def save(value, revision):
+            return self.panel(
+                "save",
+                group="targets",
+                key="test",
+                original="test",
+                value=value,
+                revision=revision,
+            )
+
+        result = save(connection, state["revision"])
+        if os.uname().sysname == "Linux":
+            self.assertIn("requires macOS", result["error"])
+            doc = state["catalog"]
+            doc["targets"]["test"] = connection
+            self.file.write_text(json.dumps(doc))
+            imported = self.panel("load")["value"]
+            result = save({**connection, "name": "Edited"}, imported["revision"])
+        saved = result["value"]
+        self.assertTrue(saved["catalog"]["targets"]["test"]["codex_login"])
+        profile = save({**connection, "codex_login": False}, saved["revision"])["value"]
+        self.assertFalse(profile["catalog"]["targets"]["test"]["codex_login"])
+
+    def test_multi_rename_checks_final_references_before_commit(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_bytes())
+        leaf = {
+            "key": "a" * 32,
+            "name": "Leaf",
+            "graph": {
+                "kind": "workflow",
+                "nodes": [
+                    {
+                        "id": "inspect",
+                        "phase": "investigate",
+                        "lead": True,
+                        "outcome": "Inspect",
+                        "acceptance": "Report",
+                    }
+                ],
+            },
+        }
+        bundle = {
+            "key": "b" * 32,
+            "name": "Bundle",
+            "graph": {"kind": "multi", "workflows": ["leaf"]},
+        }
+        doc["workflows"] = {"leaf": leaf, "bundle": bundle}
+        self.file.write_text(json.dumps(doc))
+        before = self.file.read_bytes()
+        state = self.panel("load")["value"]
+
+        def save(original, key, value):
+            return self.panel(
+                "save",
+                group="workflows",
+                original=original,
+                key=key,
+                revision=state["revision"],
+                value=value,
+            )
+
+        for installed in (True, False):
+            for original, key, reference in [
+                ("bundle", "renamed", "bundle"),
+                ("bundle", "renamed", "renamed"),
+                ("bundle", "bundle", "bundle"),
+                ("leaf", "converted", "leaf"),
+            ]:
+                with self.subTest(installed=installed, key=key, reference=reference):
+                    value = {
+                        **doc["workflows"][original],
+                        "installed": installed,
+                        "graph": {"kind": "multi", "workflows": [reference]},
+                    }
+                    reply = save(original, key, value)
+                    self.assertIn("itself", reply.get("error", ""))
+                    self.assertEqual(self.file.read_bytes(), before)
+        state = save("leaf", "source", leaf)["value"]
+        updated = state["catalog"]["workflows"]["bundle"]
+        self.assertEqual(updated["graph"]["workflows"], ["source"])
+        state = save("bundle", "renamed", {**updated, "installed": True})["value"]
+        self.assertTrue(state["catalog"]["workflows"]["renamed"]["installed"])
+        self.assertEqual(self.panel("load")["value"], state)
+
+    def test_rename_keeps_pending_migration_variants_editable(self):
+        node = {
+            "id": "ask",
+            "phase": "review",
+            "outcome": "Inspect",
+            "acceptance": "Report",
+            "owners": ["route"],
+            "alternatives": ["test"],
+        }
+        entry = {
+            "name": "Inspect",
+            "key": "a" * 32,
+            "graph": {"id": "inspect", "nodes": [node]},
+        }
+        (self.file.parent / "workflows-v1.json").write_text(
+            json.dumps({"items": {"inspect": entry}})
+        )
+        policies = self.file.parent / "coordination-v1"
+        policies.mkdir()
+        for model in ["model-a", "model-b"]:
+            policy = {"library": entry["key"], "targets": {"test": {"model": model}}}
+            (policies / (model + ".json")).write_text(json.dumps({"policy": policy}))
+        initial = self.panel("load")["value"]
+        updated = self.panel(
+            "save",
+            group="targets",
+            original="test",
+            key="renamed",
+            value=initial["catalog"]["targets"]["test"],
+            revision=initial["revision"],
+        )["value"]
+        workflow = updated["catalog"]["workflows"]["inspect"]
+        variants = workflow["variants"]
+        self.assertEqual(len(variants), 2)
+        for graph in variants:
+            self.assertEqual(
+                graph["nodes"][0]["participants"][0]["integration"], "renamed"
+            )
+        workflow.update(graph=variants[1], variants=[], installed=True)
+        self.assertIn(
+            "value",
+            self.panel(
+                "save",
+                group="workflows",
+                key="inspect",
+                value=workflow,
+                revision=updated["revision"],
+            ),
+        )
+
+    def test_host_preflight(self):
+        before = self.file.read_bytes()
+        home = Path(self.env["HOME"])
+        shared = home / ".agents/mcp.json"
+        shared.parent.mkdir(exist_ok=True)
+        shared.write_text('{"mcpServers":{"other":{}}}')
+        native = home / ".zcode/cli/config.json"
+        native.parent.mkdir(parents=True)
+        native.write_text('{"hooks":{}}')
+        self.assertEqual(self.cli("hosts")[3]["state"], "conflict")
+        self.assertEqual(self.cli("register", "--host", "zcode")["state"], "conflict")
+        self.assertEqual(native.read_text(), '{"hooks":{}}')
+        native.write_text('{"mcp":{"servers":{"other":{}}}}')
+        self.assertEqual(self.cli("register", "--host", "zcode")["state"], "installed")
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertFalse((self.file.parent / "backup-v1").exists())
+        self.assertIn("other", json.loads(native.read_bytes())["mcp"]["servers"])
+        os.mkfifo(home / ".codex/config.toml")
+        rows = subprocess.check_output(
+            [BIN, "hosts"], cwd=self.root, env=self.env, timeout=5
+        )
+        self.assertEqual(json.loads(rows)[0]["state"], "conflict")
+
+    def test_connections(self):
+        self.cli("init")
+        host = Path(self.env["HOME"]) / ".codex/config.toml"
+        host.write_text(
+            '[mcp_servers.agent-routes]\ncommand = "/nix/store/old/bin/agent-routes"\nargs = ["mcp"]\n'
+        )
+        self.assertEqual(self.cli("hosts")[0]["state"], "outdated")
+        self.cli("register", "--host", "codex")
+        self.assertNotIn("/old/", host.read_text())
+        self.assertEqual(self.cli("hosts")[0]["state"], "existing")
+        stable = host.parent / "agent-routes"
+        stable.symlink_to(BIN)
+        host.write_text(
+            f'[mcp_servers.agent-routes]\ncommand = "{stable}"\nargs = ["mcp"]\n'
+        )
+        self.assertEqual(self.cli("register", "--host", "codex")["state"], "existing")
+        self.assertIn(str(stable), host.read_text())
+        host.write_text(host.read_text() + 'env = {custom = "preserve"}\n')
+        before = host.read_bytes()
+        self.assertEqual(self.cli("register", "--host", "codex")["state"], "conflict")
+        self.assertEqual(host.read_bytes(), before)
+        self.assertIn("error", self.panel("start"))
+
+    def legacy_commands(self, *names, integration="test"):
+        import hashlib
+
+        skills = Path(self.env["HOME"]) / ".agents/skills"
+        items = {}
+        for i, name in enumerate(names):
+            node = {
+                "id": "inspect",
+                "phase": "investigate",
+                "outcome": "Inspect",
+                "acceptance": "Report",
+                "owners": ["route"],
+                "alternatives": [integration],
+            }
+            text = f"old {name}".encode()
+            items[name] = {
+                "name": name,
+                "key": str(i) * 32,
+                "graph": {"id": name, "nodes": [node]},
+                "skill": hashlib.sha256(text).hexdigest(),
+            }
+            file = skills / ("workflow-" + name) / "SKILL.md"
+            file.parent.mkdir(parents=True)
+            file.write_bytes(text)
+        (self.file.parent / "workflows-v1.json").write_text(
+            json.dumps({"items": items})
+        )
+        return skills
+
+    def assert_restore_refused(self, message):
+        refused = subprocess.run(
+            [BIN, "migrate", "--restore"],
+            cwd=self.root,
+            env=self.env,
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(message, refused.stderr)
+
+    def test_panel_previews_workflow_library_without_config(self):
+        skills = self.legacy_commands("lint", "personal", integration="glm")
+        self.file.unlink()
+        (skills / "workflow-personal/SKILL.md").write_text("edited")
+        expected = self.cli("migrate", "--preview")
+        result = self.panel("load")["value"]
+        self.assertFalse(self.file.exists())
+        self.assertTrue(result["migration_pending"])
+        self.assertEqual(result["catalog"], expected)
+        self.assertIn(
+            "Edited command preserved: workflow-personal/SKILL.md", expected["notices"]
+        )
+        self.assertEqual((skills / "workflow-lint/SKILL.md").read_text(), "old lint")
+        self.assertFalse((skills / "lint").exists())
+        self.assertEqual(
+            self.panel("sync", revision=result["revision"])["value"]["catalog"],
+            expected,
+        )
+        self.cli("migrate", "--restore")
+        self.assertTrue(self.panel("load")["value"]["migration_pending"])
+        self.assertFalse(self.file.exists())
+
+    def test_rollback_preserves_recreated_command(self):
+        skills = self.legacy_commands("lint")
+        self.cli("migrate")
+        migrated = self.file.read_bytes()
+        old = skills / "workflow-lint/SKILL.md"
+        self.assertFalse(old.exists())
+        old.write_bytes(b"\xffmanual")
+        self.assert_restore_refused(b"edited file")
+        self.assertEqual(old.read_bytes(), b"\xffmanual")
+        self.assertEqual(self.file.read_bytes(), migrated)
+
+    def test_rollback_refuses_fifo(self):
+        skills = self.legacy_commands("lint")
+        self.cli("migrate")
+        command = skills / "lint/SKILL.md"
+        command.unlink()
+        os.mkfifo(command)
+        self.assert_restore_refused(b"edited file")
+        self.assertTrue(command.is_fifo())
+
+    def test_rollback_reimport(self):
+        skills = self.legacy_commands("lint", "personal")
+        edited = skills / "workflow-personal/SKILL.md"
+        edited.write_text("custom")
+        initial = self.file.read_bytes()
+        preview = self.cli("migrate", "--preview")
+        self.assertEqual(self.file.read_bytes(), initial)
+        self.assertFalse((skills / "lint").exists())
+        first = self.cli("migrate")
+        self.assertEqual(preview, first)
+        self.assertEqual(first, self.cli("migrate"))
+        self.cli("migrate", "--restore")
+        self.assertEqual(self.file.read_bytes(), initial)
+        self.assertEqual(edited.read_text(), "custom")
+        self.assertEqual(self.cli("migrate", "--preview"), preview)
+        self.assertEqual(self.cli("migrate"), first)
+        command = skills / "lint/SKILL.md"
+        self.assertTrue(command.is_file())
+        command.write_text("manual edit")
+        self.assert_restore_refused(b"edited file")
+        self.assertEqual(command.read_text(), "manual edit")
+        self.assertEqual(self.cli("migrate"), first)
+
+    def test_rollback_keeps_latest_v1_edits(self):
+        self.file.write_text('{"targets":{},"routes":{}}')
+        catalog = self.cli("migrate")
+        self.cli("migrate", "--restore")
+        modified = dict(json.loads(self.file.read_text()), name="Edited in v1")
+        self.file.write_text(json.dumps(modified))
+        self.assert_restore_refused(b"expected a v2 catalog")
+        self.assertEqual(json.loads(self.file.read_text()), modified)
+        backup = self.file.parent / "backup-v2.json"
+        self.assertEqual(json.loads(backup.read_text()), catalog)
+        self.cli("migrate")
+        self.cli("migrate", "--restore")
+        self.assertEqual(json.loads(self.file.read_text()), modified)
+
+    def test_interrupted_migration_preserves_manual_edits(self):
+        before = self.file.read_bytes()
+        self.cli("migrate")
+        base = self.file.parent
+        journal = base / ".migration.json"
+        manifest = (base / "backup-v1/manifest.json").read_bytes()
+        journal.write_bytes(manifest)
+        migrated = self.file.read_bytes()
+        cmd = Path(self.env["HOME"]) / ".agents/skills/team/SKILL.md"
+        generated = cmd.read_bytes()
+        cmd.write_text("manual edit")
+        self.assertIn("edited file", self.panel("load")["error"])
+        self.assertEqual(self.file.read_bytes(), migrated)
+        self.assertEqual(cmd.read_text(), "manual edit")
+        self.assertEqual(journal.read_bytes(), manifest)
+        cmd.write_bytes(generated)
+        self.assertTrue(self.panel("load")["value"]["migration_pending"])
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertFalse(cmd.exists())
+        self.assertFalse(journal.exists())
+
+    def test_missing_legacy_integration_is_editable_but_not_runnable(self):
+        self.legacy_commands("audit", integration="old-slot")
+        loaded = self.panel("load")["value"]
+        wf = loaded["catalog"]["workflows"]["audit"]
+        self.assertTrue(any("old-slot" in s for s in loaded["catalog"]["notices"]))
+        client = Peer(self)
+        client.call("open", command_id="audit", goal="test", error=True)
+        old = wf["graph"]["nodes"][0]["participants"][0]
+        self.assertEqual(old["integration"], "old-slot")
+        old["integration"] = "test"
+        current = self.panel(
+            "save",
+            group="workflows",
+            key="audit",
+            value=wf,
+            revision=loaded["revision"],
+        )["value"]
+        self.assertEqual(current["catalog"], self.cli("migrate"))
+        member = client.call("open", command_id="audit", goal="test")["graphs"][
+            "audit"
+        ]["nodes"][0]["available"][0]
+        self.assertEqual(member["id"], old["id"])
+
+    def test_project_templates_and_pinned_effort(self):
+        import hashlib
+
+        base = self.file.parent
+        config = json.loads(self.file.read_text())
+        config["routes"]["team"].update(
+            host_choice=True, member_effort={"test": {"investigate": "low"}}
+        )
+        self.file.write_text(json.dumps(config))
+        policies = base / "coordination-v1"
+        policies.mkdir()
+        imported = {}
+        for i in range(4):
+            project = str(i) * 64
+            folder = base / "templates-v1" / project
+            folder.mkdir(parents=True)
+            node = {
+                "id": "a",
+                "phase": "investigate",
+                "owners": ["route"],
+                "alternatives": ["test"],
+                "outcome": f"Шаг {i}",
+                "acceptance": "Report",
+            }
+            graph = {"id": "audit", "nodes": [node]}
+            (folder / "graph.json").write_text(json.dumps(graph) if i < 3 else "{")
+            if i == 2:
+                imported[project] = hashlib.sha256(
+                    json.dumps([graph, {}], sort_keys=True).encode()
+                ).hexdigest()
+            policy = {
+                "graph": "audit",
+                "calls": i + 1,
+                "targets": {"test": {"model": f"fixed-{i}", "mode": "inherit"}},
+            }
+            (policies / (project + ".json")).write_text(json.dumps({"policy": policy}))
+        (base / "workflows-v1.json").write_text(
+            json.dumps({"items": {}, "imported": imported})
+        )
+        preview = self.cli("migrate", "--preview")
+        self.assertEqual(self.cli("migrate"), preview)
+        self.assertEqual(set(preview["workflows"]), {"audit", "audit-2"})
+        self.assertIsNone(preview["routes"]["team"]["participants"][0]["effort"])
+        for i, name in enumerate(["audit", "audit-2"]):
+            entry = preview["workflows"][name]
+            self.assertEqual(entry["variants"], [])
+            self.assertEqual(entry["graph"]["calls"], i + 1)
+            person = entry["graph"]["nodes"][0]["participants"][0]
+            self.assertEqual(person["model"], f"fixed-{i}")
+            self.assertEqual(person["effort"], "low")
+        self.cli("migrate", "--restore")
+        self.assertEqual(self.cli("migrate"), preview)
+
+    def test_legacy_effort_and_partial_policy_migration(self):
+        names = ["inherit", "fixed", "narrow", "broken", "plain"]
+        self.legacy_commands(*names)
+        source = self.file.parent / "workflows-v1.json"
+        library = json.loads(source.read_text())
+        policies = self.file.parent / "command-access-v1"
+        policies.mkdir()
+        for name in names:
+            entry = library["items"][name]
+            entry["layout"] = "bad" if name == "plain" else None
+            node = entry["graph"]["nodes"][0]
+            node.update(effort="fixed", levels=["low"])
+            if name in ("fixed", "narrow"):
+                node.update(effort="choose", levels=["medium", "high"])
+            binding = {"mode": "inherit", "levels": []}
+            if name == "fixed":
+                binding.update(mode="fixed", levels=["low"])
+            if name == "narrow":
+                binding.update(mode="choose", levels=["low", "medium", "high"])
+            if name != "plain":
+                policy = {
+                    "mode": "commands",
+                    "targets": {"test": binding},
+                    "groups": [] if name == "broken" else None,
+                }
+                (policies / f"{name}.json").write_text(json.dumps({"policy": policy}))
+        source.write_text(json.dumps(library))
+        migrated = self.cli("migrate", "--preview")
+        entries = migrated["workflows"]
+        for name, effort, levels in [
+            ("inherit", "high", []),
+            ("fixed", "low", ["low"]),
+            ("narrow", None, ["medium", "high"]),
+            ("plain", "low", ["low"]),
+        ]:
+            part = entries[name]["graph"]["nodes"][0]["participants"][0]
+            self.assertEqual((part["effort"], part["levels"]), (effort, levels), name)
+            self.assertEqual(entries[name]["layout"], {})
+        self.assertTrue(entries["broken"]["variants"])
+        self.assertIn("invalid legacy policy broken", str(migrated["notices"]))
+        self.assertIn("Invalid legacy layout plain", str(migrated["notices"]))
+        self.assertEqual(self.panel("load")["value"]["catalog"]["workflows"], entries)
+
+    def test_per_command_policy_migration(self):
+        self.legacy_commands("lint", "audit")
+        policies = self.file.parent / "command-access-v1"
+        policies.mkdir()
+        policy = {"mode": "commands", "targets": {"test": {"model": "only-lint"}}}
+        (policies / "lint.json").write_text(json.dumps({"policy": policy}))
+        entries = self.cli("migrate", "--preview")["workflows"]
+        for key, model in [("lint", "only-lint"), ("audit", "offline-test")]:
+            node = entries[key]["graph"]["nodes"][0]
+            self.assertEqual(node["participants"][0]["model"], model)
+
+    def test_commands_and_history(self):
+        import hashlib
+
+        home = Path(self.env["HOME"])
+        items = {}
+        for i, k in enumerate(["team", "lint", "personal"]):
+            before = b"v1 command"
+            node = {
+                "id": "ask",
+                "phase": "review",
+                "outcome": "Inspect",
+                "acceptance": "Report",
+                "owners": ["native"],
+                "alternatives": [],
+            }
+            items[k] = {
+                "name": k,
+                "key": str(i) * 32,
+                "graph": {"id": k, "nodes": [node]},
+                "skill": hashlib.sha256(before).hexdigest(),
+            }
+            f = home / ".agents/skills" / ("workflow-" + k) / "SKILL.md"
+            f.parent.mkdir(parents=True)
+            f.write_bytes(b"edited" if k == "personal" else before)
+        (self.file.parent / "workflows-v1.json").write_text(
+            json.dumps({"items": items})
+        )
+        history = Path(self.env["XDG_STATE_HOME"]) / "agent-routes/runs" / ("a" * 16)
+        history.mkdir(parents=True)
+        (history / "run.json").write_text(
+            '{"route":"original","count":2,"project":"/code","created":125.5,'
+            '"managed":{"host":"Lab","workflow":"audit","task":"check","generation":2}}'
+        )
+        # A missing earlier status must not shift the remaining worker numbers.
+        (history / "2").mkdir()
+        (history / "2/status.json").write_text(
+            '{"state":"done","model":"offline-test","kind":"codex","effort":"high",'
+            '"updated":126.75,"tokens":{"input":4,"output":2,"turns":1}}'
+        )
+        (history / "2/result.json").write_text(
+            '{"text":"old result","report":"legacy report"}'
+        )
+        migrated = self.cli("migrate")
+        self.assertEqual(migrated, self.cli("migrate"))
+        skills = home / ".agents/skills"
+        self.assertTrue((skills / "workflow-team/SKILL.md").exists())
+        self.assertTrue((skills / "lint/SKILL.md").exists())
+        self.assertFalse((skills / "workflow-lint/SKILL.md").exists())
+        self.assertEqual(
+            (skills / "workflow-personal/SKILL.md").read_bytes(), b"edited"
+        )
+        self.assertTrue(
+            migrated["workflows"]["team"]["graph"]["nodes"][0]["legacy_native"]
+        )
+        row = self.cli("status")[0]
+        self.assertEqual(row["command_id"], "original")
+        self.assertEqual(row["workspace"], "/code")
+        self.assertEqual(
+            [row[k] for k in ["host", "workflow", "step", "attempt"]],
+            ["Lab", "audit", "check", 2],
+        )
+        self.assertEqual(self.cli("analytics")["usage"], {"input": 4, "output": 2})
+        self.assertEqual(row["created"], 125500)
+        self.assertEqual(row["workers"][0]["state"], "interrupted")
+        self.assertEqual(row["workers"][1]["state"], "completed")
+        self.assertEqual(row["workers"][1]["updated"], 126750)
+        self.assertEqual(row["workers"][1]["recipient"]["model"], "offline-test")
+        self.assertEqual(self.cli("status", history.name)["workers"], row["workers"])
+        result = self.panel("inspect", run_id=history.name, worker=2)["value"]
+        self.assertEqual(result["text"], "old result")
+        self.assertEqual(result["report"], "legacy report")
+        peer = Peer(self)
+        peer.call("open", command_id="workflow-team", goal="Inspect", error=True)
+        self.cli("migrate", "--restore")
+        self.assertEqual(
+            (skills / "workflow-lint/SKILL.md").read_bytes(), b"v1 command"
+        )
+
+    def test_many(self):
+        catalog = self.panel("load")["value"]
+        route = catalog["catalog"]["routes"]["team"]
+        members = [
+            dict(
+                route["participants"][0],
+                id=f"{i:032x}",
+                model=None if i % 2 else "offline-test",
+                effort="low" if i % 3 else None,
+            )
+            for i in range(100)
+        ]
+        route["participants"] = members
+        req = {
+            "group": "routes",
+            "key": "team",
+            "value": route,
+            "revision": catalog["revision"],
+        }
+        result = self.panel("save", **req)["value"]
+        self.assertIn("error", self.panel("save", **req))
+        self.assertEqual(result["catalog"]["routes"]["team"]["participants"], members)
+        peer = Peer(self)
+        session = peer.call("open", command_id="team", goal="test", lead_model="other")
+        rows = session["participants"]
+        self.assertEqual([r["id"] for r in rows], [r["id"] for r in members])
+        self.assertIsNone(rows[3]["model"])
+        self.assertIsNone(rows[3]["effort"])
+        # Two identical assignments from opposite ends of the same large route.
+        ids = [rows[i]["id"] for i in [2, 98]]
+        args = {
+            "invocation_id": session["invocation_id"],
+            "phase": "investigate",
+            "assignments": [
+                {"participant_id": pid, "goal": "local test"} for pid in ids
+            ],
+        }
+        plan = peer.call("preview", **args)
+        self.assertEqual([w["participant_id"] for w in plan["workers"]], ids)
+        self.assertEqual(
+            plan["workers"][0]["recipient"], plan["workers"][1]["recipient"]
+        )
+        (Path(self.env["HOME"]) / ".codex/auth.json").write_text(
+            '{"tokens":{"account_id":"synthetic-changed","access_token":"synthetic2"}}'
+        )
+        peer.call(
+            "start",
+            invocation_id=args["invocation_id"],
+            preview_id=plan["preview_id"],
+            request_id="stale-account",
+            error=True,
+        )
+        self.assertEqual(peer.call("status")["runs"], [])
+        if os.getenv("AR_ISOLATION_TEST"):
+            run = self.dispatch(peer, args, "two")
+            other = Peer(self)
+            other.call("cancel", run_id=run, worker=1, error=True)
+            self.wait_done(peer, run)
+            for n, pid in enumerate(ids, 1):
+                self.assertEqual(
+                    peer.call("result", run_id=run, worker=n)["participant_id"], pid
+                )
+                other.call("result", run_id=run, worker=n, error=True)
+        members[3]["id"] = members[2]["id"]
+        req["revision"] = result["revision"]
+        self.assertIn("error", self.panel("save", **req))
+
+    def test_many_workflow_participants_and_review(self):
+        state = self.panel("load")["value"]
+        template = state["catalog"]["routes"]["team"]["participants"][0]
+        members = [
+            dict(
+                template,
+                id=f"{i:032x}",
+                model=None if i % 2 else "offline-test",
+                effort="high" if i % 3 else None,
+                specialization=["Review", "Research", ""][i % 3],
+            )
+            for i in reversed(range(100))
+        ]
+        step = {
+            "id": "scan",
+            "phase": "investigate",
+            "outcome": "Scan",
+            "acceptance": "Report",
+        }
+        review = dict(
+            step,
+            id="review",
+            phase="review",
+            lead=True,
+            requires=["scan"],
+            reviews="scan",
+        )
+        graph = {
+            "kind": "workflow",
+            "nodes": [dict(step, participants=members), review],
+        }
+        entry = {
+            "name": "Audit",
+            "graph": graph,
+            "layout": {"scan": [10, 30]},
+            "installed": True,
+        }
+        req = {
+            "group": "workflows",
+            "key": "audit",
+            "value": entry,
+            "revision": state["revision"],
+        }
+        self.assertTrue(self.panel("check", graph=graph)["value"]["valid"])
+        review["legacy_native"] = True
+        self.assertIn("native is legacy-only", self.panel("save", **req)["error"])
+        self.assertEqual(self.panel("load")["value"], state)
+        del review["legacy_native"]
+        self.assertIn("value", self.panel("save", **req))
+        current = self.panel("load")["value"]
+        saved = current["catalog"]["workflows"]["audit"]
+        self.assertEqual(saved["graph"]["nodes"][0]["participants"], members)
+        self.assertEqual(saved["graph"]["nodes"][1]["reviews"], "scan")
+        self.assertEqual(saved["layout"], entry["layout"])
+        review["requires"] = []
+        self.assertIn("error", self.panel("check", graph=graph))
+        req["revision"] = current["revision"]
+        self.assertIn("error", self.panel("save", **req))
+        self.assertEqual(self.panel("load")["value"], current)
+
+    def replica(self, limit=1):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        team = doc["routes"]["team"]
+        team["limit"] = limit
+        team["participants"] = [
+            dict(team["participants"][0], id=f"{i:032x}") for i in range(3)
+        ]
+        self.file.write_text(json.dumps(doc))
+        a = Peer(self)
+        inv = a.call("open", command_id="team", goal="test", lead_model="other")
+        return a, {
+            "invocation_id": inv["invocation_id"],
+            "phase": "investigate",
+            "files": ["file"],
+            "assignments": [
+                {"participant_id": p["id"], "goal": "local test"}
+                for p in inv["participants"]
+            ],
+        }
+
+    def wait_done(self, peer, run):
+        for _ in range(180):
+            doc = peer.call("status", run_id=run)
+            if doc["finished"]:
+                return doc
+            time.sleep(0.05)
+        self.fail(doc)
+
+    def dispatch(self, peer, request, key):
+        plan = peer.call("preview", **request)
+        return peer.call(
+            "start",
+            invocation_id=request["invocation_id"],
+            preview_id=plan["preview_id"],
+            request_id=key,
+        )["run_id"]
+
+    def test_decisions_follow_current_dependencies(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        node = {
+            "phase": "investigate",
+            "lead": True,
+            "outcome": "inspect",
+            "acceptance": "report",
+        }
+        steps = [
+            dict(node, id="a"),
+            dict(node, id="b", requires=["a"]),
+            dict(node, id="c", requires=["b"]),
+        ]
+        doc["workflows"]["flow"] = {
+            "key": "a" * 32,
+            "graph": {"kind": "workflow", "nodes": steps},
+        }
+        self.file.write_text(json.dumps(doc))
+        a = Peer(self)
+        inv = a.call("open", command_id="flow", goal="test")["invocation_id"]
+        req = {
+            "invocation_id": inv,
+            "workflow": "flow",
+            "phase": "investigate",
+            "lead": True,
+        }
+        for step in "ab":
+            run = self.dispatch(a, dict(req, step=step), step)
+            a.call("decide", run_id=run, action="accepted")
+        old = a.call("preview", step="c", **req)
+        repeat = self.dispatch(a, dict(req, step="a"), "repeat")
+        a.call("preview", step="b", **req, error=True)
+        a.call("preview", step="c", **req, error=True)
+        a.call("decide", run_id=repeat, action="accepted")
+        again = self.dispatch(a, dict(req, step="b"), "again")
+        a.call("decide", run_id=again, action="accepted")
+        a.call(
+            "start",
+            invocation_id=inv,
+            preview_id=old["preview_id"],
+            request_id="c",
+            error=True,
+        )
+        self.dispatch(a, dict(req, step="c"), "c")
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_multi_budgets_and_selected_material(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        route = doc["routes"]["team"]
+        route["calls"] = 1
+        member = route["participants"][0]
+        direct = dict(member, id="f" * 32)
+        node = {"id": "do", "outcome": "inspect", "acceptance": "report"}
+        research = dict(node, phase="investigate", routes=["team"])
+        review = dict(node, phase="review", participants=[direct], independent=False)
+        doc["workflows"] = {
+            "research": {
+                "key": "a" * 32,
+                "graph": {"kind": "workflow", "calls": 1, "nodes": [research]},
+            },
+            "review": {
+                "key": "b" * 32,
+                "graph": {"kind": "workflow", "calls": 1, "nodes": [review]},
+            },
+            "triage": {
+                "key": "c" * 32,
+                "graph": {
+                    "kind": "multi",
+                    "calls": 2,
+                    "workflows": ["research", "review"],
+                },
+            },
+        }
+        self.file.write_text(json.dumps(doc))
+        peer = Peer(self)
+        for sequence in [["review"], ["research", "review"]]:
+            inv = peer.call(
+                "open", command_id="triage", goal="test", lead_model="other"
+            )["invocation_id"]
+            peer.call("workflow", invocation_id=inv, sequence=sequence)
+            inputs = []
+            for step in sequence:
+                assigned = member if step == "research" else direct
+                req = {
+                    "invocation_id": inv,
+                    "workflow": step,
+                    "step": "do",
+                    "inputs": inputs,
+                    "phase": "investigate" if step == "research" else "review",
+                    "assignments": [
+                        {"participant_id": assigned["id"], "goal": "local test"}
+                    ],
+                }
+                run = self.dispatch(peer, req, inv + step)
+                self.assertEqual(self.wait_done(peer, run)["sequence"], sequence)
+                self.assertEqual(
+                    peer.call("result", run_id=run, worker=1)["report"], "okay"
+                )
+                peer.call("decide", run_id=run, action="accepted")
+                peer.call("preview", **req, error=True)
+                inputs = [{"run_id": run, "worker": 1, "source": "report"}]
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_compare_before_integration_and_persist_winner(self):
+        peer, base = self.replica(None)
+        doc = json.loads(self.file.read_text())
+        rows = doc["routes"]["team"]["participants"]
+        rows[2]["model"] = "arbiter"
+        node = {"routes": ["team"], "outcome": "code", "acceptance": "tests"}
+        steps = [
+            dict(node, id="write", phase="implement", host_paths=True),
+            dict(
+                node, id="compare", phase="review", requires=["write"], reviews="write"
+            ),
+        ]
+        doc["workflows"]["flow"] = {
+            "key": "a" * 32,
+            "graph": {"kind": "workflow", "nodes": steps},
+        }
+        self.file.write_text(json.dumps(doc))
+        inv = peer.call("open", command_id="flow", goal="test", lead_model="other")[
+            "invocation_id"
+        ]
+        req = dict(
+            base,
+            invocation_id=inv,
+            workflow="flow",
+            phase="implement",
+            step="write",
+            competing=True,
+            assignments=[dict(x, paths=["file"]) for x in base["assignments"][:2]],
+        )
+        run = self.dispatch(peer, req, "variants")
+        variants = self.wait_done(peer, run)
+        material = [{"run_id": run, "worker": i, "source": "patch"} for i in [1, 2]]
+        review = {
+            "invocation_id": inv,
+            "workflow": "flow",
+            "step": "compare",
+            "phase": "review",
+            "compare": True,
+            "inputs": material,
+            "assignments": base["assignments"][2:],
+        }
+        peer.call("preview", **dict(review, inputs=material[:1] * 2), error=True)
+        peer.call(
+            "preview", **dict(review, assignments=base["assignments"][:1]), error=True
+        )
+        peer.call("preview", **dict(review, compare=False), error=True)
+        compare = self.dispatch(peer, review, "compare")
+        self.wait_done(peer, compare)
+        peer.call("decide", run_id=compare, action="accepted")
+        peer.call("decide", run_id=run, action="accepted", worker=2, error=True)
+        (self.root / "file").write_text("after\n")
+        peer.call("decide", run_id=run, action="accepted", worker=2)
+        winner = self.cli("status", run)["winner"]
+        self.assertEqual(winner["attempt_id"], variants["workers"][1]["attempt_id"])
+        self.assertEqual(winner["participant_id"], rows[1]["id"])
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_result_write_failure_is_local(self):
+        peer, req = self.replica(1)
+        req["assignments"] = req["assignments"][:2]
+        req["assignments"][0]["goal"] = "local test wait"
+        run = self.dispatch(peer, req, "persist")
+        first = Path(self.env["XDG_STATE_HOME"]) / "agent-routes/v2" / run / "1"
+        (first / "result.json").mkdir(parents=True)
+        done = self.wait_done(peer, run)
+        self.assertEqual([w["state"] for w in done["workers"]], ["failed", "completed"])
+        self.assertEqual(peer.call("result", run_id=run, worker=2)["report"], "okay")
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_subtree_and_consent(self):
+        a, req = self.replica()
+        (self.root / "link").symlink_to(self.root.parent / "private")
+        for bad in ["../private", "link", ".env"]:
+            a.call("preview", **dict(req, files=[bad]), error=True)
+        self.assertEqual(
+            a.call("preview", **dict(req, files=[], full_snapshot=True))["snapshot"][
+                "files"
+            ],
+            1,
+        )
+        client = Peer(self, True)
+        inv = client.call("open", command_id="team", goal="test", lead_model="other")[
+            "invocation_id"
+        ]
+        args = {
+            "invocation_id": inv,
+            "folder": str(self.root.parent),
+            "purpose": "additional folder",
+        }
+        external = self.root.parent / "file"
+        external.write_text("external\n")
+        req.update(invocation_id=inv, phase="implement", files=["file"])
+        req["assignments"] = [dict(req["assignments"][0], paths=["file"])]
+        for patch in (False, True):
+            scope = client.call("authorize", **args, patch=patch)["scope_id"]
+            prompt = client.prompts[-1]
+            for label in [
+                args["folder"],
+                args["purpose"],
+                "separate patch" if patch else "read only",
+            ]:
+                self.assertIn(label, prompt)
+            plan = client.call("preview", scope_id=scope, **req, error=not patch)
+            if patch:
+                run = client.call(
+                    "start",
+                    invocation_id=inv,
+                    preview_id=plan["preview_id"],
+                    request_id="external",
+                )["run_id"]
+                self.wait_done(client, run)
+                result = client.call("result", run_id=run, worker=1)
+                self.assertIn("-external", result["patch"])
+                self.assertIn("+after", result["patch"])
+                self.assertEqual(external.read_text(), "external\n")
+                self.assertEqual((self.root / "file").read_text(), "before\n")
+            a.call(
+                "preview",
+                **dict(
+                    req,
+                    invocation_id=a.call(
+                        "open", command_id="team", goal="test", lead_model="other"
+                    )["invocation_id"],
+                ),
+                scope_id=scope,
+                error=True,
+            )
+
+    @unittest.skipUnless(
+        os.uname().sysname == "Darwin" and os.getenv("AR_ISOLATION_TEST"),
+        "requires Darwin sandbox-exec",
+    )
+    def test_darwin_snapshot_tools_inside_worker(self):
+        import shlex
+
+        fake = Path(self.env["HOME"]) / "codex"
+        script = r"""#!/bin/bash
+set -eu
+read -r -d '' task || true
+[[ "$*" == *"--disable shell_tool"* && "$*" == *"mcp_servers.snapshot="* ]]
+paths='[]'
+if [[ "$task" == *implement* ]]; then
+    [[ "$*" == *"write_file"* ]]
+    paths='["file"]'
+else
+    [[ "$*" != *"write_file"* ]]
+fi
+{
+    echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"offline","version":"1"}}}'
+    for i in {1..100}; do
+        [[ -s "$HOME/replies" ]] && break
+        /bin/sleep 0.05
+    done
+    echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+    echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"file","offset":null}}}'
+    echo '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"../private"}}}'
+    echo '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"write_file","arguments":{"path":"other","content":"bad"}}}'
+    for i in {1..100}; do
+        [[ $(/usr/bin/grep -c '"jsonrpc"' "$HOME/replies") == 4 ]] && break
+        /bin/sleep 0.05
+    done
+    echo '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"write_file","arguments":{"path":"file","content":"after"}}}'
+    for i in {1..100}; do
+        [[ $(/usr/bin/grep -c '"jsonrpc"' "$HOME/replies") == 5 ]] && break
+        /bin/sleep 0.05
+    done
+} | SNAPSHOT_BIN _files "$paths" > "$HOME/replies"
+[[ "$(<"$HOME/replies")" == *before* ]]
+count=$(/usr/bin/grep -c '"isError":true' "$HOME/replies")
+if [[ "$paths" == '[]' ]]; then
+    [[ "$count" == 3 && "$(<file)" == before ]]
+else
+    [[ "$count" == 2 && "$(<file)" == after && ! -e other ]]
+fi
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"snapshot checked"}}'
+"""
+        fake.write_text(script.replace("SNAPSHOT_BIN", shlex.quote(str(BIN))))
+        peer, req = self.replica(None)
+        req["assignments"] = req["assignments"][:1]
+        for phase in ["investigate", "implement"]:
+            req["phase"] = phase
+            if phase == "implement":
+                req["assignments"][0]["paths"] = ["file"]
+            run = self.dispatch(peer, req, phase)
+            self.assertEqual(
+                self.wait_done(peer, run)["workers"][0]["state"], "completed"
+            )
+            self.assertEqual(
+                peer.call("result", run_id=run, worker=1)["report"], "snapshot checked"
+            )
+        self.assertEqual((self.root / "file").read_text(), "before\n")
+
+    @unittest.skipUnless(
+        os.uname().sysname == "Darwin" and os.getenv("AR_ISOLATION_TEST"),
+        "requires Darwin sandbox-exec",
+    )
+    def test_darwin_worker_boundary_and_descendants(self):
+        home = Path(self.env["HOME"])
+        binaries = home / "test clients"
+        binaries.mkdir()
+        self.env["PATH"] = str(binaries) + ":" + self.env["PATH"]
+        state = home / "test state"
+        self.env["XDG_STATE_HOME"] = str(state)
+        fake = binaries / "codex"
+        fake.write_text(
+            r"""#!/bin/bash
+set -eu
+read -r -d '' task || true
+if (: > "$HOME/.codex/auth.json") 2>/dev/null; then exit 43; fi
+if (exec 3</dev/zero) 2>/dev/null; then exit 44; fi
+if [[ -f /private/var/run/resolv.conf ]]; then /bin/cat /etc/resolv.conf >/dev/null; fi
+outside="${0%/*}/../code/private"
+for file in "$outside" "/System/Volumes/Data$outside"; do
+    [[ ! -e "$file" ]]
+    if /bin/cat "$file" >/dev/null; then exit 41; fi
+    if echo unexpected >>"$file"; then exit 42; fi
+done
+[[ "$(<file)" == "before" ]]
+/bin/sleep 20 &
+printf '%s %s\n' "$PPID" "$!" > ready
+while [[ -f ready ]]; do /bin/sleep 0.05; done
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
+"""
+        )
+        fake.chmod(0o700)
+        for cancel in (True, False):
+            a, req = self.replica()
+            req.update(
+                phase="implement",
+                assignments=[dict(req["assignments"][0], paths=["file"])],
+            )
+            plan = a.call("preview", **req)
+            run = a.call(
+                "start",
+                invocation_id=req["invocation_id"],
+                preview_id=plan["preview_id"],
+                request_id="darwin",
+            )["run_id"]
+            job = state / "agent-routes/v2" / run / "1"
+            try:
+                for _ in range(100):
+                    ready = next(job.glob("stage-*/workspace/ready"), None)
+                    if ready and ready.stat().st_size:
+                        break
+                    time.sleep(0.05)
+                else:
+                    self.fail(a.call("events", run_id=run))
+                guard, child = map(int, ready.read_text().split())
+                self.assertEqual(os.getpgid(child), guard)
+                if cancel:
+                    a.call("cancel", run_id=run, worker=1)
+                else:
+                    # The background child still owns a copy of the output pipe.
+                    ready.unlink()
+                doc = self.wait_done(a, run)
+            finally:
+                if not a.call("status", run_id=run)["finished"]:
+                    a.call("cancel", run_id=run)
+                    self.wait_done(a, run)
+            self.assertEqual(
+                doc["workers"][0]["state"], "cancelled" if cancel else "completed"
+            )
+            for _ in range(60):
+                try:
+                    os.killpg(guard, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("worker process group still alive")
+            self.assertEqual((self.root.parent / "private").read_text(), "PRIVATE")
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_codex_ignores_blank_messages_but_requires_a_report(self):
+        peer, req = self.replica()
+        req["assignments"] = req["assignments"][:1]
+        fake = Path(self.env["HOME"]) / "codex"
+        shell = fake.read_text().splitlines()[0] + "\nread -r -d '' task || true\n"
+        for key, messages, expected in [
+            ("empty", ["", "earlier", "final", ""], "final"),
+            ("spaces", ["answer", " \n"], "answer"),
+            ("missing", ["", "\t"], None),
+        ]:
+            with self.subTest(key=key):
+                frames = [
+                    {
+                        "type": "item.completed",
+                        "item": {"type": "agent_message", "text": s},
+                    }
+                    for s in messages
+                ]
+                fake.write_text(
+                    shell
+                    + "".join(
+                        f"printf '%s\\n' '{json.dumps(frame)}'\n" for frame in frames
+                    )
+                )
+                run = self.dispatch(peer, req, key)
+                status = self.wait_done(peer, run)["workers"][0]["state"]
+                if expected is None:
+                    self.assertEqual(status, "failed")
+                else:
+                    self.assertEqual(status, "completed")
+                    self.assertEqual(
+                        peer.call("result", run_id=run, worker=1)["report"], expected
+                    )
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_relay_model_ids(self):
+        import socket
+
+        self.cli("init")
+        home = Path(self.env["HOME"])
+        fake = home / "opencode"
+        fake.write_text(
+            "#!"
+            + (
+                "/bin/bash"
+                if os.uname().sysname == "Darwin"
+                else str(Path(shutil.which("bash")).resolve())
+            )
+            + r"""
+set -eu
+read -r -d '' task || true
+[[ "$task" == *"relay stdin marker"* ]]
+config="$HOME/.config/opencode/opencode.json"
+if (: > "$config") 2>/dev/null; then exit 42; fi
+if [[ "$OSTYPE" == linux* ]]; then
+    [[ -S /model.sock && ! -e "$HOME/.codex/auth.json" ]]
+    command -v mv >/dev/null
+    for parent in "$HOME/.config/opencode" "$HOME/.config"; do
+        if mv "$parent" "$HOME/moved" 2>/dev/null; then exit 42; fi
+        : > "$parent/cache"
+    done
+    # Only read the three unescaped string fields from the controlled fixture.
+    get() { sed -nE 's/.*"'"${1##*.}"'"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$config"; }
+else
+    get() { /usr/bin/plutil -extract "$1" raw -o - "$config"; }
+fi
+[[ "$3" == "-m" && "$4" == "$(get model)" && "$4" == route/* ]]
+base=$(get providers.route.settings.baseURL)
+key=$(get providers.route.settings.apiKey)
+[[ "$base" == http://127.0.0.1:*/v1 && -n "$key" && "$key" != synthetic ]]
+for model in "wrong" "${4#route/}"; do
+    body="{\"model\":\"$model\"}"
+    if [[ "$OSTYPE" == linux* ]]; then
+        [[ "$base" == http://127.0.0.1:5147/v1 ]]
+        reply=$(printf 'POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n%s' \
+            "$key" "${#body}" "$body" | socat -t 3 -T 3 - TCP4:127.0.0.1:5147)
+    else
+        reply=$(/usr/bin/curl -qs --max-time 3 --noproxy '*' -H "Authorization: Bearer $key" \
+            -d "$body" "$base/chat/completions")
+    fi
+    if [[ "$model" == wrong ]]; then
+        [[ "$reply" == *'"code":400'* ]]
+    else
+        [[ "$reply" == *'"code":502'* ]]
+    fi
+done
+echo '{"type":"text","part":{"text":"Reading"}}'
+echo '{"type":"step_finish","part":{"tokens":{"input":3,"output":2,"cache":{"read":1}}}}'
+echo '{"type":"tool_use","part":{"tool":"read"}}'
+echo '{"type":"text","part":{"text":""}}'
+echo '{"type":"step_finish","part":{"tokens":{"input":4,"cache":{"read":2,"write":1}}}}'
+echo '{"type":"step_finish","part":{}}'
+printf '%s\n' '{"type":"text","part":{"text":"[{\"severity\":\"low\",\"path\":\"file\",\"line\":1,\"risk\":\"'"$model"'\",\"evidence\":\"test\",\"reproduction\":\"test\"}]"}}'
+"""
+        )
+        fake.chmod(0o700)
+        self.env["ZAI_API_KEY"] = "synthetic"
+        config = home / "opencode.json"
+        office = {
+            "package": "@opencode/ai/providers/openai-compatible",
+            "models": {"vendor/model": {}},
+            "settings": {"baseURL": "https://office.invalid/v1", "apiKey": "synthetic"},
+        }
+        config.write_text(json.dumps({"providers": {"office": office}}))
+        self.env["OPENCODE_CONFIG"] = str(config)
+        peer = Peer(self)
+        for kind, model, host in [
+            ("opencode", "office/vendor/model", "office.invalid"),
+            ("zai", "zai-coding-plan/glm-test", "api.z.ai"),
+        ]:
+            # Stop at the HTTPS CONNECT handshake. No connection leaves loopback.
+            with self.subTest(kind=kind), socket.socket() as proxy:
+                proxy.bind(("127.0.0.1", 0))
+                proxy.listen()
+                proxy.settimeout(5)
+                doc = json.loads(self.file.read_text())
+                doc["targets"]["test"].update(
+                    kind=kind, proxy=f"http://127.0.0.1:{proxy.getsockname()[1]}"
+                )
+                doc["routes"]["team"]["participants"][0].update(
+                    model=model, effort="default", phase_effort={}
+                )
+                self.file.write_text(json.dumps(doc))
+                inv = peer.call(
+                    "open", command_id="team", lead_model="other", goal="test"
+                )
+                plan = peer.call(
+                    "preview",
+                    invocation_id=inv["invocation_id"],
+                    phase="review",
+                    assignments=[
+                        {
+                            "participant_id": inv["participants"][0]["id"],
+                            "goal": "relay stdin marker",
+                        }
+                    ],
+                )
+                self.assertEqual(plan["workers"][0]["recipient"]["model"], model)
+                run = peer.call(
+                    "start",
+                    invocation_id=inv["invocation_id"],
+                    preview_id=plan["preview_id"],
+                    request_id=kind,
+                )["run_id"]
+                conn, _ = proxy.accept()
+                with conn:
+                    conn.settimeout(2)
+                    with conn.makefile("rb") as stream:
+                        self.assertEqual(
+                            stream.readline(),
+                            f"CONNECT {host}:443 HTTP/1.1\r\n".encode(),
+                        )
+                    conn.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                self.assertEqual(
+                    self.wait_done(peer, run)["workers"][0]["state"], "completed"
+                )
+                result = peer.call("result", run_id=run, worker=1)
+                self.assertTrue(result["structured"])
+                self.assertTrue(result["report"].startswith("["))
+                self.assertEqual(
+                    result["usage"],
+                    {"input": 7, "output": 2, "cache": {"read": 3, "write": 1}},
+                )
+                self.assertEqual(result["findings"][0]["risk"], model.split("/", 1)[1])
+                proxy.setblocking(False)
+                with self.assertRaises(BlockingIOError):
+                    proxy.accept()
+        usage = self.cli("analytics")["usage"]
+        self.assertEqual((usage["input"], usage["output"]), (14, 4))
+        self.assertEqual(usage["cache"], {"read": 6, "write": 2})
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_review_inputs_and_delegated_fix(self):
+        peer, req = self.replica(None)
+        req.update(phase="review", assignments=req["assignments"][:2])
+        run = self.dispatch(peer, req, "inspect")
+        self.wait_done(peer, run)
+        self.assertEqual(peer.call("result", run_id=run, worker=1)["report"], "okay")
+        material = [{"run_id": run, "worker": 1, "source": "report"}]
+        peer.call("preview", **req, inputs=material, error=True)
+        fake = Path(self.env["HOME"]) / "codex"
+        fake.write_text(
+            fake.read_text().replace(
+                'if [[ "$task" == *implement*',
+                '[[ "$task" == *\'"content":"okay"\'* ]] || exit 3\nif [[ "$task" == *implement*',
+            )
+        )
+        req.update(
+            phase="implement",
+            inputs=material,
+            assignments=[dict(req["assignments"][0], paths=["file"])],
+        )
+        fix = self.dispatch(peer, req, "fix")
+        self.assertEqual(self.wait_done(peer, fix)["workers"][0]["state"], "completed")
+        self.assertIn("+after", peer.call("result", run_id=fix, worker=1)["patch"])
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_disjoint_edits_and_changing_limit(self):
+        peer, req = self.replica(None)
+        (self.root / "second").write_text("before\n")
+        fake = Path(self.env["HOME"]) / "codex"
+        fake.write_text(
+            fake.read_text()
+            .replace(">file;", '>"$destination";')
+            .replace(
+                'if [[ "$task" == *"local test wait"* ]]; then',
+                'destination=file\nif [[ "$task" == *second* ]]; then destination=second; fi\n'
+                'if [[ "$task" == *"local test wait"* ]]; then echo started >"$destination";',
+            )
+        )
+        req.update(
+            phase="implement",
+            files=["file", "second"],
+            assignments=[
+                dict(a, goal="local test wait", paths=[path])
+                for a, path in zip(req["assignments"][:2], ["file", "second"])
+            ],
+        )
+        plan = peer.call("preview", **req)
+        self.assertEqual(plan["workers"][0]["limits"], {})
+        run = self.dispatch(peer, req, "both")
+        # A claimed slot may still be revalidating its recipient. Wait until both
+        # isolated clients have actually started before changing the catalog.
+        storage = Path(self.env["XDG_STATE_HOME"]) / "agent-routes/v2" / run
+        for _ in range(200):
+            started = [
+                p
+                for p in storage.glob("*/stage-*/workspace/*")
+                if p.read_bytes() == b"started\n"
+            ]
+            if len(started) == 2:
+                break
+            time.sleep(0.02)
+        self.assertEqual(sorted(p.name for p in started), ["file", "second"])
+        doc = json.loads(self.file.read_text())
+        doc["routes"]["team"]["limit"] = 1
+        self.file.write_text(json.dumps(doc))
+        req.update(
+            phase="investigate",
+            assignments=[
+                {
+                    "participant_id": req["assignments"][0]["participant_id"],
+                    "goal": "local test",
+                }
+            ],
+        )
+        later = self.dispatch(peer, req, "later")
+        self.assertEqual(
+            peer.call("status", run_id=later)["workers"][0]["state"], "queued"
+        )
+        self.assertEqual(
+            [w["state"] for w in self.wait_done(peer, run)["workers"]],
+            ["completed", "completed"],
+        )
+        self.assertEqual(
+            self.wait_done(peer, later)["workers"][0]["state"], "completed"
+        )
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_retry_slots(self):
+        a, req = self.replica()
+        req["assignments"][0]["goal"] = "local test wait"
+        inv = req["invocation_id"]
+        plan = a.call("preview", **req)
+        run = a.call(
+            "start",
+            invocation_id=inv,
+            preview_id=plan["preview_id"],
+            request_id="start",
+        )["run_id"]
+        for n in [2, 3]:
+            a.call("cancel", run_id=run, worker=n)
+        first = self.wait_done(a, run)
+        self.assertEqual(
+            [r["state"] for r in first["workers"]],
+            ["completed", "cancelled", "cancelled"],
+        )
+        for n in [2, 3]:
+            ticket = a.call("retry_preview", run_id=run, worker=n)
+            retry = a.call(
+                "retry",
+                invocation_id=inv,
+                preview_id=ticket["preview_id"],
+                request_id=f"retry-{n}",
+            )["run_id"]
+            worker = self.wait_done(a, retry)["workers"][0]
+            self.assertEqual(
+                worker["participant_id"], first["workers"][n - 1]["participant_id"]
+            )
+            self.assertNotEqual(
+                worker["attempt_id"], first["workers"][n - 1]["attempt_id"]
+            )
+            a.call("decide", run_id=retry, action="accepted", error=n == 2)
+        self.assertEqual(a.call("status", run_id=run)["workers"], first["workers"])
+        # A retry is a new attempt of the same original selection. Accepting
+        # the completed set once must close all its sibling decision handles.
+        a.call("decide", run_id=run, action="accepted", error=True)
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_competing_retry_has_one_winner(self):
+        peer, req = self.replica(1)
+        req.update(
+            phase="implement",
+            competing=True,
+            assignments=[
+                dict(x, goal="local test wait", paths=["file"])
+                for x in req["assignments"][:2]
+            ],
+        )
+        run = self.dispatch(peer, req, "alternatives")
+        peer.call("cancel", run_id=run, worker=2)
+        self.assertEqual(self.wait_done(peer, run)["workers"][1]["state"], "cancelled")
+        retry = peer.call("retry_preview", run_id=run, worker=2)
+        child = peer.call(
+            "retry",
+            invocation_id=req["invocation_id"],
+            preview_id=retry["preview_id"],
+            request_id="retry",
+        )["run_id"]
+        row = self.wait_done(peer, child)["workers"][0]
+        self.assertEqual(row["state"], "completed")
+        (self.root / "file").write_text("after\n")
+        peer.call("decide", run_id=child, action="accepted", worker=1)
+        peer.call("decide", run_id=run, action="accepted", worker=1, error=True)
+        self.assertEqual(
+            self.cli("status", run)["winner"]["attempt_id"], row["attempt_id"]
+        )
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_stale_and_competing(self):
+        a, req = self.replica(None)
+        inv = req["invocation_id"]
+        req.update(
+            phase="implement",
+            assignments=[dict(x, paths=["file"]) for x in req["assignments"][:2]],
+        )
+        a.call("preview", **req, error=True)
+        req["competing"] = True
+        ticket = a.call("preview", **req)
+        doc = json.loads(self.file.read_text())
+        doc["routes"]["team"]["participants"][0]["model"] = "other-choice"
+        self.file.write_text(json.dumps(doc))
+        a.call(
+            "start",
+            invocation_id=inv,
+            preview_id=ticket["preview_id"],
+            request_id="test",
+            error=True,
+        )
+        ticket = a.call("preview", **req)
+        run = a.call(
+            "start",
+            invocation_id=inv,
+            preview_id=ticket["preview_id"],
+            request_id="test",
+        )["run_id"]
+        self.wait_done(a, run)
+        for n in (1, 2):
+            self.assertIn("+after", a.call("result", run_id=run, worker=n)["patch"])
+        self.assertEqual((self.root / "file").read_text(), "before\n")
+        a.call("decide", run_id=run, action="accepted", error=True)
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_live_route_and_joint_steps(self):
+        self.cli("init")
+        data = json.loads(self.file.read_text())
+        route = data["routes"]["team"]
+        direct = dict(
+            route["participants"][0],
+            id="b" * 32,
+            model=None,
+            effort=None,
+            phase_effort={},
+        )
+        node = {"phase": "investigate", "outcome": "Inspect", "acceptance": "Report"}
+        steps = [
+            dict(node, id="plan", lead=True),
+            dict(node, id="left", routes=["team"], requires=["plan"]),
+            dict(node, id="right", participants=[direct], requires=["plan"]),
+            dict(node, id="join", lead=True, requires=["left", "right"]),
+        ]
+        data["workflows"] = {
+            "flow": {
+                "name": "Flow",
+                "key": "e" * 32,
+                "graph": {"kind": "workflow", "nodes": steps},
+            }
+        }
+        self.file.write_text(json.dumps(data))
+        a = Peer(self)
+        session = a.call("open", command_id="flow", goal="Inspect", lead_model="other")
+        inv = session["invocation_id"]
+        args = {"invocation_id": inv, "workflow": "flow", "phase": "investigate"}
+
+        def start(plan, key):
+            return a.call(
+                "start",
+                invocation_id=inv,
+                preview_id=plan["preview_id"],
+                request_id=key,
+            )["run_id"]
+
+        first = start(a.call("preview", step="plan", lead=True, **args), "plan")
+        a.call("decide", run_id=first, action="accepted", report="neutral material")
+        self.assertEqual(
+            a.call("result", run_id=first, worker=1)["report"], "neutral material"
+        )
+        left = dict(
+            args,
+            step="left",
+            files=["file"],
+            assignments=[
+                {
+                    "participant_id": route["participants"][0]["id"],
+                    "goal": "local test wait",
+                }
+            ],
+        )
+        old = a.call("preview", **left)
+        route["participants"][0]["model"] = "new-worker"
+        self.file.write_text(json.dumps(data))
+        a.call(
+            "start",
+            invocation_id=inv,
+            preview_id=old["preview_id"],
+            request_id="left",
+            error=True,
+        )
+        left_plan = a.call("preview", **left)
+        self.assertEqual(left_plan["workers"][0]["recipient"]["model"], "new-worker")
+        right = dict(
+            args,
+            step="right",
+            files=["file"],
+            inputs=[{"run_id": first, "worker": 1, "source": "report"}],
+            assignments=[
+                {
+                    "participant_id": direct["id"],
+                    "goal": "local test wait",
+                    "model": "new-worker",
+                    "effort": "high",
+                }
+            ],
+        )
+        right_plan = a.call("preview", **right)
+        jobs = [start(left_plan, "left"), start(right_plan, "right")]
+        for _ in range(60):
+            states = [a.call("status", run_id=k)["workers"][0]["state"] for k in jobs]
+            if states == ["running", "running"]:
+                break
+            time.sleep(0.02)
+        self.assertEqual(states, ["running", "running"])
+        a.call("preview", step="join", lead=True, error=True, **args)
+        for k in jobs:
+            self.wait_done(a, k)
+            a.call("decide", run_id=k, action="accepted")
+        a.call("preview", step="join", lead=True, **args)
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_review_visibility_and_disconnect(self):
+        a, req = self.replica(1)
+        req.update(phase="review", assignments=req["assignments"][:2])
+        req["assignments"][1]["goal"] = "local test wait"
+        ticket = a.call("preview", **req)
+        run = a.call(
+            "start",
+            invocation_id=req["invocation_id"],
+            preview_id=ticket["preview_id"],
+            request_id="review",
+        )["run_id"]
+        for _ in range(100):
+            doc = a.call("status", run_id=run)
+            states = [w["state"] for w in doc["workers"]]
+            self.assertLessEqual(states.count("running"), 1)
+            if states[0] == "completed":
+                break
+            time.sleep(0.02)
+        self.assertFalse(doc["finished"])
+        a.call("result", run_id=run, worker=1, error=True)
+        a.p.stdin.close()
+        a.p.wait(timeout=3)
+        b = Peer(self)
+        b.call("status", run_id=run, error=True)
+        for _ in range(100):
+            doc = self.cli("status", run)
+            if doc["finished"]:
+                break
+            time.sleep(0.04)
+        self.assertEqual(
+            [w["state"] for w in doc["workers"]], ["completed", "completed"]
+        )
+        self.assertFalse(
+            self.panel("inspect", run_id=run, worker=1)["value"]["structured"]
+        )
+
+    def test_lead_takeover_declined(self):
+        self.cli("init")
+        for allow in (False, True):
+            a = Peer(self, allow)
+            inv = a.call(
+                "open", command_id="team", goal="test", lead_model="offline-test"
+            )["invocation_id"]
+            args = {"invocation_id": inv, "phase": "investigate"}
+            a.call(
+                "authorize", **args, purpose="no eligible replacement", error=not allow
+            )
+            a.call("preview", **args, lead=True, error=not allow)
+            self.assertIn("$team", a.prompts[0])
+            self.assertIn("investigate", a.prompts[0])
+            self.assertEqual(a.call("status")["runs"], [])
+            if allow:
+                self.dispatch(a, dict(args, lead=True), "approved")
+                a.call("preview", **args, lead=True, error=True)
+                self.assertEqual(len(a.prompts), 1)
+
+    def test_active_opencode_profile(self):
+        self.cli("init")
+        home = Path(self.env["HOME"])
+        config = home / ".config/opencode/opencode.jsonc"
+        config.parent.mkdir()
+        config.write_text("""{
+          // Synthetic local integration
+          "providers":{"office":{"package":"@opencode/ai/providers/openai-compatible",
+            "models":{"demo":{}}, "settings":{"baseURL":"https://office.invalid/v1"},}},
+        }""")
+        store = home / ".local/share/opencode"
+        store.mkdir(parents=True, exist_ok=True)
+        (store / "auth.json").write_text(
+            '{"office":{"type":"api","key":"synthetic-old"}}'
+        )
+        (store / "opencode.db").touch()
+        fake = home / "opencode"
+        shebang = (home / "codex").read_text().splitlines()[0]
+        script = (
+            shebang
+            + """\n[[ "$*" == "auth export office --standalone" ]] || exit 1
+echo '[{"integrationID":"office","active":true,"value":{"type":"key","key":"synthetic-active"}}]'
+"""
+        )
+        fake.write_text(script)
+        args = {
+            "connection": {"kind": "opencode"},
+            "model": "office/demo",
+            "effort": "default",
+        }
+        self.assertIn("error", self.panel("test_connection", **args))
+        fake.chmod(0o700)
+        good = self.panel("test_connection", **args)
+        self.assertNotIn("synthetic", json.dumps(good))
+        self.assertEqual(good["value"]["provider"], "office.invalid")
+        fake.write_text(script.replace("true", "false"))
+        self.assertIn("error", self.panel("test_connection", **args))
+
+    def test_codex_local_catalog_and_efforts(self):
+        self.cli("init")
+        local = self.root.parent / "test-profile"
+        local.mkdir()
+        self.env["CODEX_HOME"] = str(local)
+        (local / "models_cache.json").write_text(
+            json.dumps(
+                {
+                    "models": [
+                        {
+                            "slug": "visible",
+                            "supported_reasoning_levels": [{"effort": "low"}],
+                        },
+                        {"slug": "secret", "hidden": True},
+                        {"slug": "old", "visibility": "hide"},
+                    ]
+                }
+            )
+        )
+        (local / "auth.json").write_text('{"OPENAI_API_KEY":"synthetic"}')
+        self.assertEqual(
+            self.panel("models", key="test")["value"]["models"], ["visible"]
+        )
+        args = {"connection": {"kind": "codex"}, "model": "visible"}
+        self.assertIn("error", self.panel("test_connection", effort="high", **args))
+        good = self.panel("test_connection", effort="low", **args)
+        self.assertEqual(good["value"]["funding"], "API")
+
+    def test_account_cache(self):
+        self.cli("init")
+        home = Path(self.env["HOME"])
+        fake = home / "codex"
+        fake.write_text(
+            "#!"
+            + (
+                "/bin/bash"
+                if os.uname().sysname == "Darwin"
+                else str(Path(shutil.which("bash")).resolve())
+            )
+            + "\n"
+            + """set -eu
+[[ "$1" == app-server ]]
+read -r request
+echo '{"id":1,"result":{}}'
+read -r notice
+read -r request
+[[ "$request" == *"account/rateLimits/read"* ]]
+echo '{"id":2,"result":{"accountId":"synthetic","rateLimits":{"primary":{"usedPercent":35}}}}'
+"""
+        )
+        self.assertEqual(self.cli("quota", "test")["state"], "unknown")
+        info = self.cli("quota", "test", "--refresh")
+        self.assertEqual(info["windows"][0]["remaining_percent"], 65)
+        self.assertEqual(self.cli("quota", "test")["account_ref"], info["account_ref"])
+        cache = next(
+            (Path(self.env["XDG_STATE_HOME"]) / "agent-routes/quota-v2").glob("*.json")
+        )
+        for invalid in [[], "string", {"observed": -(2**63)}]:
+            cache.write_text(json.dumps(invalid))
+            self.assertEqual(self.cli("quota", "test")["state"], "unknown")
+        (home / ".codex/auth.json").write_text(
+            '{"tokens":{"account_id":"other","access_token":"synthetic"}}'
+        )
+        self.assertEqual(self.cli("quota", "test")["state"], "unknown")
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_hermes_profile(self):
+        self.cli("init")
+        home = Path(self.env["HOME"])
+        fake = home / "hermes"
+        fake.write_text(
+            "#!"
+            + (
+                "/bin/bash"
+                if os.uname().sysname == "Darwin"
+                else str(Path(shutil.which("bash")).resolve())
+            )
+            + "\n"
+            + """set -eu
+dir="$HOME/.hermes/profiles/work"
+[[ -f "$dir/skills/local.md" && ! -f "$dir/.env" && ! -f "$HOME/.codex/auth.json" ]]
+[[ "$ROUTE_KEY" != "SYNTHETIC_SECRET" ]]
+if (: > "$dir/config.yaml") 2>/dev/null; then exit 42; fi
+if [[ "$OSTYPE" == linux* ]]; then
+    command -v mv >/dev/null
+    for parent in "$dir" "$HOME/.hermes/profiles" "$HOME/.hermes"; do
+        if mv "$parent" "$HOME/moved" 2>/dev/null; then exit 42; fi
+        : > "$parent/cache"
+    done
+fi
+read -r request
+echo '{"id":1,"result":{"protocolVersion":1}}'
+read -r request
+echo '{"id":2,"result":{"sessionId":"demo","models":{"currentModelId":"custom:offline-test"}}}'
+read -r request
+[[ "$request" == *"session/prompt"* ]]
+echo '{"method":"session/update","params":{"sessionId":"demo","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"local profile"}}}}'
+echo '{"method":"session/update","params":{"sessionId":"demo","update":{"sessionUpdate":"usage_update","used":7,"size":128}}}'
+echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+"""
+        )
+        fake.chmod(0o700)
+        profile = home / ".hermes/profiles/lab"
+        (profile / "skills").mkdir(parents=True)
+        (profile / "skills/local.md").write_text("only for this worker")
+        (profile / ".env").write_text("LAB_KEY=SYNTHETIC_SECRET")
+        (profile / "config.yaml").write_text(
+            json.dumps(
+                {
+                    "model": {"provider": "custom:lab", "default": "offline-test"},
+                    "providers": {
+                        "lab": {
+                            "base_url": "https://example.invalid/v1",
+                            "key_env": "LAB_KEY",
+                            "model": "offline-test",
+                        }
+                    },
+                }
+            )
+        )
+        doc = json.loads(self.file.read_text())
+        doc["targets"]["test"].update(kind="hermes", profile="lab")
+        self.file.write_text(json.dumps(doc))
+        a = Peer(self)
+        session = a.call("open", command_id="team", lead_model="other", goal="test")
+        inv = session["invocation_id"]
+        args = {
+            "invocation_id": inv,
+            "phase": "investigate",
+            "files": ["file"],
+            "assignments": [
+                {
+                    "participant_id": session["participants"][0]["id"],
+                    "goal": "local test",
+                }
+            ],
+        }
+        plan = a.call("preview", **args)
+        self.assertNotIn("SYNTHETIC_SECRET", json.dumps(plan))
+        self.assertEqual(plan["workers"][0]["recipient"]["profile"], "lab")
+        run = a.call(
+            "start",
+            invocation_id=inv,
+            preview_id=plan["preview_id"],
+            request_id="profile",
+        )["run_id"]
+        self.assertEqual(self.wait_done(a, run)["workers"][0]["state"], "completed")
+        self.assertEqual(
+            a.call("result", run_id=run, worker=1)["report"], "local profile"
+        )
+        self.assertEqual(self.cli("analytics")["usage"], {"used": 7, "size": 128})
+
+    @unittest.skipUnless(
+        os.uname().sysname == "Darwin" and os.getenv("AR_ISOLATION_TEST"),
+        "requires Darwin sandbox-exec",
+    )
+    def test_darwin_codex_relay_and_cold_acp_catalog(self):
+        self.cli("init")
+        for kind in ["hermes", "agy"]:
+            self.env["GEMINI_API_KEY"] = "dummy"
+            doc = json.loads(self.file.read_bytes())
+            doc["targets"]["test"].update(
+                kind=kind, codex_login=kind == "hermes", proxy="http://127.0.0.1:1"
+            )
+            self.file.write_text(json.dumps(doc))
+            fake = Path(self.env["HOME"]) / kind
+            setup = (
+                r"""
+dir="$HOME/.hermes/profiles/work"
+[[ ! -e "$HOME/.codex/auth.json" && -z "${ROUTE_KEY-}" ]]
+key=$(/usr/bin/plutil -extract providers.openai-codex.tokens.access_token raw -o - "$dir/auth.json")
+[[ "$key" != synthetic && -n "$key" ]]
+[[ "$(<"$dir/auth.json")" == *local-only* ]]
+[[ "$(<"$dir/config.yaml")" != *'"providers"'* ]]
+for path in "$dir/config.yaml" "$dir/auth.json"; do
+    if (: > "$path") 2>/dev/null; then exit 1; fi
+done
+[[ "$HERMES_CODEX_BASE_URL" == http://127.0.0.1:*/v1 ]]
+reply=$(/usr/bin/curl -qs --max-time 3 --noproxy '*' -H "Authorization: Bearer $key" \
+    -d '{"model":"wrong"}' "$HERMES_CODEX_BASE_URL/responses")
+[[ "$reply" == *'"code":400'* ]]
+echo '{"id":2,"result":{"sessionId":"demo","models":{"currentModelId":"openai-codex:offline-test"}}}'
+id=3
+"""
+                if kind == "hermes"
+                else r"""
+[[ "$AGY_CLI_DISABLE_AUTO_UPDATE" == true ]]
+if (: > "$HOME/.gemini/antigravity-cli/settings.json") 2>/dev/null; then exit 1; fi
+echo '{"id":2,"result":{"sessionId":"cold","configOptions":[]}}'
+read -r request
+[[ "$request" == *session/new* ]]
+echo '{"id":3,"result":{"sessionId":"demo","configOptions":[{"id":"model","category":"model","currentValue":"offline-test"},{"id":"effort","category":"thought_level","currentValue":"high"}]}}'
+id=4
+"""
+            )
+            fake.write_text(
+                r"""#!/bin/bash
+set -eu
+read -r request
+echo '{"id":1,"result":{"protocolVersion":1}}'
+read -r request
+[[ "$request" == *session/new* ]]
+"""
+                + setup
+                + r"""
+read -r request
+[[ "$request" == *session/prompt* && "$request" == *demo* ]]
+echo '{"method":"session/update","params":{"sessionId":"cold","update":{"sessionUpdate":"config_option_update","configOptions":[]}}}'
+echo '{"method":"session/update","params":{"sessionId":"cold","update":{"sessionUpdate":"usage_update","used":991}}}'
+echo '{"method":"session/update","params":{"sessionId":"demo","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"Inspecting"}}}}'
+echo '{"method":"session/update","params":{"sessionId":"demo","update":{"sessionUpdate":"tool_call"}}}'
+echo '{"method":"session/update","params":{"sessionId":"demo","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"["}}}}'
+echo '{"method":"session/update","params":{"sessionId":"cold","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"stale"}}}}'
+echo '{"method":"session/update","params":{"sessionId":"demo","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"]"}}}}'
+printf '{"id":%d,"result":{"stopReason":"end_turn"}}\n' "$id"
+"""
+            )
+            fake.chmod(0o700)
+            peer = Peer(self)
+            inv = peer.call("open", command_id="team", lead_model="other", goal="test")
+            req = {
+                "invocation_id": inv["invocation_id"],
+                "phase": "review",
+                "assignments": [
+                    {"participant_id": inv["participants"][0]["id"], "goal": "test"}
+                ],
+            }
+            run = self.dispatch(peer, req, kind)
+            self.assertEqual(
+                self.wait_done(peer, run)["workers"][0]["state"], "completed", kind
+            )
+            result = peer.call("result", run_id=run, worker=1)
+            self.assertTrue(result["structured"])
+            self.assertEqual(result["report"], "[]")
+            self.assertNotIn("991", json.dumps(result.get("usage")))
+
+
+if __name__ == "__main__":
+    unittest.main()

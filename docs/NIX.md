@@ -1,77 +1,41 @@
-# Nix package and releases
+# Linux
 
-The same package includes the optional [Coordination v1 workflow editor](COORDINATION.md). Building it does not install a coordinator skill, authorize any project or register a hook.
+The flake targets x86_64 Linux. The runtime package contains a Rust executable, the Qt 6 panel and wrappers with the required command-line helpers. Worker clients are installed separately. Linux isolation requires working Bubblewrap user namespaces. The Codex worker also needs a private writable directory on `/dev/shm`.
 
-The root [flake](../flake.nix) targets `x86_64-linux`. The package uses the `nixpkgs` revision in [flake.lock](../flake.lock). The desktop files, Python environment, Qt paths, Git and isolation helpers are assembled in [nix/package.nix](../nix/package.nix). The selected model clients must be installed separately.
-
-## Check a checkout
-
-Run from the root with Nix flakes enabled. In a Git checkout make new source files visible to Git before evaluating the flake.
-
-```sh
+~~~sh
 nix flake check --no-update-lock-file --print-build-logs
 nix build --no-update-lock-file .#agent-routes
-nix run --no-update-lock-file . -- doctor
+./result/bin/agent-routes doctor
+./result/bin/agent-routes migrate --preview
 ./result/bin/agent-routes panel
-```
+~~~
 
-The default package and `#agent-routes` select the same derivation. The default app launches the CLI. [Checks](../nix/checks.nix) run the installed CLI in an isolated home, register a test host, verify the compatibility import and execute the Python suite against the packaged modules with offscreen Qt. Tests require no model credentials. To update dependencies intentionally, use `nix flake update nixpkgs` and review the lock change before rerunning the checks.
+For existing data, read [migration and rollback](MIGRATION.md) before launching the panel. Install the flake through your usual Nix profile or system configuration. Register the installed executable in the client. A store path can change when you rebuild. Check `agent-routes hosts`, update stale entries in Settings and restart the client.
 
-## Update the panel and MCP together
+For a custom MCP client choose stdio transport, the absolute path to the installed `agent-routes` and the single argument `mcp`. Open the chat in the intended folder and invoke `$team Investigate the failing test` after creating that route.
 
-The Linux Qt panel and MCP server use the same packaged route queue. To run the [0.5.2 release](https://github.com/stslex/agent-routes/releases/tag/nix-v0.5.2), use `nix run github:stslex/agent-routes/nix-v0.5.2 -- panel`. For a persistent install, update the pinned source revision or flake input, rebuild the profile and restart the panel and host. Check `agent-routes hosts` for registrations pointing to an older store path. Existing route limits control parallelism, including when a route has more members than slots.
+`agent-routes tray` opens the background panel when the desktop has a system tray. `agent-routes panel --routes` selects the route editor. `agent-routes bar --watch --details` prints activity for status-bar integrations.
 
-## Publish the Linux flake
+## Development
 
-[The Nix workflow](../.github/workflows/nix-flake.yml) supports two events.
+~~~sh
+nix develop
+cargo build --locked
+cmake -S desktop/linux -B build/linux -G Ninja
+cmake --build build/linux
+AGENT_ROUTES_BIN="$PWD/target/debug/agent-routes" build/linux/agent-routes-panel
+~~~
 
-| Event | Result |
-|---|---|
-| Run workflow in GitHub Actions | Check, build and run diagnostics. No publication. |
-| Push a tag matching `nix-vMAJOR.MINOR.PATCH` | Require the version in `pyproject.toml`, run the same checks, then publish the tested revision. |
+The flake checks exercise the installed CLI in a disposable home and run a test-only Qt build with one hundred assignments in each editor. The panel test visits all five tabs in English with the light theme and Russian with the dark theme. It enters model names, paths and a step ID via keyboard events, saves with focus still in the field and verifies both saved catalogs after reordering. The test also drags a step, checks undo and variant selection, and removes active filter values during a refresh. QML diagnostics fail the test.
 
-The tag makes a revision addressable by Nix as soon as it is pushed. A successful CI run adds the GitHub Release with a source archive containing the locked flake and a `SHA256SUMS` file. The build job has read-only repository access. Only the release job has write access. It rechecks the tag against the tested commit, uses `gh release create --verify-tag --latest=false` and never runs the application. This workflow publishes source. It does not host a binary cache or change a user's installed revision.
+Hermes on Linux uses a profile. Connections imported with Codex login retain that setting and show a warning. Choose **Use Hermes profile** and save to switch. New Codex login connections for Hermes require macOS.
 
-When preparing a release, verify the version, commit the source and lockfile, and check the release commit locally first. Push a dedicated tag when ready. For example, if the project version is `0.5.2` and this tag is unused, the commands would be
+The [Linux workflow](../.github/workflows/nix-flake.yml) runs on pull requests, pushes to main, manual dispatches and release tags. Publication requires a matching `nix-v*` tag. The workflow repeats the suite as an unprivileged user inside a disposable NixOS VM. This step starts real Bubblewrap sandboxes, uses the installed wrapper and checks the local model relay with fake clients. Run it on a KVM-capable Nix builder with `nix build --no-update-lock-file --no-link -L .#isolated-workers`.
 
-```sh
-git tag -a nix-v0.5.2 -m 'Agent Routes for Nix 0.5.2'
-git push origin refs/tags/nix-v0.5.2
-```
+In `doctor`, `sandbox_installed` means the tool is present. `sandbox` requires a successful test launch. `codex_sandbox` additionally checks staging on `/dev/shm`. A host can provide Bubblewrap while restricting the required namespaces. Use a compatible environment and keep the host protections enabled. To exercise your own distribution directly, run the suite on a Linux host with working unprivileged user namespaces.
 
-Use a separate workflow and tag family such as `macos-v*` for macOS signing and distribution. Ordinary branch pushes and macOS tags do not trigger this workflow. A failed release job leaves the tag in place. Inspect the failed check before retrying. Use a new version for a different source revision.
+~~~sh
+AR_BIN="$PWD/result/bin/agent-routes" AR_ISOLATION_TEST=1 python3 -B tests/contracts/test_engine.py
+~~~
 
-## Consume a published revision
-
-Replace the example tag with a published tag or a reviewed commit SHA.
-
-```sh
-nix run github:stslex/agent-routes/nix-v0.5.2 -- doctor
-nix build github:stslex/agent-routes/nix-v0.5.2#agent-routes
-```
-
-A consuming flake can pin `inputs.agent-routes.url = "github:stslex/agent-routes/nix-v0.5.2";` and select `inputs.agent-routes.packages.x86_64-linux.default`. Review and retain the consuming lockfile. Existing callers can supply their own package set via [default.nix](../default.nix).
-
-```nix
-import source {
-  inherit pkgs;
-  # Optional runtime path to a public CA bundle
-  openCodeCA = "/etc/ssl/certs/internal-ca.pem";
-}
-```
-
-The release checksum covers the compressed file. For a `fetchTarball` pin, compute the unpacked content hash from a verified archive with `nix-prefetch-url --unpack`. Keep private keys, provider credentials, local history and project grants outside the Nix store. An MCP host that records a direct store path stays on that generation. Use a stable launcher or `register --command /absolute/path/to/agent-routes` for upgrades. See [the porting guide](PORTING.md) for runtime behavior.
-
-See the [Nix flake check manual](https://nix.dev/manual/nix/stable/command-ref/new-cli/nix3-flake-check.html) and the [GitHub CLI release options](https://cli.github.com/manual/gh_release_create) for the commands used by CI.
-
-### Verify untracked sources without changing the index
-
-Use a fresh temporary source directory with the package inputs only. The explicit path reference includes new Python, QML and fixture files. This also avoids copying local credentials and unrelated checkout contents.
-
-```sh
-stage=$(mktemp -d)
-git ls-files -co --exclude-standard -z -- agent_routes tests macOS/scripts nix flake.lock flake.nix pyproject.toml default.nix |
-  tar --null -T - -cf - | tar -xf - -C "$stage"
-nix flake check --no-update-lock-file --print-build-logs "path:$stage"
-nix build --no-update-lock-file --no-link --print-out-paths "path:$stage#agent-routes"
-```
+The optional package arguments `openCodeCA` and `proxyPorts` configure the OpenCode CA path and named local HTTP proxies. Avoid placing secrets in Nix expressions or the store. A `nix-vMAJOR.MINOR.PATCH` release tag must match the workspace version in `Cargo.toml`.

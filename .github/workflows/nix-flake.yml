@@ -2,7 +2,9 @@ name: Nix flake
 
 on:
   workflow_dispatch:
+  pull_request:
   push:
+    branches: [main]
     tags: ['nix-v*']
 
 permissions:
@@ -26,8 +28,8 @@ jobs:
         name: Check release tag and source revision
         shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/nix-v* ]]; then
+            version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
             [[ "$GITHUB_REF_NAME" =~ ^nix-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
             [[ "$GITHUB_REF_NAME" == "nix-v$version" ]]
           fi
@@ -38,6 +40,8 @@ jobs:
           nix flake check --no-update-lock-file --print-build-logs
           nix build --no-update-lock-file --no-link .#agent-routes
           nix run --no-update-lock-file . -- doctor
+      - name: Run offline workers in Bubblewrap as a non-root NixOS guest
+        run: nix build --no-update-lock-file --no-link --print-build-logs .#isolated-workers
 
   publish:
     needs: check

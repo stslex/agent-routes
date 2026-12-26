@@ -1,0 +1,623 @@
+use anyhow::{Context, Result, bail, ensure};
+use ar_core::*;
+use ar_sandbox::{Launch, which};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+};
+use tokio::{
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::Command,
+};
+mod acp;
+mod antigravity;
+pub mod quota;
+mod relay;
+
+const FRAME_MAX: usize = 32 * 1024 * 1024 - 1;
+
+// Bound the read itself, including when a child never sends a delimiter or EOF.
+async fn next_frame(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    limit: usize,
+) -> Result<Option<Value>> {
+    let mut bytes = Vec::new();
+    if reader
+        .take(limit as u64 + 1)
+        .read_until(b'\n', &mut bytes)
+        .await?
+        == 0
+    {
+        return Ok(None);
+    }
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+    ensure!(bytes.len() <= limit, "oversized frame");
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
+fn text(v: &Value) -> Result<&str> {
+    v.as_str()
+        .filter(|s| !s.is_empty())
+        .context("incomplete provider configuration")
+}
+fn codex_home() -> PathBuf {
+    env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".codex"))
+}
+fn login() -> Result<Value> {
+    let p = codex_home().join("auth.json");
+    let v = read(&p)?;
+    ensure!(
+        text(&v["tokens"]["access_token"]).is_ok() || text(&v["OPENAI_API_KEY"]).is_ok(),
+        "sign into Codex"
+    );
+    Ok(v)
+}
+fn binary(t: &Integration) -> &str {
+    if t.kind == "zai" { "opencode" } else { &t.kind }
+}
+fn executable(t: &Integration) -> Result<PathBuf> {
+    let path = which(binary(t))?.canonicalize()?;
+    if t.kind == "agy" {
+        return antigravity::executable(path);
+    }
+    Ok(path)
+}
+fn levels(t: &Integration) -> Vec<&'static str> {
+    if t.kind == "zai" {
+        vec!["default"]
+    } else if t.kind == "codex" || t.codex_login {
+        vec!["low", "medium", "high", "xhigh"]
+    } else {
+        vec!["low", "medium", "high", "xhigh", "max", "default"]
+    }
+}
+pub fn models(t: &Integration) -> Value {
+    let mut names = std::collections::BTreeSet::new();
+    if t.kind == "hermes" && !t.codex_login {
+        if let Ok(doc) = relay::profile(t) {
+            let x = &doc["model"];
+            let k = x["provider"]
+                .as_str()
+                .unwrap_or("")
+                .trim_start_matches("custom:");
+            let p = &doc["providers"][k];
+            for v in [&x["default"], &p["model"]] {
+                if let Some(id) = v.as_str() {
+                    names.insert(id.to_string());
+                }
+            }
+            if let Some(obj) = p["models"].as_object() {
+                names.extend(obj.keys().cloned())
+            }
+        }
+    } else if t.kind == "opencode" {
+        if let Ok(doc) = relay::opencode() {
+            for (provider, entry) in doc["providers"].as_object().into_iter().flatten() {
+                for model in entry["models"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, _)| k)
+                {
+                    names.insert(format!("{provider}/{model}"));
+                }
+            }
+        }
+    } else if (t.kind == "codex" || t.codex_login)
+        && let Ok(doc) = read(&codex_home().join("models_cache.json"))
+    {
+        for m in doc["models"].as_array().into_iter().flatten() {
+            if let Some(k) = m["slug"].as_str()
+                && m["hidden"] != true
+                && m["visibility"].as_str().is_none_or(|v| v == "list")
+            {
+                names.insert(k.to_string());
+            }
+        }
+    }
+    json!({"models":names,"levels":levels(t),"available":which(binary(t)).is_ok()})
+}
+pub fn resolve(t: &Integration, model: &str, level: &str) -> Result<Value> {
+    Ok(prepare(t, model, level)?.recipient)
+}
+
+// Keep credentials out of serializable plans. At launch, compare the exact
+// local material we will use to the fingerprint bound by the preview.
+struct Prepared {
+    recipient: Value,
+    executable: PathBuf,
+    skills: Option<PathBuf>,
+    codex: Option<Value>,
+    relay: Option<relay::Relay>,
+    gemini: Option<String>,
+}
+
+fn prepare(t: &Integration, model: &str, level: &str) -> Result<Prepared> {
+    ensure!(
+        !model_key(model).is_empty()
+            && model.len() <= 100
+            && model
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._/+:-".contains(&b))
+            && !model.starts_with('-')
+            && levels(t).contains(&level),
+        "invalid model or effort"
+    );
+    let path = executable(t)?;
+    ar_sandbox::preflight()?;
+    let skills = skills(t)?;
+    let (mut codex, mut relay, mut gemini) = (None, None, None);
+    if (t.kind == "codex" || t.codex_login)
+        && let Ok(doc) = read(&codex_home().join("models_cache.json"))
+        && let Some(row) = doc["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| m["slug"] == model)
+        && let Some(options) = row["supported_reasoning_levels"]
+            .as_array()
+            .filter(|v| !v.is_empty())
+    {
+        ensure!(
+            options.iter().any(|v| v == level || v["effort"] == level),
+            "unsupported model effort"
+        );
+    }
+    let (provider, funding, marker) = match t.kind.as_str() {
+        "codex" => {
+            let v = codex.insert(login()?);
+            (
+                "OpenAI".into(),
+                if text(&v["tokens"]["access_token"]).is_ok() {
+                    "Codex login"
+                } else {
+                    "API"
+                },
+                digest((
+                    &v["tokens"]["account_id"],
+                    &v["OPENAI_API_KEY"],
+                    &v["tokens"]["access_token"],
+                )),
+            )
+        }
+        "agy" => {
+            if cfg!(target_os = "macos") && !t.google_login {
+                let key = gemini.insert(env::var("GEMINI_API_KEY")?);
+                ensure!(!key.is_empty(), "missing credential");
+                ("Gemini".into(), "API", hash(key))
+            } else {
+                (
+                    "Google".into(),
+                    "Google login",
+                    antigravity::account(&path, t)?,
+                )
+            }
+        }
+        "hermes" | "zai" | "opencode" => {
+            #[cfg(target_os = "linux")]
+            which("socat")?;
+            let r = relay.insert(relay::Relay::resolve(t, model, level)?);
+            (
+                reqwest::Url::parse(&r.url)?.host_str().unwrap().to_string(),
+                if t.codex_login {
+                    "Codex login"
+                } else if t.kind == "zai" && model.starts_with("zai-coding-plan/") {
+                    "Coding Plan"
+                } else {
+                    "API"
+                },
+                digest((&r.url, &r.secret, &r.ca, &r.proxy, &r.account)),
+            )
+        }
+        _ => bail!("unknown client"),
+    };
+    let meta = path.metadata()?;
+    Ok(Prepared {
+        recipient: json!({"provider":provider,"funding":funding,"profile":t.profile,"client":t.kind,
+            "identity":digest((t,marker,&path,meta.len(),meta.modified()?,&skills))}),
+        executable: path,
+        skills,
+        codex,
+        relay,
+        gemini,
+    })
+}
+fn skills(t: &Integration) -> Result<Option<PathBuf>> {
+    if t.kind != "hermes"
+        || t.codex_login
+        || env::var("AGENT_ROUTES_NO_PROFILE_SKILLS").is_ok_and(|s| s == "1")
+    {
+        return Ok(None);
+    }
+    let dir = relay::hermes_dir(t).join("skills");
+    if !dir.exists() {
+        return Ok(None);
+    }
+    ensure!(
+        dir.is_dir() && dir.canonicalize()? == dir,
+        "unsafe profile skills"
+    );
+    Ok(Some(dir))
+}
+#[derive(Default)]
+pub struct Output {
+    pub report: String,
+    pub after_tool: usize,
+    pub usage: Value,
+}
+
+impl Output {
+    fn cli_event(&mut self, frame: &Value) -> Result<()> {
+        fn message(value: &Value) -> Option<&str> {
+            value.as_str().filter(|s| !s.trim().is_empty())
+        }
+        match frame["type"].as_str().unwrap_or_default() {
+            "item.completed" if frame["item"]["type"] == "agent_message" => {
+                if let Some(text) = message(&frame["item"]["text"]) {
+                    self.report = text.to_owned();
+                    self.after_tool = 0;
+                }
+            }
+            "turn.completed" if frame["usage"].is_object() => self.usage = frame["usage"].clone(),
+            "text" => {
+                if let Some(part) = message(&frame["part"]["text"]) {
+                    // OpenCode text parts are complete messages.
+                    let previous = self.report.len();
+                    if previous > 0 && !self.report.ends_with('\n') && !part.starts_with('\n') {
+                        self.report.push('\n');
+                    }
+                    if self.after_tool == previous {
+                        self.after_tool = self.report.len();
+                    }
+                    self.report.push_str(part);
+                }
+            }
+            "tool_use" | "tool_call" => self.after_tool = self.report.len(),
+            "step_finish" => add_token_counts(&mut self.usage, &frame["part"]["tokens"]),
+            "error" | "turn.failed" => bail!("provider error"),
+            _ => {}
+        }
+        ensure!(self.report.len() < 2 * 1024 * 1024, "oversize report");
+        Ok(())
+    }
+}
+
+pub async fn execute(
+    t: &Integration,
+    expected: &Value,
+    work: &Path,
+    paths: &[String],
+    prompt: &str,
+    before_launch: impl FnOnce() -> Result<()>,
+) -> Result<Output> {
+    let edit = !paths.is_empty();
+    let helper = (cfg!(target_os = "macos") && t.kind == "codex")
+        .then(env::current_exe)
+        .transpose()?;
+    let model = text(&expected["model"])?;
+    let level = text(&expected["effort"])?;
+    let Prepared {
+        recipient,
+        executable: exe,
+        skills,
+        codex,
+        relay,
+        gemini,
+    } = prepare(t, model, level)?;
+    ensure!(
+        recipient["identity"] == expected["identity"],
+        "provider changed after preview"
+    );
+    let tmp = tempfile::Builder::new().prefix("routes-").tempdir_in(
+        if cfg!(target_os = "linux") && t.kind == "codex" {
+            "/dev/shm"
+        } else {
+            "/tmp"
+        },
+    )?;
+    let dir = tmp.path().canonicalize()?;
+    let private_home = dir.join("home");
+    private(&private_home)?;
+    let mut vars = Map::new();
+    let sock = dir.join("model.sock");
+    let mut server = None;
+    let mut port = None;
+    let mut proxy = None;
+    let bus = dir.join("keyring");
+    let project = if cfg!(target_os = "linux") {
+        "/project"
+    } else {
+        work.to_str().context("project path")?
+    };
+    let home_name = if cfg!(target_os = "linux") {
+        "/home/worker".to_owned()
+    } else {
+        private_home.display().to_string()
+    };
+    let args = match t.kind.as_str() {
+        "codex" => {
+            save(
+                &private_home.join(".codex/auth.json"),
+                codex.context("missing login")?,
+            )?;
+            let access = if edit { "write" } else { "read" };
+            let rules = format!(
+                "permissions.worker.filesystem={{\":root\"=\"read\",{}=\"deny\",{}=\"{access}\"}}",
+                json!(format!("{home_name}/.codex")),
+                json!(project)
+            );
+            let mut args = [
+                "exec",
+                "--json",
+                "--ephemeral",
+                "--ignore-user-config",
+                "--skip-git-repo-check",
+                "-m",
+                model,
+                "-c",
+                &format!("model_reasoning_effort=\"{level}\""),
+                "-c",
+                "default_permissions=\"worker\"",
+                "-c",
+                &rules,
+                "-c",
+                "approval_policy=\"never\"",
+                "-c",
+                "web_search=\"disabled\"",
+                "--disable",
+                "multi_agent",
+                "--disable",
+                "shell_snapshot",
+                "--disable",
+                "apps",
+                "--disable",
+                "plugins",
+                "--disable",
+                "browser_use",
+            ]
+            .map(String::from)
+            .to_vec();
+            if let Some(binary) = &helper {
+                // A nested sandbox-exec cannot run inside the Darwin worker.
+                // Supply only file operations on the staged copy to Codex.
+                let mut tools = vec!["list_files", "read_file"];
+                if edit {
+                    tools.push("write_file");
+                }
+                let approvals = tools
+                    .iter()
+                    .map(|name| format!("{name}={{approval_mode=\"approve\"}}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let definition = format!(
+                    "mcp_servers.snapshot={{command={},args={},cwd={},required=true,enabled_tools={},tools={{{approvals}}}}}",
+                    json!(binary),
+                    json!(["_files", json!(paths).to_string()]),
+                    json!(project),
+                    json!(tools)
+                );
+                args.extend(
+                    [
+                        "--disable",
+                        "shell_tool",
+                        "-c",
+                        "project_doc_max_bytes=0",
+                        "-c",
+                        &definition,
+                    ]
+                    .map(String::from),
+                );
+            }
+            args.push("-".into());
+            args
+        }
+        "agy" => {
+            proxy = antigravity::bus(&bus)?;
+            vars.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into());
+            let mut args = vec![
+                "acp".into(),
+                "--include-default-customizations=false".into(),
+                "--disable-telemetry".into(),
+            ];
+            if cfg!(target_os = "macos") {
+                if t.google_login {
+                    args.extend([
+                        "--gemini-dir".into(),
+                        private_home.join(".gemini").display().to_string(),
+                    ]);
+                } else {
+                    vars.insert("GEMINI_API_KEY".into(), gemini.context("missing account")?);
+                    save(
+                        &private_home.join(".gemini/antigravity-cli/settings.json"),
+                        json!({"modelProvider":"gemini"}),
+                    )?;
+                }
+            }
+            args
+        }
+        _ => {
+            let relay = relay.context("missing relay")?;
+            let token = relay.token.clone();
+            let responses = relay.responses;
+            let (p, stop) = relay.start(&sock).await?;
+            port = Some(p);
+            server = Some(stop);
+            let base = format!("http://127.0.0.1:{p}/v1");
+            if t.kind == "hermes" {
+                let prof = private_home.join(".hermes/profiles/work");
+                let tools = if skills.is_some() {
+                    vec!["file", "skills", "no_mcp"]
+                } else {
+                    vec!["file", "no_mcp"]
+                };
+                let mut settings = json!({"model":{"provider":"route","default":model,"base_url":base},"providers":{"route":{"name":"route","model":model,"base_url":base,"key_env":"ROUTE_KEY","api_mode":if responses{"codex_responses"}else{"chat_completions"},"discover_models":false}},"agent":{"reasoning_effort":level},"auxiliary":{"title_generation":{"enabled":false}},"platform_toolsets":{"acp":tools},"memory":{"memory_enabled":false,"user_profile_enabled":false}});
+                if t.codex_login {
+                    settings["model"]["provider"] = json!("openai-codex");
+                    settings.as_object_mut().unwrap().remove("providers");
+                    // This is the disposable local bearer, never the upstream login.
+                    save(
+                        &prof.join("auth.json"),
+                        json!({"providers":{"openai-codex":{"tokens":{
+                            "access_token":token, "refresh_token":"local-only"
+                        }}}}),
+                    )?;
+                    vars.insert("HERMES_CODEX_BASE_URL".into(), base.clone());
+                } else {
+                    vars.insert("ROUTE_KEY".into(), token);
+                }
+                save(&prof.join("config.yaml"), settings)?;
+                if cfg!(target_os = "macos")
+                    && let Some(skills) = &skills
+                {
+                    std::os::unix::fs::symlink(skills, prof.join("skills"))?
+                }
+                vec!["-p".into(), "work".into(), "acp".into()]
+            } else {
+                let mut perms = vec![json!({"action":"*","resource":"*","effect":"deny"})];
+                for act in ["read", "glob", "grep", "edit"] {
+                    if act != "edit" || edit {
+                        perms.push(json!({"action":act,"resource":"*","effect":"allow"}))
+                    }
+                }
+                let wire = relay::wire_model(&t.kind, model)?;
+                save(
+                    &private_home.join(".config/opencode/opencode.json"),
+                    json!({"model":format!("route/{wire}"),"share":"disabled","providers":{"route":{"package":"@opencode/ai/providers/openai-compatible","name":"Route","models":{(wire):{"name":wire}},"settings":{"baseURL":base,"apiKey":token}}},"permissions":perms}),
+                )?;
+                vec![
+                    "run".into(),
+                    "--standalone".into(),
+                    "-m".into(),
+                    format!("route/{wire}"),
+                    "--format".into(),
+                    "json".into(),
+                ]
+            }
+        }
+    };
+    let command = ar_sandbox::command(Launch {
+        home: &private_home,
+        work,
+        exe: &exe,
+        args,
+        env: vars,
+        edit,
+        relay: server.as_ref().map(|_| sock.as_path()),
+        port,
+        skills: skills.as_deref(),
+        snapshot_helper: helper.as_deref(),
+        google_login: t.google_login,
+        keyring: proxy.as_ref().map(|_| bus.as_path()),
+    })?;
+    before_launch()?;
+    let mut child = Command::from(command)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    #[cfg(target_os = "macos")]
+    let _group = ar_sandbox::ProcessGroup(child.id().context("missing guard PID")?);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap());
+    if matches!(t.kind.as_str(), "hermes" | "agy") {
+        let output = acp::run(
+            &mut stdin,
+            &mut lines,
+            t,
+            model,
+            level,
+            edit,
+            (project, prompt),
+        )
+        .await?;
+        let _ = child.kill().await;
+        return Ok(output);
+    }
+    // A background descendant may keep stdout open after the CLI has exited.
+    // Reap the group on guard exit while still draining buffered result frames.
+    let exit = async {
+        let status = child.wait().await?;
+        #[cfg(target_os = "macos")]
+        drop(_group);
+        ensure!(status.success(), "worker failed");
+        Ok(())
+    };
+    let output = async {
+        stdin.write_all(prompt.as_bytes()).await?;
+        drop(stdin);
+        let mut output = Output::default();
+        while let Some(frame) = next_frame(&mut lines, FRAME_MAX).await? {
+            output.cli_event(&frame)?;
+        }
+        ensure!(!output.report.is_empty(), "empty result");
+        Ok(output)
+    };
+    let ((), result) = tokio::try_join!(exit, output)?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn framed_reads_stop_before_the_writer_closes() {
+        let mut reader = BufReader::new(&b"true\n{}\r\n1234"[..]);
+        for expected in [json!(true), json!({}), json!(1234)] {
+            assert_eq!(next_frame(&mut reader, 4).await.unwrap(), Some(expected));
+        }
+        assert!(next_frame(&mut reader, 4).await.unwrap().is_none());
+        let (mut writer, input) = tokio::io::duplex(64);
+        writer.write_all(b"12345").await.unwrap();
+        let mut reader = BufReader::new(input);
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            next_frame(&mut reader, 4),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(err.to_string(), "oversized frame");
+    }
+
+    #[test]
+    fn opencode_keeps_distinct_parts_and_a_clean_review_suffix() -> Result<()> {
+        let mut out = Output::default();
+        for frame in [
+            json!({"type":"text","part":{"text":"Читаю"}}),
+            json!({"type":"text","part":{"text":"Second part"}}),
+            json!({"type":"tool_use"}),
+            json!({"type":"text","part":{"text":"  "}}),
+            json!({"type":"text","part":{"text":"[]"}}),
+            json!({"type":"text","part":{"text":""}}),
+        ] {
+            out.cli_event(&frame)?;
+        }
+        assert_eq!(out.report, "Читаю\nSecond part\n[]");
+        assert_eq!(&out.report[out.after_tool..], "[]");
+        Ok(())
+    }
+
+    #[test]
+    fn step_totals_keep_missing_counts_and_saturate() -> Result<()> {
+        let mut out = Output::default();
+        for tokens in [
+            json!({"input": u64::MAX,"output": 1,"cache":{"read":2}}),
+            json!({"input": 1, "output": -1, "cache":{"write":3},"other":"ignored"}),
+            Value::Null,
+        ] {
+            out.cli_event(&json!({"type":"step_finish","part":{"tokens":tokens}}))?;
+        }
+        assert_eq!(
+            out.usage,
+            json!({"input":u64::MAX,"output":1,"cache":{"read":2,"write":3}})
+        );
+        Ok(())
+    }
+}

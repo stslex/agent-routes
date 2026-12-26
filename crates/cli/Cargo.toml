@@ -1,0 +1,25 @@
+[package]
+name = "agent-routes"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ar-core.workspace = true
+ar-catalog.workspace = true
+ar-storage.workspace = true
+ar-runtime.workspace = true
+ar-sandbox.workspace = true
+ar-providers.workspace = true
+ar-insights.workspace = true
+ar-workflows.workspace = true
+ar-desktop-api.workspace = true
+ar-mcp.workspace = true
+ar-workspace.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

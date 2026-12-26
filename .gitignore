@@ -19,3 +19,6 @@ runs/
 .DS_Store
 .build/
 .swiftpm/
+
+/target/
+/desktop/linux/build/
