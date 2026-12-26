@@ -25,9 +25,14 @@ extension View {
 private struct TabPage: ViewModifier {
     let active: Bool
     @Environment(\.ryokuMotion) private var motion
+    @FocusState private var containsFocus: Bool
 
     func body(content: Content) -> some View {
         content
+            .focused($containsFocus)
+            .onChange(of: active) {
+                if !active && containsFocus { containsFocus = false }
+            }
             .transaction(value: active) { $0.animation = nil }
             .offset(y: active || !motion.enabled ? 0 : 6)
             .animation(active ? motion.settle : nil, value: active)
@@ -84,6 +89,7 @@ public struct GlassTabs: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(ControlPressStyle())
+                .focusable()
                 .focused($focused, equals: item.id)
                 .accessibilityLabel(item.title)
                 .accessibilityValue(String(item.count))

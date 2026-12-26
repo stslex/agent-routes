@@ -408,10 +408,7 @@ struct Dashboard: View {
             }
         }
         .environment(\.locale, p.locale)
-        .onChange(of: p.tab) {
-            NSApp.keyWindow?.makeFirstResponder(nil)
-            p.query = ""
-        }
+        .onChange(of: p.tab) { p.query = "" }
         .alert(p.error, isPresented: Binding(get: { !p.error.isEmpty }, set: { if !$0 { p.error = "" } })) { Button("OK") {} }
         .sheet(isPresented: Binding(get: { !p.report.isEmpty }, set: { if !$0 { p.report = "" } })) {
             VStack {
