@@ -76,6 +76,10 @@ extension Panel {
             t(message, "Ошибка ACP при выполнении задания. Перед повтором проверьте провайдера.")
         case "The ACP client finished without a report.":
             t(message, "Клиент ACP завершил работу без отчёта.")
+        case "Antigravity returned neither a report nor file changes.":
+            t(message, "Antigravity завершил работу без отчёта и изменений файлов.")
+        case "Antigravity returned a patch without a text report.":
+            t(message, "Antigravity вернул патч без текстового отчёта.")
         case "The ACP client stopped before completing the report.":
             t(message, "Клиент ACP остановился до завершения отчёта.")
         case "Could not persist the worker result.": t(message, "Не удалось записать результат исполнителя.")
@@ -88,6 +92,33 @@ extension Panel {
     func label(_ state:String)->String {
         let translations = ["running":"В работе","queued":"В очереди","completed":"Готово","accepted":"Принято","failed":"Ошибка","cancelled":"Отменено","interrupted":"Прервано","cancelling":"Отмена","rejected":"Отклонено","implement":"Реализация","investigate":"Исследование","review":"Проверка"]
         return t(state,translations[state] ?? state)
+    }
+    func progressLabel(_ progress: Doc) -> String {
+        switch progress["stage"].str {
+        case "connecting": return t("Connecting", "Подключение")
+        case "waiting": return t("Waiting for model", "Ожидание модели")
+        case "thinking": return t("Thinking", "Обдумывание")
+        case "answering": return t("Writing response", "Подготовка ответа")
+        case "permission_denied": return t("Permission denied", "Доступ отклонён")
+        case "tool":
+            let step = progress["steps"].list.first { ["in_progress", "pending"].contains($0["state"].str) }
+                ?? progress["steps"][0]
+            let tool = switch step["tool"].str {
+            case "read": t("Read", "Чтение")
+            case "edit": t("Edit", "Изменение файлов")
+            case "search": t("Search", "Поиск")
+            case "execute": t("Command", "Команда")
+            case "mcp": "MCP"
+            default: t("Tool", "Инструмент")
+            }
+            let status = switch step["state"].str {
+            case "pending": "queued"
+            case "completed", "failed": step["state"].str
+            default: "running"
+            }
+            return tool + " · " + label(status)
+        default: return ""
+        }
     }
 }
 #if DEBUG && AGENT_ROUTES_DEMO
@@ -286,10 +317,12 @@ private struct InvocationDetails: View {
     private var animating: Bool { active }
     #endif
     @State private var selectedRun: String?
+    @State private var journalID = ""
 
     var body: some View {
         let row = group[0]
         let run = group.first(where: { $0.runID == selectedRun }) ?? row
+        let diagram = ActivityDiagram(run: run, group: group, catalog: p.catalog)
         ScrollView {
             VStack(alignment: .leading, spacing: 17) {
                 HStack {
@@ -307,7 +340,20 @@ private struct InvocationDetails: View {
                         Text(time, format: .dateTime.day().month().hour().minute())
                     }
                 }.font(SlexType.detail).foregroundStyle(SlexInk.secondary)
-                if group.count > 1 {
+                if let diagram {
+                    HStack {
+                        Text(diagram.saved ? p.t("Workflow", "Сценарий") : p.t("Current layout", "Текущая схема"))
+                            .font(SlexType.section)
+                        Spacer()
+                        Menu {
+                            ForEach(Doc.orderedSteps(group), id: \.runID) { step in
+                                Button(stepLabel(step)) { choose(step.runID) }
+                            }
+                        } label: { Text(stepLabel(run)).lineLimit(1) }
+                        .disabled(group.count < 2)
+                    }
+                    ActivityGraph(diagram: diagram, run: run, picked: choose)
+                } else if group.count > 1 {
                     history(run)
                 } else if row["sequence"].list.count > 1 {
                     Text(row["sequence"].list.map(\.str).joined(separator:" → ")).font(SlexType.section)
@@ -321,13 +367,14 @@ private struct InvocationDetails: View {
                     }
                     #endif
                     if !run["legacy"].yes && !run["simulation"].yes {
-                        Button { p.send("events", ["run_id": run["run_id"]]) } label: {
+                        Button { journalID = run.runID } label: {
                             Label(p.t("Log","Журнал"), systemImage: "list.bullet.rectangle")
                         }.buttonStyle(SlexActionStyle()).controlSize(.small)
                     }
                 }.frame(minHeight: SlexMetrics.control)
                 reason(for: run)
-                AgentMap(run: run, active: animating, reservedSlots: group.lazy.map { $0["workers"].list.count }.max() ?? 0)
+                AgentMap(run: run, active: animating, reservedSlots: group.lazy.map { $0["workers"].list.count }.max() ?? 0,
+                         compact: diagram != nil)
                 if run["read_scope"] != .null {
                     Text(p.t("Read", "Чтение") + " · " + run.readScope(p))
                         .font(SlexType.detail).textSelection(.enabled)
@@ -338,6 +385,21 @@ private struct InvocationDetails: View {
             }.padding(22)
         }
         .onChange(of: followLive) { selectedRun = nil }
+        .sheet(isPresented: Binding(get: { !journalID.isEmpty }, set: { if !$0 { journalID = "" } })) {
+            RunJournal(id: journalID)
+        }
+    }
+
+    private func choose(_ id: String) {
+        selectedInvocation = group.firstID
+        selectedRun = id
+    }
+
+    private func stepLabel(_ step: Doc) -> String {
+        let pass = step["workflow_pass"].int, attempt = step["attempt"].int
+        return [step["workflow"].str, pass > 1 ? "#\(pass)" : "", step["step"].str,
+                attempt > 1 ? "#\(attempt)" : "", p.label(step["state"].str)]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     @ViewBuilder private func reason(for run: Doc) -> some View {
@@ -439,6 +501,37 @@ private struct InvocationDetails: View {
     }
 }
 
+private struct RunJournal: View {
+    @Environment(Panel.self) private var p
+    @Environment(\.dismiss) private var dismiss
+    let id: String
+    @State private var starts = [0]
+    @State private var page: Doc = .null
+
+    var body: some View {
+        VStack {
+            ScrollView {
+                Text(verbatim: page == .null ? "" : page.formatted)
+                    .font(.body.monospaced()).textSelection(.enabled)
+            }.id(starts.count)
+            HStack {
+                Button(p.t("Previous", "Назад")) { starts.removeLast() }.disabled(starts.count < 2)
+                Text(String(starts.count)).monospacedDigit()
+                Button(p.t("Next", "Далее")) { starts.append(page["cursor"].int) }
+                    .disabled(page["events"].list.count < 200)
+                Spacer()
+                Button(p.t("Close", "Закрыть")) { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }.padding().frame(width: 650, height: 500)
+        .task(id: starts) {
+            page = .null
+            await p.call("journal", ["run_id":.string(id), "after":.number(starts.last ?? 0)]) { reply in
+                if !Task.isCancelled { page = reply }
+            }
+        }
+    }
+}
+
 private struct RunEvents: View {
     @Environment(Panel.self) private var p
     let run: Doc
@@ -451,7 +544,8 @@ private struct RunEvents: View {
             ForEach(events.indices, id: \.self) { i in
                 let event = events[i]
                 let message = event["data"]["message"].str
-                Text(["#\(event["worker"].int)", p.label(event["data"]["state"].str), p.eventMessage(message)]
+                let progress = p.progressLabel(event["data"]["progress"])
+                Text(["#\(event["worker"].int)", progress.isEmpty ? p.label(event["data"]["state"].str) : progress, p.eventMessage(message)]
                     .filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(SlexInk.secondary)
             }
         }
@@ -459,7 +553,7 @@ private struct RunEvents: View {
             guard active else { return }
             // Retain this run's last snapshot while polling. A different run
             // gets its own view identity and cannot display these events.
-            await p.call("journal", ["run_id":run["run_id"]]) { reply in
+            await p.call("journal", ["run_id":run["run_id"], "latest":.bool(true)]) { reply in
                 if !Task.isCancelled { events = Array(reply["events"].list.suffix(6).reversed()) }
             }
         }

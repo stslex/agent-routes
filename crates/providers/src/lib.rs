@@ -13,6 +13,8 @@ use tokio::{
 mod acp;
 pub use acp::{AcpDiagnostic, CatalogUnavailable};
 mod antigravity;
+mod progress;
+pub use progress::{Progress, Reporter};
 pub mod quota;
 mod relay;
 
@@ -340,8 +342,10 @@ pub async fn execute(
     work: &Path,
     paths: &[String],
     prompt: &str,
+    progress: &Reporter,
     before_launch: impl FnOnce() -> Result<()>,
 ) -> Result<Output> {
+    progress.stage("connecting");
     let edit = !paths.is_empty();
     let helper = (cfg!(target_os = "macos") && t.kind == "codex")
         .then(env::current_exe)
@@ -560,10 +564,10 @@ pub async fn execute(
             &mut stdin,
             &mut lines,
             t,
-            model,
-            level,
+            (model, level),
             edit,
             (project, prompt),
+            progress,
         )
         .await?;
         let _ = child.kill().await;
@@ -581,8 +585,10 @@ pub async fn execute(
     let output = async {
         stdin.write_all(prompt.as_bytes()).await?;
         drop(stdin);
+        progress.stage("waiting");
         let mut output = Output::default();
         while let Some(frame) = next_frame(&mut lines, FRAME_MAX).await? {
+            progress.cli(&frame);
             output.cli_event(&frame)?;
         }
         ensure!(!output.report.is_empty(), "empty result");

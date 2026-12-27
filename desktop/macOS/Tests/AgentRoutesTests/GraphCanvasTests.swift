@@ -49,6 +49,29 @@ private func graphStep(_ id: String, requires: [String] = []) -> Doc {
     .object(["id": .string(id), "requires": .array(requires.map(Doc.string)), "phase": .string("investigate")])
 }
 
+@MainActor @Test func activityUsesTheSelectedPassAndItsSavedLayout() throws {
+    let nodes = [graphStep("scope"), graphStep("code", requires: ["scope"]), graphStep("tests", requires: ["scope"])]
+    let diagram = Doc.object(["graph": .object(["nodes":.array(nodes)])])
+    func row(_ step: String, _ index: Int, pass: String = "current") -> Doc {
+        .object(["run_id":.string(String(index)), "invocation_index":.number(index), "step":.string(step),
+                 "phase":.string("investigate"), "workflow":.string("build"), "workflow_call_id":.string(pass),
+                 "workflow_graph":diagram])
+    }
+    let run = row("code", 2)
+    var retry = row("code", 3)
+    retry["accepted_run"] = run["run_id"]
+    let group = [row("renamed", 5), row("tests", 4, pass: "other"), run, retry, row("scope", 1)]
+    let saved = try #require(ActivityDiagram(run: run, group: group, catalog: .null))
+    #expect(saved.latest["code"] == run)
+    #expect(saved.latest["tests"] == nil)
+    #expect(saved.latest["renamed"] == nil)
+    let newer = row("code", 6)
+    #expect(ActivityDiagram(run: newer, group: group + [newer], catalog: .null)?.latest["code"] == newer)
+    let edges = GraphCanvas.edges(nodes, centers: GraphCanvas.points(in: saved.entry), scale: 1, selection: 1)
+    #expect(edges.map(\.id) == ["0-1", "0-2"])
+    #expect(edges.map(\.active) == [true, false])
+}
+
 @MainActor @Test func graphManualPlacementSurvivesDependencyChanges() throws {
     let editor = EditorSession("workflows")
     editor.draft["graph"]["nodes"] = .array([

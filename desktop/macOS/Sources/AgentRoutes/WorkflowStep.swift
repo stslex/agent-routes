@@ -98,7 +98,20 @@ struct NodeFields: View {
         assignments
         Participants(rows: $node["participants"], phase: node["phase"].str)
         Section(p.t("Files", "Файлы")) {
-            Paths(label: p.t("Files to read", "Доступно для чтения"), values: $node["reads"])
+            Toggle(p.t("Require project and full diff", "Весь проект и полный diff"),
+                   isOn: $node["project_with_diff"].toggle)
+                .disabled(!node["project_with_diff"].yes && !node["reads"].list.isEmpty)
+            if node["project_with_diff"].yes {
+                Text(p.t("Each worker needs a filtered project copy and diff. Its provider may receive their contents. Edit permissions are separate.",
+                         "Каждому исполнителю нужны отфильтрованная копия проекта и diff. Их содержимое может получить провайдер. Права на правки задаются отдельно."))
+                    .font(SlexType.detail).foregroundStyle(SlexInk.secondary)
+            } else {
+                Paths(label: p.t("Files to read", "Доступно для чтения"), values: $node["reads"])
+                if !node["reads"].list.isEmpty {
+                    Text(p.t("Remove the read paths to select the whole project.", "Для доступа ко всему проекту уберите пути чтения."))
+                        .font(SlexType.detail).foregroundStyle(SlexInk.secondary)
+                }
+            }
             if node["phase"].str == "implement" {
                 Toggle(p.t("Lead chooses files to edit", "Файлы для правок выбирает ведущий"),
                        isOn: $node["host_paths"].toggle)

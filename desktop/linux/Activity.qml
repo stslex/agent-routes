@@ -57,6 +57,24 @@ Item {
     readonly property var run: active.find(r => r.run_id === selectedRun) || head
     readonly property var steps: active.every(r => r.invocation_index > 0)
         ? active.slice().sort((a,b) => a.invocation_index - b.invocation_index) : active.slice().reverse()
+    readonly property var passSteps: steps.filter(r => r.workflow === run.workflow &&
+        (r.workflow_call_id || "") === (run.workflow_call_id || ""))
+    readonly property var diagram: {
+        if (!run.workflow || !run.step) return null;
+        const entry = run.workflow_graph || app.cfg.workflows?.[run.workflow];
+        const nodes = entry?.graph?.nodes || [];
+        const check = run.workflow_graph ? [run] : passSteps;
+        return nodes.length && check.every(r => nodes.some(n => n.id === r.step && n.phase === r.phase))
+            ? entry : null;
+    }
+    function chooseRun(id) {
+        selected = invocation;
+        selectedRun = id;
+    }
+    function stepLabel(r) {
+        return [r.workflow, r.workflow_pass > 1 ? "#" + r.workflow_pass : "", r.step,
+            r.attempt > 1 ? "#" + r.attempt : "", app.label(r.state)].filter(Boolean).join(" · ");
+    }
     function isReturn(i) {
         const call = steps[i]?.workflow_call_id;
         return i > 1 && !!call && steps[i - 1].workflow_call_id !== call
@@ -66,6 +84,8 @@ Item {
     property string eventsRun: ""
     property double cursor: 0
     property int journalRequest: 0
+    property bool journalBusy: false
+    property bool journalAgain: false
     property var pageStarts: [0]
     property int eventCount: 0
     function title(r) {
@@ -73,6 +93,8 @@ Item {
     }
     function eventLabel(event) {
         const t = event.data || {};
+        if (t.progress)
+            return "#" + event.worker + "  ·  " + app.progressLabel(t.progress);
         const message = ({"result ready": "Результат готов", stopped: "Исполнитель остановлен",
             "lead in current session": "Ведущий в текущем чате",
             "supervisor unavailable": "Процесс управления недоступен",
@@ -82,6 +104,8 @@ Item {
             "acp did not confirm the requested model, effort or mode. no prompt was sent.": "Клиент ACP не подтвердил модель, усилие или режим. Задание не отправлено.",
             "the acp request failed after submission. check the provider before retrying.": "Ошибка ACP при выполнении задания. Перед повтором проверьте провайдера.",
             "the acp client finished without a report.": "Клиент ACP завершил работу без отчёта.",
+            "antigravity returned neither a report nor file changes.": "Antigravity завершил работу без отчёта и изменений файлов.",
+            "antigravity returned a patch without a text report.": "Antigravity вернул патч без текстового отчёта.",
             "the acp client stopped before completing the report.": "Клиент ACP остановился до завершения отчёта.",
             "verify provider, assignment and input scope before retrying.": "Проверьте провайдера, назначение и область чтения перед повтором.",
             "timeout, check provider before retry": "Время истекло. Проверьте провайдера перед повтором."})[(t.message || "").toLowerCase()];
@@ -96,9 +120,19 @@ Item {
             cursor = 0;
             pageStarts = [0];
             journalRequest++;
+            journalBusy = false;
+            journalAgain = false;
         }
-        if (visible && id && !run.legacy)
+        if (visible && id && !run.legacy) {
+            // Only a different run invalidates the response in flight.
+            if (journalBusy) {
+                journalAgain = true;
+                return;
+            }
+            journalBusy = true;
+            journalAgain = false;
             app.call("journal-" + (++journalRequest), {action: "events", run_id: id, after: cursor});
+        }
     }
     onInvocationChanged: {
         selectedRun = "";
@@ -109,18 +143,23 @@ Item {
     Connections {
         target: native
         function onReply(tag, data, message) {
-            if (message || tag !== "journal-" + view.journalRequest || !data.events.length)
+            if (tag !== "journal-" + view.journalRequest)
+                return;
+            view.journalBusy = false;
+            if (message)
                 return;
             // The engine serves 200 events per response. Keep only the tail
             // and page offsets so a long run doesn't fill the UI with JSON.
             const batch = data.events;
             const remaining = view.pageStarts.length * 200 - view.eventCount;
-            if (batch.length > remaining)
-                view.pageStarts = view.pageStarts.concat([remaining ? batch[remaining - 1].seq : view.cursor]);
-            view.cursor = data.cursor;
-            view.eventCount += batch.length;
-            view.events = batch.slice(-6).reverse().concat(view.events).slice(0, 6);
-            if (batch.length === 200)
+            if (batch.length) {
+                if (batch.length > remaining)
+                    view.pageStarts = view.pageStarts.concat([remaining ? batch[remaining - 1].seq : view.cursor]);
+                view.cursor = data.cursor;
+                view.eventCount += batch.length;
+                view.events = batch.slice(-6).reverse().concat(view.events).slice(0, 6);
+            }
+            if (batch.length === 200 || view.journalAgain)
                 view.refresh();
         }
     }
@@ -278,15 +317,39 @@ Item {
                     font.pixelSize: 12
                 }
             }
+            RowLayout {
+                visible: !!view.diagram
+                Label {
+                    text: view.run.workflow_graph ? app.t("Workflow", "Сценарий") : app.t("Current layout", "Текущая схема")
+                    font.weight: Font.DemiBold
+                }
+                Choice {
+                    Layout.fillWidth: true
+                    model: view.steps.map(view.stepLabel)
+                    selectedIndex: view.steps.findIndex(r => r.run_id === view.run.run_id)
+                    onActivated: index => view.chooseRun(view.steps[index].run_id)
+                    enabled: view.steps.length > 1
+                }
+            }
+            ActivityGraph {
+                objectName: "activityGraph"
+                Layout.fillWidth: true
+                visible: !!view.diagram
+                app: view.app
+                entry: view.diagram
+                run: view.run
+                steps: view.passSteps.filter(r => nodes.some(n => n.id === r.step && n.phase === r.phase))
+                onPicked: id => view.chooseRun(id)
+            }
             ListView {
                 id: strip
                 Layout.fillWidth: true
                 implicitHeight: 58
                 orientation: ListView.Horizontal
-                visible: count > 1
+                visible: !view.diagram && count > 1
                 clip: true
                 spacing: 22
-                model: view.steps
+                model: view.diagram ? [] : view.steps
                 currentIndex: view.steps.findIndex(r => r.run_id === view.run.run_id)
                 highlightMoveDuration: 0
                 ScrollBar.horizontal: ScrollBar {}
@@ -343,7 +406,7 @@ Item {
                 }
             }
             Label {
-                visible: view.active.length === 1 && (view.run.sequence || []).length > 1
+                visible: !view.diagram && view.active.length === 1 && (view.run.sequence || []).length > 1
                 text: (view.run.sequence || []).join(" → ")
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
@@ -375,7 +438,7 @@ Item {
                 textFormat: Text.PlainText
                 text: view.run.workflow_reason || ""
             }
-            AgentMap { id: agents; Layout.fillWidth: true; app: view.app; run: view.run }
+            AgentMap { id: agents; Layout.fillWidth: true; app: view.app; run: view.run; compact: !!view.diagram }
             Label {
                 readonly property var scope: view.run.read_scope || ({})
                 readonly property var paths: (scope.files || []).concat(scope.full_snapshot ? [app.t("Filtered snapshot", "Отфильтрованный снимок")] : [], scope.diff ? ["diff"] : [])

@@ -6,6 +6,7 @@ ColumnLayout {
     id: map
     required property var app
     required property var run
+    property bool compact: false
     readonly property var jobs: run.workers || []
     readonly property string runID: run.run_id || ""
     readonly property int done: jobs.filter(w => ["completed", "accepted"].includes(w.state)).length
@@ -19,6 +20,9 @@ ColumnLayout {
         && cancellable.includes(run.state) && cancellable.includes(job.state)
     function name(w, i) {
         return w.lead ? app.t("Lead", "Ведущий") : w.name || w.integration || "#" + (i + 1);
+    }
+    function statusText(w) {
+        return (w.state === "running" && app.progressLabel(w.progress)) || app.label(w.state);
     }
     onRunIDChanged: selected = 0
     onJobsChanged: if (selected >= jobs.length) selected = 0
@@ -37,6 +41,7 @@ ColumnLayout {
     }
     spacing: 14
     RowLayout {
+        visible: !map.compact || map.jobs.length > 1
         Label {
             Layout.fillWidth: true
             font.weight: Font.DemiBold
@@ -52,16 +57,17 @@ ColumnLayout {
     }
     Rectangle {
         id: graph
-        visible: map.jobs.length > 0
+        visible: map.jobs.length > (map.compact ? 1 : 0)
         Layout.fillWidth: true
-        implicitHeight: Math.max(134, map.jobs.length * 66) + 32
+        implicitHeight: Math.max(map.compact ? 0 : 134, map.jobs.length * 66) + 32
         radius: 17
         color: Qt.alpha(app.ink, 0.028)
         border.color: Qt.alpha(app.ink, 0.07)
-        readonly property real branch: Math.min(228, (width - 32) * 0.52)
+        readonly property real branch: map.compact ? width - 32 : Math.min(228, (width - 32) * 0.52)
         readonly property real hub: Math.min(132, (width - 32) * 0.31)
         Canvas {
             id: links
+            visible: !map.compact
             x: 16 + graph.hub
             width: Math.max(1, graph.width - x - graph.branch - 16)
             height: parent.height
@@ -70,7 +76,7 @@ ColumnLayout {
             onTonesChanged: requestPaint()
             onPhaseChanged: requestPaint()
             NumberAnimation on phase {
-                running: app.motion && map.visible && map.jobs.some(w => w.state === "running")
+                running: app.motion && links.visible && map.jobs.some(w => w.state === "running")
                 from: 0; to: 18; duration: 1000; loops: Animation.Infinite
             }
             onPaint: {
@@ -96,6 +102,7 @@ ColumnLayout {
             }
         }
         Glass {
+            visible: !map.compact
             x: 16
             anchors.verticalCenter: parent.verticalCenter
             radius: 17
@@ -159,7 +166,7 @@ ColumnLayout {
                     height: 58
                     onClicked: map.selected = index
                     Accessible.selected: index === map.selected
-                    Accessible.name: map.name(row, index) + " " + app.label(row.state)
+                    Accessible.name: map.name(row, index) + " " + map.statusText(row)
                     background: Rectangle {
                         radius: 13
                         color: Qt.alpha(app.ink, worker.hovered ? 0.07 : 0.035)
@@ -187,7 +194,7 @@ ColumnLayout {
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
                                     font.pixelSize: 12
-                                    text: app.label(worker.row.state)
+                                    text: map.statusText(worker.row)
                                     color: app.toneFor(worker.row.state)
                                 }
                             }
@@ -217,6 +224,18 @@ ColumnLayout {
                 text: "#" + map.number + "  " + map.name(map.job, map.selected)
             }
             StateBadge { app: map.app; status: map.job.state || "" }
+        }
+        Label {
+            objectName: "agentProgress"
+            Layout.fillWidth: true
+            visible: map.job.state === "running" && !!progress?.at
+            readonly property var progress: map.job.progress
+            color: app.teal
+            wrapMode: Text.Wrap
+            text: visible ? [app.progressLabel(progress),
+                app.t("Updated ", "Обновлено в ") + Qt.formatTime(new Date(progress.at * 1000), "HH:mm:ss"),
+                progress.size > 0 && progress.used != null ? app.t("Context ", "Контекст ") + progress.used + " / " + progress.size : ""
+            ].filter(Boolean).join(" · ") : ""
         }
         Label {
             Layout.fillWidth: true

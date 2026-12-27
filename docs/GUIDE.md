@@ -61,6 +61,8 @@ For a route, request an investigation as follows. Omit the model or effort when 
 
 For a workflow include `workflow` and `step`. Preview each ready step independently. Use `lead: true` for a lead node. For an implementation give each worker relative `paths` that may appear in its patch. Select read inputs separately with `files`, `diff`, optional Git `base` or `full_snapshot`. A standalone folder has an empty diff baseline. Supplying no read inputs gives an empty workspace. The effective recipient, scope, snapshot digest and attempt number are shown in preview.
 
+For project-wide review or planning, set both `full_snapshot: true` and `diff: true` in the preview and omit `files`. Workers can explore the filtered project and read `.agent-routes.diff` against the requested base (default `HEAD`). **Require project and full diff** in a workflow step's Files section sets `project_with_diff`. It requires this explicit selection for delegated runs and cannot be combined with a read-path list. Review and investigation are read-only. Check that sharing this scope with the selected provider is authorized before starting. The preview computes local hashes and counts. Starting the worker makes that material available to it.
+
 For Git snapshots, use a self-contained checkout owned by the account running Agent Routes. The same account must own the `.git` file or directory and any linked worktree's Git and common directories. A `safe.directory` exception does not override this check.
 
 ~~~json

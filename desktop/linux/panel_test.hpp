@@ -72,10 +72,17 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
             const rows = JSON.parse(win.lastRuns)
             rows[0].state = "running"
             rows[0].finished = false
+            rows[0].workers[0].state = "running"
+            rows[0].workers[0].progress = {stage:"tool",at:1700000000,used:13,size:128,
+                steps:[{tool:"edit",state:"in_progress"}]}
             win.updateRuns(rows)
             page.selected = rows[1].invocation_id
             return page.live.length === 1 && page.run.state === "completed"
         )JS") || !click("showLive") || !check("return page.run.state === 'running'")) return false;
+        if (!check(R"JS(
+            return control.text.includes(win.t("Edit", "Изменение файлов")) &&
+                control.text.includes("13 / 128")
+        )JS", item("agentProgress"))) return false;
         if (!QTest::qWaitFor([&] {
             return qml.newQObject(window).property("fixturePage").property("run")
                 .property("state").toString() == "completed";
@@ -134,6 +141,39 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         QTest::qWait(35);
         if (!check("return control.activeStep && control.background.selected", item("runStep-1"))
             || !check("win.runs = JSON.parse(win.lastRuns); return true")) return false;
+        if (!check(R"JS(
+            const nodes = [{id:"scope",requires:[]},{id:"code",requires:["scope"]},
+                {id:"tests",requires:["scope"]},{id:"verify",requires:["code","tests"]}]
+            const entry = {graph:{nodes:nodes.map(n=>Object.assign(n,{phase:"investigate"}))},layout:{}}
+            const rows = JSON.parse(win.lastRuns)
+            win.runs = rows.slice(0,3).map((r,i)=>Object.assign(r, {
+                workflow:"demo",workflow_graph:entry,invocation_id:rows[0].invocation_id,
+                invocation_index:3-i,workflow_call_id:i===1?"earlier":"current",
+                step:["code","tests","scope"][i],phase:"investigate",state:i===0?"running":"accepted"
+            }))
+            page.selectedRun = ""
+            return page.passSteps.length === 2 && page.run.step === "code"
+        )JS")) return false;
+        QTest::qWait(50);
+        window->grabWindow().save("activity-graph.png");
+        if (!check("return control.edges.length === 4", item("activityGraph"))
+            || !check("return !control.enabled", item("activityNode-tests"))
+            || !click("activityNode-scope")
+            || !check(R"JS(
+                if (page.run.step !== "scope" || page.eventsRun !== page.run.run_id) return false
+                const rows = win.runs.slice()
+                const retry = Object.assign({}, rows[0], {run_id:"retry", invocation_index:4, accepted_run:rows[0].run_id})
+                const renamed = Object.assign({}, rows[0], {run_id:"new", invocation_index:5, step:"renamed",
+                    workflow_graph:{graph:{nodes:[{id:"renamed",phase:"investigate",requires:[]}]}}})
+                win.runs = [renamed, retry].concat(rows)
+                if (!page.diagram || control.runs.get("code").run_id !== rows[0].run_id) return false
+                page.selectedRun = renamed.run_id
+                if (control.nodes.length !== 1 || control.nodes[0].id !== "renamed") return false
+                page.selectedRun = ""
+                page.selected = ""
+                win.runs = JSON.parse(win.lastRuns)
+                return true
+            )JS", item("activityGraph"))) return false;
         // A live update keeps the chosen worker, but a different run resets it.
         if (!check(R"JS(
             const rows = JSON.parse(win.lastRuns)
@@ -616,7 +656,13 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
             const graph = page.submission().graph
             const name = graph.nodes[0].participants[0].group
             return name === " review " && graph.groups[name] === 1
-        )JS")) return false;
+        )JS") || !check(R"JS(
+            if (!control.enabled || control.checked) return false
+            control.click()
+            if (!page.submission().graph.nodes[0].project_with_diff) return false
+            page.undoChange()
+            return !control.checked
+        )JS", item("projectWithDiff"))) return false;
     } else {
         if (!check("control.click(); return true", item("participantAdvanced"))
             || !type("participantGroup", " review ")

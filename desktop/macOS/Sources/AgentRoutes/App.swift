@@ -119,7 +119,8 @@ import SlexUi
             await call("activity")
             guard !Task.isCancelled else { return }
             didUpdate()
-            try? await Task.sleep(for: .seconds(windowActive && tab == 0 ? 1 : 2))
+            let delay = windowActive && tab == 0 ? (active > 0 ? 500 : 1000) : 2000
+            try? await Task.sleep(for: .milliseconds(delay))
         }
     }
 }

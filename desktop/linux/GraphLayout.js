@@ -136,3 +136,32 @@ function descendants(nodes, target) {
     }
     return seen;
 }
+
+function drawEdges(c, edges, selection, accent, ink, factor, dx, dy) {
+    for (const edge of edges) {
+        c.save();
+        if (edge.horizontal)
+            c.setTransform(0, factor, factor, 0, dx, dy);
+        const active = edge.from === selection || edge.to === selection;
+        c.strokeStyle = active ? accent : Qt.alpha(ink, 0.8);
+        c.lineWidth = (active ? 2 : 1.4) / Math.max(0.35, factor);
+        c.beginPath();
+        c.moveTo(edge.x, edge.start);
+        if (edge.lane === null) {
+            c.bezierCurveTo(edge.x, edge.mid, edge.tip, edge.mid, edge.tip, edge.end);
+        } else {
+            const bend = edge.sign * Math.min(38, Math.abs(edge.end - edge.start) / 3);
+            c.bezierCurveTo(edge.x, edge.start + bend * 0.7, edge.lane, edge.start + bend * 0.3,
+                            edge.lane, edge.start + bend);
+            c.lineTo(edge.lane, edge.end - bend);
+            c.bezierCurveTo(edge.lane, edge.end - bend * 0.3, edge.tip, edge.end - bend * 0.7,
+                            edge.tip, edge.end);
+        }
+        const size = Math.max(5 / Math.max(0.35, factor), 6);
+        c.moveTo(edge.tip - size * 0.6, edge.end - size * edge.sign);
+        c.lineTo(edge.tip, edge.end);
+        c.lineTo(edge.tip + size * 0.6, edge.end - size * edge.sign);
+        c.stroke();
+        c.restore();
+    }
+}

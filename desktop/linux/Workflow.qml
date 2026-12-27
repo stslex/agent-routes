@@ -554,7 +554,29 @@ Item {
                 }
                 Label { text: app.t("Files","Файлы"); font.weight: Font.DemiBold }
                 FormGroup {
-                    Paths { field: "reads"; title: app.t("Files to read", "Доступно для чтения") }
+                    Toggle {
+                        objectName: "projectWithDiff"
+                        text: app.t("Require project and full diff", "Весь проект и полный diff")
+                        checked: !!flow.node.project_with_diff
+                        enabled: checked || !(flow.node.reads || []).length
+                        onClicked: flow.update("project_with_diff", checked)
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: app.quiet
+                        font.pixelSize: 12
+                        visible: !!flow.node.project_with_diff || !!flow.node.reads?.length
+                        text: flow.node.project_with_diff
+                            ? app.t("Each worker needs a filtered project copy and diff. Its provider may receive their contents. Edit permissions are separate.",
+                                    "Каждому исполнителю нужны отфильтрованная копия проекта и diff. Их содержимое может получить провайдер. Права на правки задаются отдельно.")
+                            : app.t("Remove the read paths to select the whole project.", "Для доступа ко всему проекту уберите пути чтения.")
+                    }
+                    Paths {
+                        visible: !flow.node.project_with_diff
+                        field: "reads"
+                        title: app.t("Files to read", "Доступно для чтения")
+                    }
                     Toggle {
                         visible: flow.node.phase === "implement"
                         text: app.t("Lead chooses patch paths", "Ведущий выбирает пути патча")

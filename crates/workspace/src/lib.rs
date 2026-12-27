@@ -7,11 +7,11 @@ use std::{
     collections::BTreeSet,
     ffi::CString,
     fs::{self, File},
-    io::Read,
+    io::{BufReader, Read, Write},
     os::fd::{AsRawFd, FromRawFd},
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 const LIMIT: u64 = 16 * 1024 * 1024;
 fn generated(name: &str) -> bool {
@@ -190,9 +190,32 @@ fn open(dir: &File, name: &str) -> Result<File> {
 type Tree = Map<(bool, Vec<u8>)>;
 /// File interface for a Darwin worker that cannot start a second sandbox.
 /// The caller's OS profile also confines every operation to the staged copy.
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 pub fn staged_text(root: &Path, path: &str, offset: usize) -> Result<String> {
-    ensure!(safe(path) || path == ".agent-routes.diff", "unsafe file");
+    // The generated UTF-8 diff combines many individually limited files.
+    // Read a page without loading the complete diff into the helper.
+    if path == ".agent-routes.diff" {
+        use std::io::BufRead;
+        let file = open(&File::open(root)?, path)?;
+        let meta = file.metadata()?;
+        ensure!(meta.is_file() && meta.nlink() == 1, "blocked diff");
+        let mut reader = BufReader::new(file);
+        let mut skip = offset;
+        let mut remaining = 32_000;
+        let mut page = String::new();
+        let mut line = String::new();
+        while remaining > 0 && reader.read_line(&mut line)? > 0 {
+            let count = line.chars().count();
+            if count > skip {
+                page.extend(line.chars().skip(skip).take(remaining));
+                remaining = remaining.saturating_sub(count - skip);
+            }
+            skip = skip.saturating_sub(count);
+            line.clear();
+        }
+        return Ok(page);
+    }
+    ensure!(safe(path), "unsafe file");
     let data = bytes(&File::open(root)?, path)?.1;
     Ok(String::from_utf8_lossy(&data)
         .chars()
@@ -238,12 +261,17 @@ fn git(p: &Path, args: &[&str]) -> Result<Vec<u8>> {
     run_git(p, args, None)
 }
 fn run_git(p: &Path, args: &[&str], checkout: Option<&Checkout>) -> Result<Vec<u8>> {
+    let out = git_command(p, checkout).args(args).output()?;
+    ensure!(out.status.success(), "git {} failed", args[0]);
+    Ok(out.stdout)
+}
+fn git_command(p: &Path, checkout: Option<&Checkout>) -> Command {
     let mut command = Command::new("git");
     command.env_clear();
     if let Some(repository) = checkout {
         repository.pin(&mut command);
     }
-    let out = command
+    command
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -261,11 +289,8 @@ fn run_git(p: &Path, args: &[&str], checkout: Option<&Checkout>) -> Result<Vec<u
             "-c",
             "core.multiPackIndex=false",
         ])
-        .current_dir(p)
-        .args(args)
-        .output()?;
-    ensure!(out.status.success(), "git {} failed", args[0]);
-    Ok(out.stdout)
+        .current_dir(p);
+    command
 }
 fn walk(base: &Path, rel: &Path, names: &mut BTreeSet<String>) -> Result<()> {
     for e in fs::read_dir(base.join(rel))? {
@@ -356,9 +381,18 @@ fn write(dest: &Path, t: &Tree) -> Result<()> {
     private(dest)?;
     for (name, (exec, data)) in t {
         let p = dest.join(name);
-        atomic(&p, data)?;
+        // Only fresh, disposable staging directories reach this helper.
+        // No reader sees them before verification. Avoid syncing every
+        // temporary file and directory to disk during a project preview.
+        private(p.parent().context("missing parent")?)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&p)?;
+        file.write_all(data)?;
         if *exec {
-            fs::set_permissions(p, fs::Permissions::from_mode(0o700))?
+            file.set_permissions(fs::Permissions::from_mode(0o700))?;
         }
     }
     Ok(())
@@ -439,10 +473,9 @@ fn baseline(p: &Path, base: &str, paths: &[String], checkout: Option<&Checkout>)
         ],
     )?)?;
     let mut stores = Map::new();
-    for row in repo
-        .git(p, &["ls-tree", "-rlz", tree.trim(), "--", "."])?
-        .split(|b| *b == 0)
-    {
+    let listing = repo.git(p, &["ls-tree", "-rlz", tree.trim(), "--", "."])?;
+    let mut blobs = Vec::new();
+    for row in listing.split(|b| *b == 0) {
         if row.is_empty() {
             continue;
         }
@@ -460,14 +493,43 @@ fn baseline(p: &Path, base: &str, paths: &[String], checkout: Option<&Checkout>)
         {
             continue;
         }
-        result.insert(
-            name.into(),
-            (
-                info[0] == "100755",
-                repo.git(p, &["cat-file", "blob", info[2]])?,
-            ),
-        );
+        blobs.push((
+            name,
+            info[0] == "100755",
+            info[2],
+            info[3].parse::<usize>()?,
+        ));
     }
+    if blobs.is_empty() {
+        return Ok(result);
+    }
+    // Keep a single pinned Git process for a project-wide diff. Send one
+    // object ID at a time so neither pipe can fill while the other waits.
+    let mut child = git_command(p, Some(repo))
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let read = (|| -> Result<()> {
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        for (name, executable, oid, size) in blobs {
+            writeln!(input, "{oid}")?;
+            let header = format!("{oid} blob {size}\n");
+            let mut actual = vec![0; header.len()];
+            output.read_exact(&mut actual)?;
+            ensure!(actual == header.as_bytes(), "unexpected git blob header");
+            let mut bytes = vec![0; size + 1];
+            output.read_exact(&mut bytes)?;
+            ensure!(bytes.pop() == Some(b'\n'), "truncated git blob");
+            result.insert(name.to_owned(), (executable, bytes));
+        }
+        Ok(())
+    })();
+    let status = child.wait()?;
+    read?;
+    ensure!(status.success(), "git cat-file failed");
     Ok(result)
 }
 pub fn snapshot(
@@ -477,6 +539,17 @@ pub fn snapshot(
     diff: bool,
     base: &str,
     dest: Option<&Path>,
+) -> Result<Value> {
+    snapshot_into(r, files, full, diff, base, dest.as_slice())
+}
+
+pub fn snapshot_into(
+    r: &Value,
+    files: &[String],
+    full: bool,
+    diff: bool,
+    base: &str,
+    destinations: &[&Path],
 ) -> Result<Value> {
     let p = physical(r)?;
     ensure!(
@@ -505,7 +578,7 @@ pub fn snapshot(
         )
     }
     physical(r)?;
-    if let Some(folder) = dest {
+    for folder in destinations {
         write(folder, &t)?;
         ensure!(scan(folder, &[], None)? == t, "copy differs from preview");
         if diff {
@@ -567,6 +640,21 @@ pub fn verify(r: &Value, proof: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn generated_diff_pages_can_pass_the_single_file_limit() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let name = ".agent-routes.diff";
+        let mut file = File::create(tmp.path().join(name))?;
+        let line = "x".repeat(8191) + "\n";
+        for _ in 0..2048 {
+            file.write_all(line.as_bytes())?;
+        }
+        file.write_all("я\n✓".as_bytes())?;
+        drop(file);
+        assert_eq!(staged_text(tmp.path(), name, LIMIT as usize + 1)?, "\n✓");
+        assert_eq!(staged_text(tmp.path(), name, 5)?.chars().count(), 32_000);
+        Ok(())
+    }
     #[test]
     fn snapshot_git_disables_the_multi_pack_index() -> Result<()> {
         let temp = tempfile::tempdir()?;

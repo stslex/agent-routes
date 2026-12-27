@@ -52,6 +52,7 @@ class Bridge : public QObject {
     bool animations() const { return QApplication::style()->styleHint(QStyle::SH_Widget_Animate); }
     QSystemTrayIcon tray;
     QMenu menu;
+    bool hasActiveJobs = false;
     explicit Bridge(QObject *parent) : QObject(parent) {
         watchdog.setSingleShot(true);
         watchdog.setInterval(15000);
@@ -100,6 +101,7 @@ class Bridge : public QObject {
             engine.kill();
     }
     void badge(int n, int q) {
+        hasActiveJobs = n > 0 || q > 0;
         QPixmap icon(64, 64);
         icon.fill(Qt::transparent);
         QPainter p(&icon);
@@ -257,7 +259,11 @@ int main(int argc, char **argv) {
         if (window->isVisible() || bridge.tray.isVisible())
             bridge.request("activity", {});
     };
-    QObject::connect(&activity, &QTimer::timeout, &app, refresh);
+    QObject::connect(&activity, &QTimer::timeout, &app, [&] {
+        const bool live = bridge.hasActiveJobs && window->isExposed() && window->property("page").toInt() == 0;
+        activity.setInterval(live ? 500 : 1000);
+        refresh();
+    });
     QObject::connect(window, &QWindow::activeChanged, &app, [&, refresh] {
         if (window->isActive()) refresh();
     });

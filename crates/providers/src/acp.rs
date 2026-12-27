@@ -23,6 +23,9 @@ impl std::fmt::Display for AcpDiagnostic {
     }
 }
 impl std::error::Error for AcpDiagnostic {}
+impl AcpDiagnostic {
+    pub const NO_CHANGES: Self = Self("Antigravity returned neither a report nor file changes.");
+}
 
 const SESSION: AcpDiagnostic = AcpDiagnostic("Could not open the ACP session. No prompt was sent.");
 const SELECTION: AcpDiagnostic =
@@ -40,6 +43,7 @@ struct Client<'a> {
     session_id: Option<String>,
     output: Output,
     selected: Map<String>,
+    progress: Option<&'a Reporter>,
 }
 impl<'a> Client<'a> {
     fn new(input: &'a mut ChildStdin, lines: &'a mut BufReader<ChildStdout>) -> Self {
@@ -50,6 +54,7 @@ impl<'a> Client<'a> {
             session_id: None,
             output: Output::default(),
             selected: Map::new(),
+            progress: None,
         }
     }
 
@@ -101,6 +106,9 @@ impl<'a> Client<'a> {
         self.id += 1;
         self.send(json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}))
             .await?;
+        if let Some(progress) = self.progress {
+            progress.stage("waiting");
+        }
         while let Some(frame) = next_frame(self.lines, FRAME_MAX).await? {
             if frame["method"] == "session/update" {
                 let Some(active) = self.session_id.as_deref() else {
@@ -110,6 +118,9 @@ impl<'a> Client<'a> {
                     continue;
                 }
                 let u = &frame["params"]["update"];
+                if let Some(progress) = self.progress {
+                    progress.acp(u);
+                }
                 if u["sessionUpdate"] == "agent_message_chunk"
                     && let Some(s) = u["content"]["text"].as_str()
                 {
@@ -134,6 +145,11 @@ impl<'a> Client<'a> {
                 }
             } else if frame["method"].is_string() && !frame["id"].is_null() {
                 let response = if frame["method"] == "session/request_permission" {
+                    if let Some(progress) = self.progress
+                        && frame["params"]["sessionId"].as_str() == self.session_id.as_deref()
+                    {
+                        progress.stage("permission_denied");
+                    }
                     json!({"jsonrpc":"2.0","id":frame["id"],"result":{"outcome":{"outcome":"cancelled"}}})
                 } else {
                     json!({"jsonrpc":"2.0","id":frame["id"],"error":{"code":-32601,"message":"Unsupported"}})
@@ -215,10 +231,10 @@ pub async fn run(
     input: &mut ChildStdin,
     lines: &mut BufReader<ChildStdout>,
     t: &Integration,
-    model: &str,
-    level: &str,
+    (model, level): (&str, &str),
     edit: bool,
     (cwd, prompt): (&str, &str),
+    progress: &Reporter,
 ) -> Result<Output> {
     let mut client = Client::new(input, lines);
     let session = client
@@ -296,6 +312,7 @@ pub async fn run(
         }
     }
     client.output = Output::default();
+    client.progress = Some(progress);
     let response = client
         .call(
             "session/prompt",
@@ -306,7 +323,9 @@ pub async fn run(
     if response["stopReason"] != "end_turn" {
         bail!(STOPPED);
     }
-    if client.output.report.trim().is_empty() {
+    // An edit may be the only output. The supervisor must validate the
+    // workspace diff before accepting a textless Antigravity turn.
+    if client.output.report.trim().is_empty() && !(edit && t.kind == "agy") {
         bail!(EMPTY);
     }
     Ok(client.output)
@@ -329,14 +348,15 @@ mod tests {
             kind: "agy".into(),
             ..Default::default()
         };
+        let progress = Reporter::default();
         let exchange = run(
             peer.stdin.as_mut().unwrap(),
             &mut lines,
             &integration,
-            "test",
-            "xhigh",
+            ("test", "xhigh"),
             false,
             ("/project", "test"),
+            &progress,
         );
         let result = tokio::time::timeout(Duration::from_secs(10), exchange).await?;
         drop(peer.stdin.take());

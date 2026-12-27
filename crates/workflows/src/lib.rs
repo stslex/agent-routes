@@ -61,7 +61,8 @@ pub fn check(c: &Catalog, g: &Graph) -> Result<()> {
             "missing or disabled reference"
         );
         ensure!(
-            n.reads.iter().chain(&n.writes).all(|p| relative(p))
+            (!n.project_with_diff || n.reads.is_empty())
+                && n.reads.iter().chain(&n.writes).all(|p| relative(p))
                 && if n.phase == "implement" {
                     if n.host_paths {
                         n.writes.is_empty()

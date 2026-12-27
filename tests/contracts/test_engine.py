@@ -1883,10 +1883,15 @@ fi""",
         command = Path(self.env["HOME"]) / ".agents/skills/team/SKILL.md"
         current = command.read_text()
         self.assertIn("workflow_call_id", current)
+        self.assertIn("full_snapshot=true with diff=true", current)
+        previous = current[: current.index("For an authorized project-wide")] + current[current.index("Inspect recipients, accounts and scope.") :]
+        command.write_text(previous)
+        self.cli("sync")
+        self.assertEqual(command.read_text(), current)
         old = (
-            current[: current.index("For multi-workflows")]
+            previous[: previous.index("For multi-workflows")]
             + "For multi-workflows choose a\nsequence from the listed workflows with routes_workflow. Follow dependencies.\n"
-            + current[current.index("Use routes_preview for each step.") :]
+            + previous[previous.index("Use routes_preview for each step.") :]
         )
         manifest = self.file.parent / "backup-v1/manifest.json"
         recorded = json.loads(manifest.read_text())
@@ -2292,6 +2297,56 @@ fi""",
         done = self.wait_done(peer, run)
         self.assertEqual([w["state"] for w in done["workers"]], ["failed", "completed"])
         self.assertEqual(peer.call("result", run_id=run, worker=2)["report"], "okay")
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_project_review_and_historical_graph(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_bytes())
+        node = {"id": "check", "phase": "review", "routes": ["team"],
+                "project_with_diff": True, "outcome": "Inspect", "acceptance": "Report"}
+        graph = {"kind": "workflow", "nodes": [node, dict(node, id="finish", requires=["check"])]}
+        self.assertIn("error", self.panel("check", graph=dict(graph, nodes=[dict(node, reads=["file"])])))
+        doc["workflows"]["audit"] = {"name": "Audit", "key": "a" * 32, "graph": graph,
+                                      "layout": {"check": [-50, 30], "finish": [-50, 150]}}
+        self.file.write_text(json.dumps(doc))
+        def git(*args):
+            subprocess.check_call(["git", "-c", "user.name=Test", "-c", "user.email=t@example.test",
+                                   "-c", "commit.gpgSign=false", *args], env=self.env, cwd=self.root)
+        git("init", "--quiet", "--template=")
+        (self.root / "unchanged").write_text("context\n")
+        (self.root / "deleted").write_text("removed\n")
+        git("add", "file", "unchanged", "deleted")
+        git("commit", "--quiet", "-m", "baseline")
+        (self.root / "file").write_text("modified\n")
+        (self.root / "deleted").unlink()
+        (self.root / "new").write_text("created\n")
+        fake = Path(self.env["HOME"]) / "codex"
+        fake.write_text(fake.read_text().replace("set -eu", r"""set -eu
+[[ "$(<unchanged)" == context && "$(<file)" == modified && "$(<new)" == created ]]
+[[ ! -e .git && ! -e .env && ! -e deleted && ! -e ../private ]]
+delta=$(<.agent-routes.diff)
+[[ "$delta" == *"+modified"* && "$delta" == *"-removed"* && "$delta" == *"+created"* ]]
+[[ "$delta" != *"SECRET"* && "$delta" != *"unchanged"* ]]
+if echo changed >file 2>/dev/null; then exit 7; fi"""))
+        peer = Peer(self)
+        inv = peer.call("open", command_id="audit", lead_model="other", goal="test")
+        req = {"invocation_id": inv["invocation_id"], "phase": "review", "workflow": "audit", "step": "check",
+               "assignments": [{"participant_id": doc["routes"]["team"]["participants"][0]["id"], "goal": "local test"}]}
+        for partial in ({"diff": True}, {"full_snapshot": True}, {"files": ["file"]}):
+            peer.call("preview", **req, **partial, error=True)
+        req.update(full_snapshot=True, diff=True)
+        preview = peer.call("preview", **req)
+        self.assertEqual(preview["snapshot"]["files"], 3)
+        self.assertGreater(preview["snapshot"]["diff_bytes"], 0)
+        self.assertNotIn("+modified", json.dumps(preview))
+        run = self.dispatch(peer, req, "all")
+        self.assertEqual(self.wait_done(peer, run)["workers"][0]["state"], "completed", peer.call("events", run_id=run))
+        del doc["workflows"]["audit"]
+        self.file.write_text(json.dumps(doc))
+        saved = self.panel("activity")["value"][0]["workflow_graph"]
+        self.assertEqual(saved["layout"]["check"], [-50, 30])
+        self.assertEqual(saved["graph"]["nodes"][1]["requires"], ["check"])
+        self.assertEqual(set(saved["graph"]["nodes"][0]), {"id", "phase", "requires"})
 
     @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
     def test_subtree_and_consent(self):
@@ -3051,6 +3106,81 @@ echo '[{"integrationID":"office","active":true,"value":{"type":"key","key":"synt
         self.assertEqual(good["value"]["provider"], "office.invalid")
         fake.write_text(script.replace("true", "false"))
         self.assertIn("error", self.panel("test_connection", **args))
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_antigravity_live_progress_and_textless_edits(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_bytes())
+        doc["targets"]["test"] = {"kind": "agy", "name": "Antigravity"}
+        self.file.write_text(json.dumps(doc))
+        self.env["GEMINI_API_KEY"] = "synthetic"
+        home = Path(self.env["HOME"])
+        fake = home / "agy"
+        sleep = "/bin/sleep" if os.uname().sysname == "Darwin" else str(
+            Path(shutil.which("sleep")).resolve().with_name("sleep")
+        )
+        script = (home / "codex").read_text().splitlines()[0] + r"""
+set -eu
+if [[ "$1" == login ]]; then echo 'Signed in as test@example.test'; exit 0; fi
+read -r request
+[[ "$request" == *initialize* ]]
+echo '{"id":1,"result":{}}'
+read -r request
+[[ "$request" == *session/new* ]]
+echo '{"id":2,"result":{"sessionId":"live","configOptions":[{"id":"model","category":"model","currentValue":"offline-test"},{"id":"effort","category":"thought_level","currentValue":"high"},{"id":"mode","category":"mode","currentValue":"accept-edits"}]}}'
+read -r request
+[[ "$request" == *session/prompt* && "$request" == *"local test"* ]]
+echo '{"method":"session/update","params":{"sessionId":"live","update":{"sessionUpdate":"agent_thought_chunk","content":{"text":"PRIVATE"}}}}'
+echo '{"method":"session/update","params":{"sessionId":"live","update":{"sessionUpdate":"tool_call","kind":"edit","toolCallId":"PRIVATE","title":"PRIVATE"}}}'
+echo '{"method":"session/update","params":{"sessionId":"live","update":{"sessionUpdate":"usage_update","used":13,"size":128}}}'
+echo '{"method":"session/update","params":{"sessionId":"unrelated","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"PRIVATE"}}}}'
+if [[ "$request" == *"make patch"* ]]; then
+    SLEEP 1.5
+    echo after >file
+elif [[ "$request" == *"out of scope"* ]]; then
+    echo after >other
+fi
+echo '{"method":"session/update","params":{"sessionId":"live","update":{"sessionUpdate":"tool_call_update","toolCallId":"PRIVATE","status":"completed"}}}'
+echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+""".replace("SLEEP", sleep)
+        fake.write_text(script)
+        fake.chmod(0o700)
+        peer = Peer(self)
+
+        def start(goal):
+            inv = peer.call("open", command_id="team", goal="test", lead_model="other")
+            return self.dispatch(peer, {
+                "invocation_id": inv["invocation_id"], "phase": "implement", "files": ["file"],
+                "assignments": [{"participant_id": inv["participants"][0]["id"],
+                                 "goal": "local test " + goal, "paths": ["file"]}],
+            }, "test" + goal.replace(" ", ""))
+
+        run = start("make patch")
+        for _ in range(80):
+            row = self.panel("activity")["value"][0]
+            worker = row["workers"][0]
+            if worker.get("progress", {}).get("steps") or row["finished"]:
+                break
+            time.sleep(0.05)
+        self.assertFalse(row["finished"], peer.call("events", run_id=run))
+        self.assertEqual(worker["progress"]["steps"][0]["state"], "in_progress")
+        bar = self.cli("bar", "--details")["workers"][0]
+        self.assertEqual((bar["tool"], bar["used"]), ("edit", 13))
+        events = peer.call("events", run_id=run)
+        self.assertEqual(events["events"][-1]["data"]["progress"]["stage"], "tool")
+        self.assertNotIn("PRIVATE", json.dumps([events, row, bar]))
+        self.assertEqual(self.wait_done(peer, run)["workers"][0]["state"], "completed")
+        result = peer.call("result", run_id=run, worker=1)
+        self.assertTrue(result["report_missing"])
+        self.assertIn("+after", result["patch"])
+        self.assertEqual((self.root / "file").read_text(), "before\n")
+        for goal in ("no edits", "out of scope"):
+            run = start(goal)
+            self.assertEqual(self.wait_done(peer, run)["workers"][0]["state"], "failed")
+            peer.call("result", run_id=run, worker=1, error=True)
+            if goal == "no edits":
+                events = peer.call("events", run_id=run)["events"]
+                self.assertIn("neither a report nor file changes", events[-1]["data"]["message"])
 
     @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
     def test_antigravity_discovery_cache_and_explicit_refresh(self):

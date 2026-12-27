@@ -600,7 +600,7 @@ struct GraphCanvas: View {
                        hint: valid ? drag.id + " → " + nodes[target]["id"].str : hint)
     }
 
-    private struct Edge: Identifiable {
+    struct Edge: Identifiable {
         let parent: Int
         let child: Int
         let link: Link
@@ -608,9 +608,8 @@ struct GraphCanvas: View {
         var id: String { "\(parent)-\(child)" }
     }
 
-    private func connections(_ nodes: [Doc], centers: [CGPoint], scale: CGFloat, preview: Preview?) -> some View {
+    static func edges(_ nodes: [Doc], centers: [CGPoint], scale: CGFloat, selection: Int) -> [Edge] {
         let ids = Dictionary(nodes.indices.map { (nodes[$0]["id"].str, $0) }, uniquingKeysWith: { first, _ in first })
-        let selection = drag?.index ?? current
         var edges = [Edge]()
         for i in nodes.indices {
             let parents = Set(nodes[i]["requires"].list.compactMap { ids[$0.str] }).subtracting([i])
@@ -621,6 +620,11 @@ struct GraphCanvas: View {
                 edges.append(Edge(parent: j, child: i, link: link, active: i == selection || j == selection))
             }
         }
+        return edges
+    }
+
+    private func connections(_ nodes: [Doc], centers: [CGPoint], scale: CGFloat, preview: Preview?) -> some View {
+        let edges = Self.edges(nodes, centers: centers, scale: scale, selection: drag?.index ?? current)
         return ZStack(alignment: .topLeading) {
             Canvas { context, _ in
                 for edge in edges {

@@ -1,5 +1,10 @@
 use super::*;
-async fn perform(p: &Plan, n: usize, deadline: tokio::time::Instant) -> Result<Value> {
+async fn perform(
+    p: &Plan,
+    n: usize,
+    deadline: tokio::time::Instant,
+    progress: &providers::Reporter,
+) -> Result<Value> {
     let req = &p.request;
     let run = field(&p.info, "run_id")?;
     let dir = job(run, n)?;
@@ -7,17 +12,19 @@ async fn perform(p: &Plan, n: usize, deadline: tokio::time::Instant) -> Result<V
     let tmp = tempfile::Builder::new().prefix("stage-").tempdir_in(&dir)?;
     let work = tmp.path().join("workspace");
     let src = tmp.path().join("source");
-    for dest in [&src, &work] {
-        let current = ws::snapshot(
-            &p.scope,
-            &req.files,
-            req.full_snapshot,
-            req.diff,
-            &req.base,
-            Some(dest),
-        )?;
-        ensure!(p.info["snapshot"] == current, "stale inputs");
+    let mut destinations = vec![work.as_path()];
+    if req.phase == "implement" {
+        destinations.push(src.as_path());
     }
+    let current = ws::snapshot_into(
+        &p.scope,
+        &req.files,
+        req.full_snapshot,
+        req.diff,
+        &req.base,
+        &destinations,
+    )?;
+    ensure!(p.info["snapshot"] == current, "stale inputs");
     let c = catalog::load()?;
     let cmd = field(&p.info, "command_id")?;
     ensure!(p.revision == revision(&c, cmd, req)?, "catalog changed");
@@ -62,11 +69,16 @@ async fn perform(p: &Plan, n: usize, deadline: tokio::time::Instant) -> Result<V
         },
         json!(p.materials)
     );
+    if req.full_snapshot {
+        prompt.push_str("\nThe workspace contains a filtered project snapshot. Explore relevant files and dependencies there independently.");
+    }
     if req.phase == "review" {
         prompt.push('\n');
         prompt.push_str(ar_insights::REVIEW_FORMAT);
+    } else if req.phase == "implement" && t.kind == "agy" {
+        prompt.push_str("\nFinish with a short text summary of your edits. If you made no changes, explain why.");
     }
-    let output = providers::execute(t, dest, &work, &a.paths, &prompt, || {
+    let output = providers::execute(t, dest, &work, &a.paths, &prompt, progress, || {
         ensure!(
             Db::open()?.state(run, n)? == "running" && tokio::time::Instant::now() < deadline,
             "assignment expired"
@@ -75,6 +87,13 @@ async fn perform(p: &Plan, n: usize, deadline: tokio::time::Instant) -> Result<V
     })
     .await?;
     let mut result = json!({"report":output.report,"usage":output.usage});
+    if output.report.trim().is_empty() {
+        ensure!(
+            req.phase == "implement" && t.kind == "agy",
+            providers::AcpDiagnostic::NO_CHANGES
+        );
+        result["report_missing"] = json!(true);
+    }
     if req.phase == "review" {
         // Progress before a tool call is separate from the final structured
         // review. Preserve all text if the suffix is not itself a valid review.
@@ -100,6 +119,17 @@ async fn perform(p: &Plan, n: usize, deadline: tokio::time::Instant) -> Result<V
             }
         }
         let patch = ws::finish(&src, &work, &a.paths)?;
+        if result["report_missing"] == true {
+            ensure!(
+                patch["files"]
+                    .as_array()
+                    .is_some_and(|files| !files.is_empty())
+                    && patch["patch"]
+                        .as_str()
+                        .is_some_and(|diff| !diff.trim().is_empty()),
+                providers::AcpDiagnostic::NO_CHANGES
+            );
+        }
         result
             .as_object_mut()
             .unwrap()
@@ -120,28 +150,70 @@ async fn one(p: std::sync::Arc<Plan>, n: usize) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(100)).await
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(u64::from(p.timeout) * 60);
-    let task = tokio::time::timeout_at(deadline, perform(&p, n, deadline));
+    let progress = providers::Reporter::default();
+    let task = tokio::time::timeout_at(deadline, perform(&p, n, deadline, &progress));
     tokio::pin!(task);
-    loop {
+    let mut last = providers::Progress::default();
+    let mut flush = |db: &mut Db| {
+        let current = progress.snapshot();
+        if current != last
+            && db
+                .progress(run, n, &json!(current), current.new_event(&last))
+                .is_ok()
+        {
+            last = current;
+        }
+    };
+    let mut poll = tokio::time::interval(Duration::from_millis(100));
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut next_flush = tokio::time::Instant::now();
+    let result = loop {
         tokio::select! {
-        res=&mut task=>{match res{
-        Ok(Ok(out))=>{save(&job(run,n)?.join("result.json"),&out)?;db.finish(run,n,"completed","result ready")?;}
-        Ok(Err(error))=>{
-            // Only publish the fixed diagnostic, never raw provider output.
-            if let Some(catalog) = error.downcast_ref::<providers::CatalogUnavailable>() {
-                db.finish(run, n, "failed", &catalog.to_string())?;
-            } else if let Some(diagnostic) = error.downcast_ref::<providers::AcpDiagnostic>() {
-                db.finish(run, n, "failed", &diagnostic.to_string())?;
-            } else {
-                db.finish(run,n,"failed","Verify provider, assignment and input scope before retrying.")?;
+            result = &mut task => break result,
+            now = poll.tick() => {
+                if db.state(run, n)? == "cancelling" {
+                    return db.finish(run, n, "cancelled", "stopped");
+                }
+                if now >= next_flush {
+                    flush(&mut db);
+                    next_flush = now + Duration::from_millis(250);
+                }
             }
         }
-        Err(_)=>db.finish(run,n,"interrupted","timeout, check provider before retry")?
-        }break}
-        _=tokio::time::sleep(Duration::from_millis(100))=>{if db.state(run,n)?=="cancelling"{db.finish(run,n,"cancelled","stopped")?;break}}
+    };
+    flush(&mut db);
+    match result {
+        Ok(Ok(out)) => {
+            save(&job(run, n)?.join("result.json"), &out)?;
+            let message = if out["report_missing"] == true {
+                "Antigravity returned a patch without a text report."
+            } else {
+                "result ready"
+            };
+            db.finish(run, n, "completed", message)
         }
+        Ok(Err(error)) => {
+            // Only publish the fixed diagnostic, never raw provider output.
+            if let Some(catalog) = error.downcast_ref::<providers::CatalogUnavailable>() {
+                db.finish(run, n, "failed", &catalog.to_string())
+            } else if let Some(diagnostic) = error.downcast_ref::<providers::AcpDiagnostic>() {
+                db.finish(run, n, "failed", &diagnostic.to_string())
+            } else {
+                db.finish(
+                    run,
+                    n,
+                    "failed",
+                    "Verify provider, assignment and input scope before retrying.",
+                )
+            }
+        }
+        Err(_) => db.finish(
+            run,
+            n,
+            "interrupted",
+            "timeout, check provider before retry",
+        ),
     }
-    Ok(())
 }
 pub async fn supervise(run: &str, fp: &str) -> Result<()> {
     let dir = folder(run)?;

@@ -44,6 +44,7 @@ pub fn activity(limit: usize) -> Result<Value> {
             "workspace",
             "phase",
             "workflow",
+            "workflow_graph",
             "workflow_call_id",
             "workflow_pass",
             "workflow_reason",
@@ -57,6 +58,7 @@ pub fn activity(limit: usize) -> Result<Value> {
             "finished",
             "legacy",
             "decision",
+            "accepted_run",
             "winner",
             "independent",
             "read_scope",
@@ -186,7 +188,7 @@ fn bar_snapshot(rows: &[Value], detail: bool, time: i64) -> Value {
             } else {
                 w["updated"].as_i64().unwrap_or(created)
             };
-            let item = json!({
+            let mut item = json!({
                 "run":row["run_id"],"worker":w["worker"],"phase":row["phase"],
                 "project":project,"route":row["command_id"],
                 "task":row["step"].as_str().filter(|v| !v.is_empty()).or(row["command_id"].as_str()),
@@ -195,6 +197,29 @@ fn bar_snapshot(rows: &[Value], detail: bool, time: i64) -> Value {
                 "started":created / 1000,"elapsed":end.saturating_sub(created).max(0) / 1000
             });
             if active {
+                let progress = &w["progress"];
+                let steps: Vec<_> = progress["steps"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(5)
+                    .map(|s| json!({"tool":s["tool"],"state":s["state"],"time":s["time"]}))
+                    .collect();
+                if let Some(step) = steps
+                    .iter()
+                    .find(|s| s["state"] == "in_progress" || s["state"] == "pending")
+                    .or_else(|| steps.first())
+                {
+                    item["tool"] = step["tool"].clone();
+                    item["toolStatus"] = step["state"].clone();
+                    item["steps"] = json!(steps);
+                }
+                if let (Some(used), Some(size)) =
+                    (progress["used"].as_u64(), progress["size"].as_u64())
+                {
+                    item["used"] = json!(used);
+                    item["size"] = json!(size);
+                }
                 items.push(item);
             } else {
                 recent.push(item);
@@ -213,7 +238,9 @@ fn bar_keeps_live_workers_first_and_limits_display_data() {
         json!({"run_id":"job","phase":"review","created":1000,
         "command_id":"team","step":"check","title":"private task","workspace":"/private/src",
         "workers":[{"worker":1,"state":"queued"},{"worker":2,"state":"failed","updated":3100},
-            {"worker":3,"state":"running","recipient":{"model":"private model"}}]}),
+            {"worker":3,"state":"running","recipient":{"model":"private model"},
+             "progress":{"used":9,"size":128,"steps":[{"tool":"search","state":"completed","file":"private file","time":4},
+                {"tool":"read","state":"in_progress","time":3}]}}]}),
         json!({"run_id":"old","workers":[{"state":"completed"}]}),
     ];
     let v = bar_snapshot(&rows, true, 5400);
@@ -226,6 +253,10 @@ fn bar_keeps_live_workers_first_and_limits_display_data() {
     assert_eq!(w[0]["worker"], 3);
     assert_eq!(w[0]["project"], "src");
     assert_eq!(w[0]["elapsed"], 4);
+    assert_eq!(w[0]["tool"], "read");
+    assert_eq!(w[0]["toolStatus"], "in_progress");
+    assert_eq!(w[0]["steps"][0]["time"], 4);
+    assert_eq!(w[0]["used"], 9);
     assert_eq!(w[1]["state"], "queued");
     assert_eq!(w[2]["elapsed"], 2);
     assert_eq!(w[3]["state"], "done");

@@ -4,6 +4,7 @@ use ar_core::*;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::path::{Path, PathBuf};
 pub struct Db(Connection);
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 pub fn folder(run: &str) -> Result<PathBuf> {
     ensure!(id(run), "invalid run");
     Ok(state().join("v2").join(run))
@@ -27,7 +28,7 @@ impl Db {
         Self::initialize(Connection::open(file)?)
     }
     fn initialize(c: Connection) -> Result<Self> {
-        c.busy_timeout(std::time::Duration::from_secs(8))?;
+        c.busy_timeout(BUSY_TIMEOUT)?;
         c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
  CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,owner TEXT NOT NULL,request TEXT NOT NULL, fingerprint TEXT NOT NULL, info TEXT NOT NULL,created INTEGER NOT NULL,decision TEXT, UNIQUE(owner,request));
  CREATE TABLE IF NOT EXISTS jobs(run TEXT REFERENCES runs(id),worker INTEGER,attempt TEXT UNIQUE,state TEXT,meta TEXT,updated INTEGER,PRIMARY KEY(run,worker));
@@ -148,6 +149,48 @@ impl Db {
             items.push(json!({"seq":seq,"worker":r.get::<_,usize>(1)?,"time":r.get::<_,i64>(2)?,"data":decoded(r.get(3)?)?}));
         }
         Ok(json!({"events":items,"cursor":seq}))
+    }
+    pub fn latest_events(&self, run: &str) -> Result<Value> {
+        let after = self
+            .0
+            .query_row(
+                "SELECT seq FROM events WHERE run=? ORDER BY seq DESC LIMIT 1 OFFSET 6",
+                [run],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        self.events(run, after)
+    }
+    pub fn progress(
+        &mut self,
+        run: &str,
+        n: usize,
+        snapshot: &Value,
+        event: Option<Value>,
+    ) -> Result<()> {
+        // A busy writer must not stall provider reads or cancellation.
+        // The supervisor retries with the latest snapshot on its next tick.
+        self.0.busy_timeout(std::time::Duration::ZERO)?;
+        let result = (|| {
+            let tx = self
+                .0
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let changed = tx.execute(
+                "UPDATE jobs SET meta=json_set(meta,'$.progress',json(?))
+                 WHERE run=? AND worker=? AND state='running'",
+                params![snapshot.to_string(), run, n],
+            )?;
+            if changed == 1
+                && let Some(progress) = event
+            {
+                Self::event(&tx, run, n, json!({"state":"running","progress":progress}))?;
+            }
+            tx.commit()?;
+            Ok(())
+        })();
+        self.0.busy_timeout(BUSY_TIMEOUT)?;
+        result
     }
     pub fn cancel(&self, owner: Option<&str>, run: &str, n: Option<usize>) -> Result<Value> {
         self.status(owner, run)?;
@@ -453,6 +496,27 @@ mod tests {
                 assert!(db.claim("second", 1)?);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn progress_respects_cancellation_and_the_journal_tail() -> Result<()> {
+        let mut db = queued()?;
+        assert!(db.claim("run", 1)?);
+        for i in 1..=205 {
+            let progress = json!({"stage":"tool","at":i});
+            db.progress("run", 1, &progress, Some(progress.clone()))?;
+        }
+        db.cancel(None, "run", None)?;
+        db.progress("run", 1, &json!({}), Some(json!({})))?;
+        db.finish("run", 1, "completed", "done")?;
+        db.progress("run", 1, &json!({}), Some(json!({})))?;
+        let status = db.status(None, "run")?;
+        assert_eq!(status["workers"][0]["progress"]["at"], 205);
+        let tail = db.latest_events("run")?;
+        assert_eq!(tail["events"].as_array().unwrap().len(), 6);
+        assert_eq!(tail["events"][0]["data"]["progress"]["at"], 201);
+        assert_eq!(tail["events"][5]["data"]["state"], "cancelled");
         Ok(())
     }
 

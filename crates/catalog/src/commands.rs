@@ -1,6 +1,13 @@
 use super::*;
 use std::{io::Read, os::unix::fs::OpenOptionsExt};
 const POLICY: &str = "policy:\n  allow_implicit_invocation: false\n";
+const PROJECT_SCOPE: &str =
+    "For an authorized project-wide review or plan, use full_snapshot=true with diff=true
+and omit files. Delegated steps marked project_with_diff require this explicit scope.
+The worker can explore the filtered project and .agent-routes.diff
+independently. Respect step read limits and confirm the authorized destination
+before starting a worker that could send private material to its provider.
+";
 const ORIGINAL_SELECTION: &str = "For multi-workflows choose a\nsequence from the listed workflows with routes_workflow. Follow dependencies.";
 const SELECTION: &str = "For multi-workflows use routes_workflow with a listed
 workflow, a short reason and a fresh stable request_id to open a pass at any point.
@@ -41,7 +48,7 @@ Select only eligible participants in this command by participant_id. Fill only u
 fields. Never delegate to your own model or its aliases. {SELECTION}
 Use routes_preview for each step. Supply focused files, diff or filtered full_snapshot,
 selected prior inputs, concrete tasks and writable paths. Keep independent reviews neutral.
-Inspect recipients, accounts and scope. For normal steps use routes_start with preview_id
+{PROJECT_SCOPE}Inspect recipients, accounts and scope. For normal steps use routes_start with preview_id
 and a stable request_id. Refresh stale previews. Do explicit lead steps here.
 For extra folders use routes_authorize with the exact path, purpose and patch request.
 If a worker is unavailable find a replacement in this team. If none fits explain why
@@ -54,10 +61,17 @@ unless instructed.
 "#
     )
 }
-fn owned(text: &str, k: &str, old: &Value) -> bool {
+fn generated_command(text: &str, k: &str) -> bool {
     let current = command(k);
+    [current.as_str(), &current.replacen(PROJECT_SCOPE, "", 1)]
+        .iter()
+        .any(|template| {
+            text == *template || text == template.replacen(SELECTION, ORIGINAL_SELECTION, 1)
+        })
+}
+fn owned(text: &str, k: &str, old: &Value) -> bool {
     // Upgrade only exact generated v2 commands. Preserve all user edits.
-    if text == current || text == current.replacen(SELECTION, ORIGINAL_SELECTION, 1) {
+    if generated_command(text, k) {
         return true;
     }
     if let Some(key) = k.strip_prefix("workflow-")
@@ -210,9 +224,7 @@ pub fn restore() -> Result<()> {
                     // A normal sync can upgrade the exact generated template
                     // after migration. Keep the original manifest immutable.
                     k.strip_suffix("/SKILL.md").is_some_and(|name| {
-                        let current = command(name);
-                        text == current
-                            && *expected == current.replacen(SELECTION, ORIGINAL_SELECTION, 1)
+                        text == command(name) && generated_command(expected, name)
                     })
                 }),
                 None => !path.try_exists()?,

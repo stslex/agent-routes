@@ -56,6 +56,7 @@ struct AgentMap: View {
     let run: Doc
     let active: Bool
     let reservedSlots: Int
+    var compact = false
     @Environment(Panel.self) private var p
     @Environment(\.slexMotion) private var motion
     @State private var selectedByRun: [String: Int] = [:]
@@ -71,6 +72,17 @@ struct AgentMap: View {
         VStack(alignment: .leading, spacing: 14) {
             if jobs.isEmpty {
                 Label(p.t("Lead", "Ведущий") + " · " + run.activityLead, systemImage: "person.crop.circle")
+            } else if compact {
+                if jobs.count > 1 {
+                    VStack(spacing: 8) {
+                        ForEach(jobs.indices, id: \.self) { i in node(i) }
+                    }
+                    .background(alignment: .top) {
+                        SlexListSelection(index: current, rowHeight: stride - 8, spacing: 8)
+                    }
+                    .id(run.runID)
+                }
+                details(current).id(run.runID)
             } else {
                 HStack {
                     Text(p.t("Agents", "Агенты")).font(SlexType.section)
@@ -137,6 +149,8 @@ struct AgentMap: View {
 
     private func node(_ i: Int) -> some View {
         let job = jobs[i], state = AgentState(job["state"].str)
+        let progress = state.key == "running" ? p.progressLabel(job["progress"]) : ""
+        let status = progress.isEmpty ? p.label(state.key) : progress
         return Button { selectedByRun[run.runID] = i } label: {
             HStack(spacing: 10) {
                 Image(systemName: state.symbol)
@@ -149,7 +163,7 @@ struct AgentMap: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(name(job, i)).font(SlexType.rowTitle).lineLimit(1)
-                    Text(p.label(state.key)).foregroundStyle(state.color).font(SlexType.detail)
+                    Text(status).foregroundStyle(state.color).font(SlexType.detail).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 if i == current { Image(systemName: "chevron.right").font(.caption2).foregroundStyle(SlexInk.secondary) }
@@ -161,7 +175,7 @@ struct AgentMap: View {
         }
         .buttonStyle(SlexActionStyle(.row))
         .accessibilityLabel(name(job, i))
-        .accessibilityValue(p.label(state.key))
+        .accessibilityValue(status)
         .accessibilityRemoveTraits(i == current ? [] : .isSelected)
         .accessibilityAddTraits(i == current ? .isSelected : [])
         .animation(motion.settle, value: state.key)
@@ -174,11 +188,20 @@ struct AgentMap: View {
         let meta = [destination["provider"].str, destination["profile"].str, destination["funding"].str,
                     String(job["participant_id"].str.suffix(8))].filter { !$0.isEmpty }
         let state = AgentState(job["state"].str)
+        let progress = job["progress"]
         return VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text("#\(number)  " + name(job, i)).font(SlexType.rowTitle)
                 Spacer()
                 AgentBadge(state: state)
+            }
+            if state.key == "running" && progress["at"].int > 0 {
+                let time = Date(timeIntervalSince1970: Double(progress["at"].int))
+                let updated = p.t("Updated ", "Обновлено в ") + time.formatted(date: .omitted, time: .standard)
+                let usage = progress["size"].int > 0 && progress["used"] != .null
+                    ? p.t("Context ", "Контекст ") + "\(progress["used"].int) / \(progress["size"].int)" : ""
+                Text([p.progressLabel(progress), updated, usage].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .foregroundStyle(SlexInk.teal)
             }
             Text([destination["model"].str, destination["effort"].str, job["specialization"].str]
                 .filter { !$0.isEmpty }.joined(separator:" · ")).font(SlexType.section)

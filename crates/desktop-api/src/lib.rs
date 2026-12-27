@@ -211,6 +211,7 @@ pub async fn handle(req: &Value) -> Result<Value> {
             ar_insights::analytics_details(bound("since")?, bound("until")?)
         }
         "analytics" => ar_insights::analytics(),
+        "events" if req["latest"] == true => db.latest_events(field(req, "run_id")?),
         "events" => db.events(field(req, "run_id")?, req["after"].as_i64().unwrap_or(0)),
         "inspect" => ar_insights::result(
             field(req, "run_id")?,

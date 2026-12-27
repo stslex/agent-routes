@@ -49,6 +49,23 @@ ApplicationWindow {
         };
         return labels[value]?.[ru ? 1 : 0] || value || "";
     }
+    function progressLabel(progress) {
+        const stages = {
+            connecting: ["Connecting", "Подключение"], waiting: ["Waiting for model", "Ожидание модели"],
+            thinking: ["Thinking", "Обдумывание"], answering: ["Writing response", "Подготовка ответа"],
+            permission_denied: ["Permission denied", "Доступ отклонён"]
+        };
+        if (progress?.stage !== "tool")
+            return stages[progress?.stage]?.[ru ? 1 : 0] || "";
+        const step = progress.steps?.find(s => ["pending", "in_progress"].includes(s.state)) || progress.steps?.[0];
+        const tools = {
+            read: ["Read", "Чтение"], edit: ["Edit", "Изменение файлов"], search: ["Search", "Поиск"],
+            execute: ["Command", "Команда"], mcp: ["MCP", "MCP"]
+        };
+        const action = tools[step?.tool]?.[ru ? 1 : 0] || t("Tool", "Инструмент");
+        return action + " · " + (step?.state === "pending" ? label("queued")
+            : label(["completed", "failed"].includes(step?.state) ? step.state : "running"));
+    }
     function client(kind) {
         return ({codex: "Codex", hermes: "Hermes", opencode: "OpenCode", agy: "Antigravity", zai: "Z.ai", zcode: "ZCode"})[kind] || kind;
     }

@@ -221,6 +221,8 @@ pub struct Step {
     pub routes: Vec<String>,
     pub requires: Vec<String>,
     pub reads: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub project_with_diff: bool,
     pub writes: Vec<String>,
     pub host_paths: bool,
     pub reviews: Option<String>,

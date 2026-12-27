@@ -390,6 +390,24 @@ impl Session {
                     Some((parent, _)) => json!(inv.origin(parent)?),
                     None => json!(run),
                 };
+                // Preserve topology and layout without copying workflow
+                // instructions, participant details or path grants.
+                if !p.request.workflow.is_empty() {
+                    let entry = &c.workflows[&p.request.workflow];
+                    let nodes: Vec<_> = entry
+                        .graph
+                        .nodes
+                        .iter()
+                        .map(|n| json!({"id":n.id,"phase":n.phase,"requires":n.requires}))
+                        .collect();
+                    let layout: Map<_> = entry
+                        .graph
+                        .nodes
+                        .iter()
+                        .filter_map(|n| entry.layout.get(&n.id).map(|pos| (n.id.clone(), pos)))
+                        .collect();
+                    p.info["workflow_graph"] = json!({"graph":{"nodes":nodes},"layout":layout});
+                }
                 for w in &mut p.rows {
                     w["attempt_id"] = json!(AttemptId::default())
                 }
@@ -767,6 +785,14 @@ impl Invocation {
         }
         let independent = q.phase == "review" && step.is_none_or(|n| n.independent);
         if let Some(n) = step {
+            // Never silently widen a partial selection. A workflow can require
+            // this scope, but the caller must explicitly preview both inputs.
+            if n.project_with_diff && !q.lead {
+                ensure!(
+                    q.full_snapshot && q.diff && q.files.is_empty(),
+                    "this step requires full_snapshot=true and diff=true without files"
+                );
+            }
             if q.files.is_empty() && !q.full_snapshot {
                 q.files = n.reads.clone()
             }

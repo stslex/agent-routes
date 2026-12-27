@@ -73,12 +73,12 @@ fn tools() -> Vec<Tool> {
     );
     add(
         "routes_preview",
-        "Preview one ready step. For a dynamic pass include workflow and workflow_call_id. Select accepted inputs explicitly. Provide read files or full_snapshot. Only implementation paths may be patched.",
+        "Prepare one step locally. For a dynamic pass include workflow and workflow_call_id. Select accepted inputs explicitly. For authorized project-wide review or planning use full_snapshot=true and diff=true together, omit files, and optionally set base (default HEAD). Returns scope, recipients, counts and hashes. No worker starts or receives project data until routes_start.",
         "invocation_id phase assignments? lead? workflow? workflow_call_id? workflow_reason? step? scope_id? files? diff? base? full_snapshot? inputs? competing? compare? parallelism?",
     );
     add(
         "routes_start",
-        "Start the exact preview. Reuse request_id only for the identical call.",
+        "Start the exact preview. Delegated workers can send the selected files, diff and inputs to their model providers. Verify the destination and authorized scope first. Reuse request_id only for the identical call.",
         "invocation_id preview_id request_id",
     );
     add(
