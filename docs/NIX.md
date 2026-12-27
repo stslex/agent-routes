@@ -48,6 +48,8 @@ Workers need Bubblewrap with working user namespaces. Run `agent-routes doctor` 
 
 `agent-routes tray` opens the background panel on desktops with a system tray. `agent-routes panel --routes` opens the route editor. `agent-routes bar --watch --details` prints activity for status-bar integrations.
 
+The bar reports `active` as `running` plus `queued`, with cancelling workers counted as running. With `--details`, the first `active` entries of `workers` are live. Recent results fill any remaining slots up to six rows. The display uses the project basename and step or command label. It excludes prompts, model IDs and provider errors.
+
 Press **Ctrl+F** to search the current list. In **Activity**, select a step and an agent to inspect the result. In **Usage**, choose a period and grouping, then expand a row for individual counters. Search filters the breakdown while the totals cover the entire period.
 
 Open **Workflows → Edit** to move steps or drag the plus below one step to its successor. Select a step to edit its properties or remove a link. Use **Ctrl+scroll** to zoom, **Ctrl+Z** to undo and **Ctrl+Shift+Z** to redo on the canvas. Choose **Create → Workflow set** to combine workflows. The archive button next to **Create** restores deleted entries.

@@ -12,6 +12,27 @@ impl std::fmt::Display for CatalogUnavailable {
 }
 impl std::error::Error for CatalogUnavailable {}
 
+// Only fixed messages may cross the worker boundary. An ACP error can
+// contain the entire request, endpoint, or other private session details.
+#[derive(Debug)]
+pub struct AcpDiagnostic(&'static str);
+
+impl std::fmt::Display for AcpDiagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for AcpDiagnostic {}
+
+const SESSION: AcpDiagnostic = AcpDiagnostic("Could not open the ACP session. No prompt was sent.");
+const SELECTION: AcpDiagnostic =
+    AcpDiagnostic("ACP did not confirm the requested model, effort or mode. No prompt was sent.");
+const PROMPT: AcpDiagnostic =
+    AcpDiagnostic("The ACP request failed after submission. Check the provider before retrying.");
+const EMPTY: AcpDiagnostic = AcpDiagnostic("The ACP client finished without a report.");
+const STOPPED: AcpDiagnostic =
+    AcpDiagnostic("The ACP client stopped before completing the report.");
+
 struct Client<'a> {
     input: &'a mut ChildStdin,
     lines: &'a mut BufReader<ChildStdout>,
@@ -203,11 +224,16 @@ pub async fn run(
     let session = client
         .open(cwd, |options| {
             t.kind != "agy"
-                || options
-                    .as_array()
-                    .is_some_and(|opts| opts.iter().any(|o| o["category"] == "model"))
+                || choices(options, "model").any(valid_model)
+                || options.as_array().is_some_and(|opts| {
+                    opts.iter().any(|o| {
+                        o["category"] == "model"
+                            && o["currentValue"].as_str().is_some_and(valid_model)
+                    })
+                })
         })
-        .await?;
+        .await
+        .context(SESSION)?;
     let sid = text(&session["sessionId"])?;
     let mut options = session["configOptions"].clone();
     let wire = if t.kind == "agy" {
@@ -218,18 +244,19 @@ pub async fn run(
         format!("custom:route:{model}")
     };
     if t.kind == "hermes" && options.as_array().is_none_or(|a| a.is_empty()) {
-        ensure!(
-            (!t.codex_login && session["models"]["currentModelId"] == format!("custom:{model}"))
-                || session["models"]["currentModelId"] == wire,
-            "unconfirmed model"
-        );
+        if (t.codex_login || session["models"]["currentModelId"] != format!("custom:{model}"))
+            && session["models"]["currentModelId"] != wire
+        {
+            bail!(SELECTION)
+        }
         if edit {
             client
                 .call(
                     "session/set_mode",
                     json!({"sessionId":sid,"modeId":"accept_edits"}),
                 )
-                .await?;
+                .await
+                .context(SELECTION)?;
         }
     } else {
         for (category, value) in [
@@ -249,22 +276,23 @@ pub async fn run(
             }
             let opt = options
                 .as_array()
-                .context("missing config options")?
+                .context(SELECTION)?
                 .iter()
                 .find(|o| o["category"] == category)
-                .context("missing ACP selector")?;
-            let key = text(&opt["id"])?.to_string();
+                .context(SELECTION)?;
+            let key = text(&opt["id"]).context(SELECTION)?.to_string();
             if opt["currentValue"] != value {
                 options = client
                     .call(
                         "session/set_config_option",
                         json!({"sessionId":sid,"configId":key,"value":value}),
                     )
-                    .await?["configOptions"]
+                    .await
+                    .context(SELECTION)?["configOptions"]
                     .clone();
             }
             client.selected.insert(key, value.into());
-            client.verify(&options)?;
+            client.verify(&options).context(SELECTION)?;
         }
     }
     client.output = Output::default();
@@ -273,11 +301,14 @@ pub async fn run(
             "session/prompt",
             json!({"sessionId":sid,"prompt":[{"type":"text","text":prompt}]}),
         )
-        .await?;
-    ensure!(
-        response["stopReason"] == "end_turn" && !client.output.report.is_empty(),
-        "incomplete ACP result"
-    );
+        .await
+        .context(PROMPT)?;
+    if response["stopReason"] != "end_turn" {
+        bail!(STOPPED);
+    }
+    if client.output.report.trim().is_empty() {
+        bail!(EMPTY);
+    }
     Ok(client.output)
 }
 
@@ -363,7 +394,7 @@ mod tests {
             for id in 2 3; do
                 read -r line
                 case "$line" in *session/new*) ;; *) exit 1 ;; esac
-                printf '{"id":%d,"result":{"sessionId":"cold","configOptions":[{"category":"mode"}]}}\n' "$id"
+                printf '{"id":%d,"result":{"sessionId":"cold","configOptions":[{"category":"model","options":[]}]}}\n' "$id"
             done
             read -r line
             case "$line" in *session/new*) ;; *) exit 1 ;; esac
@@ -398,7 +429,30 @@ mod tests {
             "#,
         )
         .await;
-        assert!(result.is_err_and(|e| e.to_string() == "ACP request failed"));
+        assert!(result.is_err_and(|e| e.to_string() == SELECTION.0));
+    }
+
+    #[tokio::test]
+    async fn distinguishes_a_rejected_prompt_from_an_empty_response() {
+        for (frame, diagnostic) in [
+            (r#"{"id":3,"error":{"message":"private"}}"#, PROMPT),
+            (r#"{"id":3,"result":{"stopReason":"end_turn"}}"#, EMPTY),
+            (r#"{"id":3,"result":{"stopReason":"cancelled"}}"#, STOPPED),
+        ] {
+            let script = r#"
+                read -r line
+                echo '{"id":1,"result":{}}'
+                read -r line
+                echo '{"id":2,"result":{"sessionId":"ready","configOptions":[{"id":"m","category":"model","currentValue":"test"},{"id":"e","category":"thought_level","currentValue":"xhigh"}]}}'
+                read -r line
+                case "$line" in *session/prompt*) ;; *) exit 1 ;; esac
+                echo 'FRAME'
+            "#.replace("FRAME", frame);
+            assert!(agy(&script).await.is_err_and(|e| {
+                e.downcast_ref::<AcpDiagnostic>()
+                    .is_some_and(|d| d.0 == diagnostic.0)
+            }));
+        }
     }
 
     #[tokio::test]

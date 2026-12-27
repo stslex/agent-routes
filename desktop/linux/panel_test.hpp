@@ -66,6 +66,20 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         return field->property("text").toString() == value;
     };
     if (page == 0) {
+        // Simulate an older response and let the next live poll restore the
+        // fixture without navigation, typing or an explicit refresh.
+        if (!check(R"JS(
+            const rows = JSON.parse(win.lastRuns)
+            rows[0].state = "running"
+            rows[0].finished = false
+            win.updateRuns(rows)
+            page.selected = rows[1].invocation_id
+            return page.live.length === 1 && page.run.state === "completed"
+        )JS") || !click("showLive") || !check("return page.run.state === 'running'")) return false;
+        if (!QTest::qWaitFor([&] {
+            return qml.newQObject(window).property("fixturePage").property("run")
+                .property("state").toString() == "completed";
+        }, 3000) || !check("page.selected = ''; return page.live.length === 0")) return false;
         if (!click("agent-1") || !check("return control.text.includes('Verification')", item("agentName")))
             return false;
         if (!check("win.page = 3; return true") || !type("search", "zz-mac")

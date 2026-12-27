@@ -95,7 +95,7 @@ pub fn acp_args(
 
 // Scope hints to the installation and login without accessing the keyring on
 // cache hits. Only the opaque digest is used as a filename.
-fn cache_path(t: &Integration, exe: &Path) -> PathBuf {
+fn cache_paths(t: &Integration, exe: &Path) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::MetadataExt;
     let scope = if cfg!(target_os = "macos") && !t.google_login {
         gemini_key().ok().map(hash)
@@ -111,12 +111,27 @@ fn cache_path(t: &Integration, exe: &Path) -> PathBuf {
             .ok()
             .map(|m| digest((m.dev(), m.ino(), m.mtime(), m.mtime_nsec(), m.len())))
     };
-    let id = digest((exe, &t.profile, t.google_login, &t.keyring_account, scope));
-    state().join("agy-models-v1").join(format!("{id}.json"))
+    let id = |path: &Path| digest((path, &t.profile, t.google_login, &t.keyring_account, &scope));
+    let dir = state().join("agy-models-v1");
+    // All installations for this login share one generation counter and
+    // fallback, while installed clients only see their own model choices.
+    (
+        dir.join(format!("{}.json", id(exe))),
+        dir.join(format!("{}.last", id(Path::new("")))),
+    )
 }
 
-fn cached(path: &Path, t: &Integration) -> Option<ModelCatalog> {
-    let data: ModelCatalog = serde_json::from_value(read(path).ok()?).ok()?;
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Entry {
+    #[serde(default)]
+    generation: u64,
+    #[serde(flatten)]
+    data: ModelCatalog,
+}
+
+fn cached(path: &Path, t: &Integration) -> Option<Entry> {
+    let entry: Entry = serde_json::from_value(read(path).ok()?).ok()?;
+    let data = &entry.data;
     let supported = levels(t);
     if data.models.is_empty()
         || !data.models.iter().all(|id| valid_model(id))
@@ -128,19 +143,62 @@ fn cached(path: &Path, t: &Integration) -> Option<ModelCatalog> {
     {
         return None;
     }
-    Some(data)
+    Some(entry)
+}
+
+// Order probes across panel and CLI processes. Never hold the file lock
+// while starting ACP. A failed refresh does not invalidate a successful one.
+fn reserve(path: &Path) -> Result<u64> {
+    let _guard = lock(&path.with_extension("lock"))?;
+    let counter = path.with_extension("seq");
+    let current = read(&counter)
+        .ok()
+        .and_then(|v| v.as_u64())
+        .unwrap_or_default();
+    let committed = read(path)
+        .ok()
+        .and_then(|v| v["generation"].as_u64())
+        .unwrap_or_default();
+    let next = current
+        .max(committed)
+        .checked_add(1)
+        .context("invalid cache generation")?;
+    save(&counter, next)?;
+    Ok(next)
+}
+
+fn publish(path: &Path, last: &Path, t: &Integration, entry: &mut Entry) -> Result<()> {
+    let _guard = lock(&last.with_extension("lock"))?;
+    if let Some(newer) = cached(path, t).filter(|v| v.generation > entry.generation) {
+        *entry = newer;
+        return Ok(());
+    }
+    save(path, &*entry)?;
+    if cached(last, t).is_none_or(|v| v.generation < entry.generation) {
+        save(last, entry)?;
+    }
+    Ok(())
+}
+
+fn show(list: &mut Value, entry: Entry) {
+    list["models"] = json!(entry.data.models);
+    list["model_levels"] = json!(entry.data.model_levels);
 }
 
 pub async fn models(t: &Integration, request: ModelRequest, list: &mut Value) {
-    let Ok(exe) = super::executable(t) else {
+    let exe = super::executable(t).ok();
+    let (path, last) = cache_paths(t, exe.as_deref().unwrap_or(Path::new("")));
+    let Some(exe) = exe else {
         list["available"] = json!(false);
+        if let Some(entry) = cached(&last, t) {
+            show(list, entry);
+        }
         return;
     };
-    let path = cache_path(t, &exe);
-    load_catalog(t, request, &path, list, async {
+    load_catalog(t, request, &path, &last, list, async {
         // Stay below the desktop protocol's 15-second watchdog.
         let data = tokio::time::timeout(Duration::from_secs(11), probe(&exe, t)).await??;
-        ensure!(cache_path(t, &exe) == path, "account changed");
+        ensure!(cache_paths(t, &exe).0 == path, "account changed");
         Ok(data)
     })
     .await;
@@ -150,29 +208,44 @@ async fn load_catalog(
     t: &Integration,
     request: ModelRequest,
     path: &Path,
+    last: &Path,
     list: &mut Value,
     fetch: impl Future<Output = Result<ModelCatalog>>,
 ) {
     let mut catalog = cached(path, t);
+    // Migrate an existing v1 hit without another ACP session.
+    if let Some(entry) = &catalog
+        && !last.exists()
+        && let Ok(_guard) = lock(&last.with_extension("lock"))
+        && !last.exists()
+        && save(last, entry).is_err()
+    {
+        list["warning"] = json!("Could not save the model list.");
+    }
     if matches!(request, ModelRequest::Refresh)
         || (matches!(request, ModelRequest::Discover) && catalog.is_none())
     {
+        let generation = reserve(last);
         match fetch.await {
             Ok(data) => {
-                if save(path, &data).is_err() {
+                let mut entry = Entry {
+                    generation: generation.unwrap_or_default(),
+                    data,
+                };
+                if entry.generation == 0 || publish(path, last, t, &mut entry).is_err() {
                     list["warning"] = json!("Could not save the model list.");
                 }
-                catalog = Some(data);
+                catalog = Some(entry);
             }
             Err(_) => {
+                catalog = cached(path, t).or(catalog);
                 list["warning"] =
                     json!("Could not load Antigravity models. Check your sign-in and refresh.");
             }
         }
     }
-    if let Some(data) = catalog {
-        list["models"] = json!(data.models);
-        list["model_levels"] = json!(data.model_levels);
+    if let Some(entry) = catalog {
+        show(list, entry);
     }
 }
 
@@ -300,6 +373,7 @@ fn account_is_unambiguous_and_private() {
 async fn model_cache_is_lazy_and_keeps_the_last_success_on_error() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("models.json");
+    let last = dir.path().join("account.last");
     let target = Integration {
         kind: "agy".into(),
         ..Default::default()
@@ -311,9 +385,14 @@ async fn model_cache_is_lazy_and_keeps_the_last_success_on_error() -> Result<()>
         })
     };
     let mut list = json!({});
-    load_catalog(&target, ModelRequest::Cached, &path, &mut list, async {
-        panic!("editor ran ACP")
-    })
+    load_catalog(
+        &target,
+        ModelRequest::Cached,
+        &path,
+        &last,
+        &mut list,
+        async { panic!("editor ran ACP") },
+    )
     .await;
     assert!(!path.exists());
     save(&path, json!({"models":["bad id"],"model_levels":{}}))?;
@@ -321,6 +400,7 @@ async fn model_cache_is_lazy_and_keeps_the_last_success_on_error() -> Result<()>
         &target,
         ModelRequest::Discover,
         &path,
+        &last,
         &mut list,
         fetch("first"),
     )
@@ -331,6 +411,7 @@ async fn model_cache_is_lazy_and_keeps_the_last_success_on_error() -> Result<()>
         &target,
         ModelRequest::Discover,
         &path,
+        &last,
         &mut reopened,
         async { panic!("reopened ACP") },
     )
@@ -340,18 +421,100 @@ async fn model_cache_is_lazy_and_keeps_the_last_success_on_error() -> Result<()>
         &target,
         ModelRequest::Refresh,
         &path,
+        &last,
         &mut reopened,
         fetch("second"),
     )
     .await;
     assert_eq!(reopened["models"], json!(["second"]));
     let mut offline = json!({});
-    load_catalog(&target, ModelRequest::Refresh, &path, &mut offline, async {
-        bail!("private message")
-    })
+    load_catalog(
+        &target,
+        ModelRequest::Refresh,
+        &path,
+        &last,
+        &mut offline,
+        async { bail!("private message") },
+    )
     .await;
     assert_eq!(offline["models"], json!(["second"]));
     assert!(offline["warning"].is_string() && !offline.to_string().contains("private message"));
-    assert_eq!(cached(&path, &target).unwrap().models, ["second"]);
+    assert_eq!(cached(&path, &target).unwrap().data.models, ["second"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn later_success_wins_over_slow_discovery_and_slow_refresh() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let last = dir.path().join("account.last");
+    let target = Integration {
+        kind: "agy".into(),
+        ..Default::default()
+    };
+    for (i, request) in [ModelRequest::Discover, ModelRequest::Refresh]
+        .into_iter()
+        .enumerate()
+    {
+        let path = dir.path().join(format!("{i}.json"));
+        let mut slow = json!({});
+        let catalog = |id: &str| ModelCatalog {
+            models: vec![id.to_owned()],
+            model_levels: Map::new(),
+        };
+        load_catalog(&target, request, &path, &last, &mut slow, async {
+            let mut fast = json!({});
+            load_catalog(
+                &target,
+                ModelRequest::Refresh,
+                &path,
+                &last,
+                &mut fast,
+                async { Ok(catalog("fresh")) },
+            )
+            .await;
+            assert_eq!(fast["models"], json!(["fresh"]));
+            if i == 0 {
+                Ok(catalog("stale"))
+            } else {
+                bail!("provider offline")
+            }
+        })
+        .await;
+        assert_eq!(slow["models"], json!(["fresh"]));
+        assert_eq!(cached(&path, &target).unwrap().data.models, ["fresh"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn different_installations_share_only_the_latest_offline_fallback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let last = dir.path().join("account.last");
+    let target = Integration {
+        kind: "agy".into(),
+        ..Default::default()
+    };
+    let entry = |id: &str| -> Result<Entry> {
+        Ok(Entry {
+            generation: reserve(&last)?,
+            data: ModelCatalog {
+                models: vec![id.to_owned()],
+                model_levels: Map::new(),
+            },
+        })
+    };
+    let mut slow = entry("old-installation")?;
+    let mut fast = entry("new-installation")?;
+    let old = dir.path().join("old.json");
+    publish(&dir.path().join("new.json"), &last, &target, &mut fast)?;
+    publish(&old, &last, &target, &mut slow)?;
+    assert_eq!(
+        cached(&last, &target).unwrap().data.models,
+        ["new-installation"]
+    );
+    assert_eq!(
+        cached(&old, &target).unwrap().data.models,
+        ["old-installation"]
+    );
     Ok(())
 }

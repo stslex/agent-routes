@@ -250,6 +250,18 @@ int main(int argc, char **argv) {
         }
     });
     poll.start(500);
+    // QML animation timers can pause with a hidden or occluded window.
+    // Keep the tray in sync and read immediately when returning to the panel.
+    QTimer activity;
+    auto refresh = [&] {
+        if (window->isVisible() || bridge.tray.isVisible())
+            bridge.request("activity", {});
+    };
+    QObject::connect(&activity, &QTimer::timeout, &app, refresh);
+    QObject::connect(window, &QWindow::activeChanged, &app, [&, refresh] {
+        if (window->isActive()) refresh();
+    });
+    activity.start(1000);
     if (args.contains("--routes"))
         window->setProperty("page", 1);
     if (!args.contains("--tray"))

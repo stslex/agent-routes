@@ -248,7 +248,11 @@ fn validate_drafts_before_loading_models_or_testing() {
     }
 }
 async fn respond(req: Value) -> Result<()> {
-    let mut reply = match handle(&req).await {
+    reply(&req, handle(&req).await)
+}
+
+fn reply(req: &Value, result: Result<Value>) -> Result<()> {
+    let mut reply = match result {
         Ok(v) => json!({"value":v}),
         Err(e) => json!({"error":e.to_string()}),
     };
@@ -275,10 +279,19 @@ pub async fn serve() -> Result<()> {
         ensure!(line.len() < 16 * 1024 * 1024, "request too large");
         let req: Value = serde_json::from_str(&line).unwrap_or_default();
         if req["action"] == "models" {
-            models
-                .send(req)
-                .await
-                .map_err(|_| anyhow::anyhow!("model reader stopped"))?;
+            use tokio::sync::mpsc::error::TrySendError;
+            // A full queue must never stall stdin. Always resolve the request
+            // ID so the panel can clear its spinner and watchdog.
+            match models.try_send(req) {
+                Ok(()) => {}
+                Err(TrySendError::Full(req)) => {
+                    reply(
+                        &req,
+                        Err(anyhow::anyhow!("Model list busy. Refresh again shortly.")),
+                    )?;
+                }
+                Err(TrySendError::Closed(_)) => bail!("model reader stopped"),
+            }
         } else {
             respond(req).await?;
         }

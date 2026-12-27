@@ -11,7 +11,7 @@ use tokio::{
     process::Command,
 };
 mod acp;
-pub use acp::CatalogUnavailable;
+pub use acp::{AcpDiagnostic, CatalogUnavailable};
 mod antigravity;
 pub mod quota;
 mod relay;
@@ -148,7 +148,7 @@ pub enum ModelRequest {
 /// replacement eligibility or cause an MCP preview to start a client.
 pub async fn model_suggestions(t: &Integration, request: ModelRequest) -> Value {
     let mut list = models(t);
-    if t.kind == "agy" && list["available"] == true {
+    if t.kind == "agy" {
         antigravity::models(t, request, &mut list).await;
     }
     list
@@ -495,6 +495,9 @@ pub async fn execute(
                     )?;
                     vars.insert("HERMES_CODEX_BASE_URL".into(), base.clone());
                 } else {
+                    // ACP reads the named provider's api_key even when key_env
+                    // is set. Only the disposable local bearer goes here.
+                    settings["providers"]["route"]["api_key"] = json!(token);
                     vars.insert("ROUTE_KEY".into(), token);
                 }
                 save(&prof.join("config.yaml"), settings)?;

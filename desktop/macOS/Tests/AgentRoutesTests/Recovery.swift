@@ -114,6 +114,28 @@ struct PanelWindowTests {
         #expect(try engine.actions() == ["models", "save"])
     }
 
+    @MainActor @Test func activePanelRefreshesWithoutNavigation() async throws {
+        let engine = try FakePanel("""
+        case "$line" in
+          *'"id":1,'*|*'"id":1}'*) echo '{"id":1,"version":2,"value":[{"state":"running"}]}' ;;
+          *) echo '{"id":2,"version":2,"value":[{"state":"completed"}]}' ;;
+        esac
+        """)
+        defer { engine.remove() }
+        let panel = Panel(engine: engine.pipe)
+        panel.tab = 0
+        var seen: [String] = []
+        let task = Task {
+            await panel.poll { seen.append(panel.rows.first?["state"].str ?? "") }
+        }
+        defer { task.cancel() }
+        for _ in 0..<250 where seen.count < 2 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(seen.prefix(2) == ["running", "completed"])
+        #expect(try engine.actions().prefix(2) == ["activity", "activity"])
+    }
+
     @MainActor @Test func closingWindowCancelsBlockedPoll() async throws {
         let engine = try FakePanel("""
         case "$line" in

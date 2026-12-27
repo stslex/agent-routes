@@ -10,6 +10,20 @@ Item {
     property string selectedRun: ""
     property string leader: ""
     property string status: ""
+    readonly property var live: app.runs.filter(r => ["running", "queued", "cancelling"].includes(r.state))
+    // Keep a deliberate selection stable when polling, but let users jump to
+    // a live step even if it is hidden by a filter or an older selection.
+    function showLive() {
+        if (!live.length) return;
+        const latest = live[0];
+        app.clearSearch();
+        leader = "";
+        status = "";
+        selected = latest.invocation_id;
+        selectedRun = "";
+        history.positionViewAtBeginning();
+        details.contentItem.contentY = 0;
+    }
     function lead(r) { return r.host || (r.legacy ? "0.x" : ""); }
     readonly property var leads: [...new Set(app.runs.map(lead))].filter(Boolean).sort()
     readonly property var states: [...new Set(app.runs.map(r => r.state))].filter(Boolean).sort()
@@ -64,6 +78,11 @@ Item {
             "supervisor unavailable": "Процесс управления недоступен",
             "could not persist the worker result.": "Не удалось записать результат исполнителя.",
             "antigravity did not return its model catalog. no prompt was sent.": "Antigravity не вернул список моделей. Задание не отправлено.",
+            "could not open the acp session. no prompt was sent.": "Не удалось открыть сеанс ACP. Задание не отправлено.",
+            "acp did not confirm the requested model, effort or mode. no prompt was sent.": "Клиент ACP не подтвердил модель, усилие или режим. Задание не отправлено.",
+            "the acp request failed after submission. check the provider before retrying.": "Ошибка ACP при выполнении задания. Перед повтором проверьте провайдера.",
+            "the acp client finished without a report.": "Клиент ACP завершил работу без отчёта.",
+            "the acp client stopped before completing the report.": "Клиент ACP остановился до завершения отчёта.",
             "verify provider, assignment and input scope before retrying.": "Проверьте провайдера, назначение и область чтения перед повтором.",
             "timeout, check provider before retry": "Время истекло. Проверьте провайдера перед повтором."})[(t.message || "").toLowerCase()];
         return ["#" + event.worker, app.label(t.state), app.ru && message || t.message].filter(Boolean).join("  ·  ");

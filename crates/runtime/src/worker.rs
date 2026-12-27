@@ -130,6 +130,8 @@ async fn one(p: std::sync::Arc<Plan>, n: usize) -> Result<()> {
             // Only publish the fixed diagnostic, never raw provider output.
             if let Some(catalog) = error.downcast_ref::<providers::CatalogUnavailable>() {
                 db.finish(run, n, "failed", &catalog.to_string())?;
+            } else if let Some(diagnostic) = error.downcast_ref::<providers::AcpDiagnostic>() {
+                db.finish(run, n, "failed", &diagnostic.to_string())?;
             } else {
                 db.finish(run,n,"failed","Verify provider, assignment and input scope before retrying.")?;
             }

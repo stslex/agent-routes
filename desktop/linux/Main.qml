@@ -122,6 +122,7 @@ ApplicationWindow {
             "unsupported model effort": "Модель не поддерживает выбранный уровень усилия.",
             "Could not load Antigravity models. Check your sign-in and refresh.": "Не удалось загрузить модели Antigravity. Проверьте авторизацию и обновите список.",
             "Could not save the model list.": "Не удалось сохранить список моделей.",
+            "Model list busy. Refresh again shortly.": "Список моделей занят. Повторите обновление чуть позже.",
             "result locked": "Результат пока недоступен. Дождитесь завершения проверки.",
             "Engine disconnected": "Связь с движком потеряна",
             "Engine unavailable": "Движок недоступен",
@@ -289,12 +290,6 @@ ApplicationWindow {
                 win.call("activity");
         }
     }
-    Timer {
-        interval: 1500
-        repeat: true
-        running: win.visible || win.trayAvailable
-        onTriggered: win.call("activity")
-    }
     background: Rectangle {
         gradient: Gradient {
             orientation: Gradient.Horizontal
@@ -324,6 +319,14 @@ ApplicationWindow {
                 text: win.counts[win.page]
                 font.pixelSize: 12
             }
+        }
+        ActionButton {
+            objectName: "showLive"
+            visible: win.page === 0 && activity.live.length > 0
+            compact: true
+            symbol: "running"
+            text: win.t("Active", "В работе") + " · " + activity.live.length
+            onClicked: activity.showLive()
         }
         Item { Layout.fillWidth: true }
         Field {

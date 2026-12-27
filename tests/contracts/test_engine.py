@@ -3082,15 +3082,19 @@ echo '{"id":3,"result":{"sessionId":"ready","configOptions":[{"category":"model"
         # A cold discovery must not hold up unrelated requests on the panel pipe.
         requests = [
             {"id": 1, "action": "models", "connection": target},
+            *({"id": i, "action": "models", "key": "test"} for i in range(3, 15)),
             {"id": 2, "action": "load"},
         ]
         replies = subprocess.check_output(
             [BIN, "_panel"], cwd=self.root, env=self.env, text=True, timeout=16,
             input="".join(json.dumps({"version": 2, **r}) + "\n" for r in requests),
         ).splitlines()
-        loaded, models = map(json.loads, replies)
-        self.assertEqual(loaded["id"], 2)
-        self.assertEqual(models["value"]["models"], ["first"])
+        responses = {r["id"]: r for r in map(json.loads, replies)}
+        self.assertEqual(len(replies), len(requests))
+        self.assertEqual(set(responses), set(range(1, 15)))
+        self.assertLess(list(responses).index(2), list(responses).index(1))
+        self.assertIn("value", responses[2])
+        self.assertEqual(responses[1]["value"]["models"], ["first"])
         fake.write_text(script.replace("first", "second"))
         self.assertEqual(self.panel("models", connection=target)["value"]["models"], ["first"])
         self.assertEqual(self.cli("models", "test")["models"], ["first"])
@@ -3101,6 +3105,12 @@ echo '{"id":3,"result":{"sessionId":"ready","configOptions":[{"category":"model"
         self.assertIn("warning", offline)
         self.assertEqual(offline["models"], ["second"])
         self.assertEqual(self.panel("models", key="test")["value"]["models"], ["second"])
+        fake.unlink()
+        missing = self.panel("models", connection=target)["value"]
+        self.assertFalse(missing["available"])
+        self.assertEqual(missing["models"], ["second"])
+        self.assertFalse(self.panel("models", connection=dict(target, profile="other"))["value"]["models"])
+        self.assertEqual(self.cli("models", "test")["models"], ["second"])
 
     def test_codex_local_catalog_and_efforts(self):
         self.cli("init")
@@ -3180,10 +3190,11 @@ echo '{"id":2,"result":{"accountId":"synthetic","rateLimits":{"primary":{"usedPe
                 else str(Path(shutil.which("bash")).resolve())
             )
             + "\n"
-            + """set -eu
+            + r"""set -eu
 dir="$HOME/.hermes/profiles/work"
 [[ -f "$dir/skills/local.md" && ! -f "$dir/.env" && ! -f "$HOME/.codex/auth.json" ]]
 [[ "$ROUTE_KEY" != "SYNTHETIC_SECRET" ]]
+[[ -n "$ROUTE_KEY" && "$(<"$dir/config.yaml")" == *"\"api_key\": \"$ROUTE_KEY\""* ]]
 if (: > "$dir/config.yaml") 2>/dev/null; then exit 42; fi
 if [[ "$OSTYPE" == linux* ]]; then
     command -v mv >/dev/null

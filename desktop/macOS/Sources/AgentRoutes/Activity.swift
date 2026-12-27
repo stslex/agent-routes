@@ -66,6 +66,18 @@ extension Panel {
         case "timeout, check provider before retry": t(message, "Время истекло. Проверьте провайдера перед повтором.")
         case "lead in current session": t(message, "Ведущий в текущем чате")
         case "supervisor unavailable": t(message, "Процесс управления недоступен")
+        case "Antigravity did not return its model catalog. No prompt was sent.":
+            t(message, "Antigravity не вернул список моделей. Задание не отправлено.")
+        case "Could not open the ACP session. No prompt was sent.":
+            t(message, "Не удалось открыть сеанс ACP. Задание не отправлено.")
+        case "ACP did not confirm the requested model, effort or mode. No prompt was sent.":
+            t(message, "Клиент ACP не подтвердил модель, усилие или режим. Задание не отправлено.")
+        case "The ACP request failed after submission. Check the provider before retrying.":
+            t(message, "Ошибка ACP при выполнении задания. Перед повтором проверьте провайдера.")
+        case "The ACP client finished without a report.":
+            t(message, "Клиент ACP завершил работу без отчёта.")
+        case "The ACP client stopped before completing the report.":
+            t(message, "Клиент ACP остановился до завершения отчёта.")
         case "Could not persist the worker result.": t(message, "Не удалось записать результат исполнителя.")
         case "Verify provider, assignment and input scope before retrying.":
             t(message, "Проверьте провайдера, назначение и область чтения перед повтором.")
@@ -93,6 +105,7 @@ extension Panel {
 struct Activity: View {
     @Environment(Panel.self) var p
     @State private var selected: String?
+    @State private var followLive = 0
     @State private var lead = ""
     @State private var status = ""
 
@@ -150,6 +163,7 @@ struct Activity: View {
 
     var body: some View {
         let rows = activityRows
+        let live = rows.filter { ["running", "queued", "cancelling"].contains($0["state"].str) }
         let data = Self.groups(rows, lead: lead, status: status, query: p.query)
         let current = data.first(where: { $0.firstID == selected }) ?? data.first
         HSplitView {
@@ -159,11 +173,24 @@ struct Activity: View {
                     filter(rows.map { $0["state"].str }, p.t("All states","Статус"), $status, translate: true)
                 }
                 .padding(.horizontal, 12).frame(height: 60)
+                if !live.isEmpty {
+                    Button {
+                        lead = ""
+                        status = ""
+                        p.query = ""
+                        selected = nil
+                        followLive += 1
+                    } label: {
+                        Label(p.t("Active", "В работе") + " · " + String(live.count),
+                              systemImage: "waveform.path.ecg")
+                    }.buttonStyle(SlexActionStyle()).controlSize(.small).padding(.bottom, 8)
+                }
                 runList(data, current?.firstID)
             }
             .frame(minWidth: 232, idealWidth: 278, maxWidth: 334)
             if let group = current {
-                InvocationDetails(group: group, active: p.windowActive && p.tab == 0, selectedInvocation: $selected)
+                InvocationDetails(group: group, active: p.windowActive && p.tab == 0,
+                                  selectedInvocation: $selected, followLive: followLive)
                     #if DEBUG && AGENT_ROUTES_DEMO
                     .environment(playback)
                     #endif
@@ -224,6 +251,9 @@ struct Activity: View {
                 }
                 .padding(.horizontal, 10).padding(.bottom, 10)
             }
+            .onChange(of: followLive) {
+                if let first = data.first { reader.scrollTo(first.firstID, anchor: .top) }
+            }
             .onMoveCommand { direction in
                 guard let i = data.firstIndex(where: { $0.firstID == current }) else { return }
                 let next = i + (direction == .down ? 1 : direction == .up ? -1 : 0)
@@ -248,6 +278,7 @@ private struct InvocationDetails: View {
     let group: [Doc]
     let active: Bool
     @Binding var selectedInvocation: String?
+    let followLive: Int
     #if DEBUG && AGENT_ROUTES_DEMO
     @Environment(DemoPlayback.self) private var playback
     private var animating: Bool { active && playback.playing }
@@ -306,6 +337,7 @@ private struct InvocationDetails: View {
                 }
             }.padding(22)
         }
+        .onChange(of: followLive) { selectedRun = nil }
     }
 
     @ViewBuilder private func reason(for run: Doc) -> some View {

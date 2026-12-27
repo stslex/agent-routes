@@ -201,8 +201,8 @@ struct IntegrationFields: View {
             let list = try await p.integrationModels(for: request.settings, refresh: force)
             guard !Task.isCancelled, request == discovery else { return }
             loadError = p.message(list["warning"].str)
-            if kind == .agy && !list["available"].yes && !names.isEmpty {
-                models["available"] = .bool(false)
+            if kind == .agy && list["models"].list.isEmpty && !names.isEmpty {
+                models["available"] = list["available"]
             } else if loadError.isEmpty || names.isEmpty || !list["models"].list.isEmpty {
                 if names.isEmpty && model.isEmpty { model = list["models"][0].str }
                 models = list

@@ -114,10 +114,12 @@ import SlexUi
             await call(values == nil ? "sync" : "preferences", args)
         }
     }
-    func poll() async {
+    func poll(didUpdate: () -> Void = {}) async {
         while !Task.isCancelled {
             await call("activity")
-            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            didUpdate()
+            try? await Task.sleep(for: .seconds(windowActive && tab == 0 ? 1 : 2))
         }
     }
 }
@@ -247,11 +249,7 @@ import SlexUi
         pollTask = nil
         guard enabled, let panel else { return }
         pollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await panel.call("activity")
-                self?.updateTray()
-                try? await Task.sleep(for: .seconds(2))
-            }
+            await panel.poll { self?.updateTray() }
         }
     }
 
