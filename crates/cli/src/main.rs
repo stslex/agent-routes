@@ -72,6 +72,9 @@ enum Action {
     },
     Models {
         integration: String,
+        /// Query the Antigravity catalog over ACP without sending a prompt.
+        #[arg(long)]
+        refresh: bool,
     },
     Status {
         run: Option<String>,
@@ -126,7 +129,7 @@ fn panel(tray: bool, routes: bool) -> Result<()> {
 async fn main() -> Result<()> {
     let value = match Args::parse().action {
         Action::Mcp { host, lead_model } => return ar_mcp::serve(host, lead_model).await,
-        Action::PanelPipe => return ar_desktop_api::serve(),
+        Action::PanelPipe => return ar_desktop_api::serve().await,
         #[cfg(target_os = "macos")]
         Action::Snapshot { paths } => {
             return ar_mcp::serve_snapshot(serde_json::from_str(&paths)?).await;
@@ -164,12 +167,19 @@ async fn main() -> Result<()> {
                 ar_providers::quota::cached(t)
             }
         }
-        Action::Models { integration } => ar_providers::models(
-            catalog::load()?
-                .targets
-                .get(&integration)
-                .context("unknown integration")?,
-        ),
+        Action::Models {
+            integration,
+            refresh,
+        } => {
+            let c = catalog::load()?;
+            let t = c.targets.get(&integration).context("unknown integration")?;
+            let request = if refresh {
+                ar_providers::ModelRequest::Refresh
+            } else {
+                ar_providers::ModelRequest::Cached
+            };
+            ar_providers::model_suggestions(t, request).await
+        }
         Action::Doctor { json: _ } => {
             let installed = ar_sandbox::preflight().is_ok();
             let ready = installed && ar_sandbox::diagnose_worker(false).is_ok();
@@ -268,7 +278,7 @@ async fn main() -> Result<()> {
                 if let Some(id) = run {
                     v["run_id"] = json!(id)
                 }
-                ar_desktop_api::handle(&v)?
+                ar_desktop_api::handle(&v).await?
             }
         }
     };

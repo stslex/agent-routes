@@ -3052,6 +3052,56 @@ echo '[{"integrationID":"office","active":true,"value":{"type":"key","key":"synt
         fake.write_text(script.replace("true", "false"))
         self.assertIn("error", self.panel("test_connection", **args))
 
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_antigravity_discovery_cache_and_explicit_refresh(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_bytes())
+        target = {"kind": "agy", "name": "Antigravity"}
+        doc["targets"]["test"] = target
+        self.file.write_text(json.dumps(doc))
+        self.env["GEMINI_API_KEY"] = "synthetic"
+        home = Path(self.env["HOME"])
+        fake = home / "agy"
+        script = (home / "codex").read_text().splitlines()[0] + r"""
+set -eu
+[[ "$1" == acp && "$AGY_CLI_DISABLE_AUTO_UPDATE" == true ]]
+[[ ! -e file && ! -e .env && ! -e "$HOME/.codex/auth.json" ]]
+read -r request
+[[ "$request" == *initialize* ]]
+echo '{"id":1,"result":{}}'
+read -r request
+[[ "$request" == *session/new* && "$request" == *'"mcpServers":[]'* ]]
+echo '{"id":2,"result":{"sessionId":"cold","configOptions":[]}}'
+read -r request
+[[ "$request" == *session/new* ]]
+echo '{"id":3,"result":{"sessionId":"ready","configOptions":[{"category":"model","options":[{"value":"first"}]}]}}'
+"""
+        fake.write_text(script)
+        fake.chmod(0o700)
+        self.assertEqual(self.panel("models", key="test")["value"]["models"], [])
+        # A cold discovery must not hold up unrelated requests on the panel pipe.
+        requests = [
+            {"id": 1, "action": "models", "connection": target},
+            {"id": 2, "action": "load"},
+        ]
+        replies = subprocess.check_output(
+            [BIN, "_panel"], cwd=self.root, env=self.env, text=True, timeout=16,
+            input="".join(json.dumps({"version": 2, **r}) + "\n" for r in requests),
+        ).splitlines()
+        loaded, models = map(json.loads, replies)
+        self.assertEqual(loaded["id"], 2)
+        self.assertEqual(models["value"]["models"], ["first"])
+        fake.write_text(script.replace("first", "second"))
+        self.assertEqual(self.panel("models", connection=target)["value"]["models"], ["first"])
+        self.assertEqual(self.cli("models", "test")["models"], ["first"])
+        fresh = self.panel("models", connection=target, refresh=True)["value"]
+        self.assertEqual(fresh["models"], ["second"])
+        fake.write_text(script.split("set -eu")[0] + "exit 1\n")
+        offline = self.cli("models", "test", "--refresh")
+        self.assertIn("warning", offline)
+        self.assertEqual(offline["models"], ["second"])
+        self.assertEqual(self.panel("models", key="test")["value"]["models"], ["second"])
+
     def test_codex_local_catalog_and_efforts(self):
         self.cli("init")
         local = self.root.parent / "test-profile"

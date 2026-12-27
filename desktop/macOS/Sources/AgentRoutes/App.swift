@@ -25,6 +25,7 @@ import SlexUi
         didSet { UserDefaults.standard.set(theme, forKey: "theme") }
     }
     let engine: PanelPipe
+    let modelReader: PanelPipe
     let routes = EditorSession("routes")
     let workflows = EditorSession("workflows")
     let integrations = EditorSession("targets")
@@ -34,7 +35,10 @@ import SlexUi
     var canWritePreferences: Bool { revision != .null && !writingPreferences }
     var canRestart: Bool { !writingPreferences && !hasDraft && active == 0 && error.isEmpty && revision != .null }
     @ObservationIgnored private var reloadPending = false
-    init(engine: PanelPipe = PanelPipe()) { self.engine = engine }
+    init(engine: PanelPipe = PanelPipe()) {
+        self.engine = engine
+        modelReader = engine.makeReader()
+    }
     var active: Int {
         rows.flatMap { $0["workers"].list }.filter { ["running","queued","cancelling"].contains($0["state"].str) }.count
     }

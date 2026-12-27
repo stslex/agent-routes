@@ -233,6 +233,24 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
             if (key == "spare") window->grabWindow().save("archive.png");
             return click(button) && saved(key);
         };
+        if (!check("win.clearSearch(); page.edit('zz-agy'); return !page.dirty")
+            || !QTest::qWaitFor([&] { return item("model-gemini-4-carbon") != nullptr; }, 2000)
+            || !check("return control.text === 'gemini-4-neon'", item("connectionModel"))) return false;
+        QTest::qWait(100);
+        window->grabWindow().save("antigravity.png");
+        if (!check("control.click(); return true", item("model-gemini-4-carbon"))
+            || !check("return control.text === 'gemini-4-carbon'", item("connectionModel"))
+            || !check("control.click(); return !control.enabled", item("refreshModels"))
+            || !QTest::qWaitFor([&] { return item("refreshModels")->isEnabled(); }, 3000)
+            || !check("return !!control.modelError && control.discovered.models.length === 8",
+                      item("integrationEditor"))
+            || !check(R"JS(
+                control.showModels({available:false, models:[]}, "")
+                return !control.discovered.available && control.discovered.models.length === 8
+            )JS", item("integrationEditor"))
+            || !item("model-gemini-4-carbon")
+            || !check("return control.text === 'gemini-4-carbon' && !page.dirty", item("connectionModel")))
+            return false;
         if (!check("page.edit('zz-mac'); return page.draft.codex_login && !page.dirty")
             || !item("loginWarning") || !restore("spare")) return false;
         if (!type("search", "spare") || !click("createEntry") || !type("entryID", "lab")

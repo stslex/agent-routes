@@ -282,11 +282,12 @@ private struct ParticipantFields: View {
             }
         }.task(id: request + [.bool(visible)]) {
             let source = request
-            guard visible, loaded != source else { return }
+            // A catalog refresh in Integrations does not change the saved revision.
+            let key = person["integration"].str
+            guard visible, loaded != source || p.catalog["targets"][key]["kind"].str == "agy" else { return }
             loaded = []
             options = .null
             failure = ""
-            let key = person["integration"].str
             guard keys.contains(key) else { return }
             do {
                 try await Task.sleep(for: .milliseconds(150))

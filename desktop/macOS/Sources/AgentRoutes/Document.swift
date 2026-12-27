@@ -189,10 +189,15 @@ actor PanelPipe {
         }
     }
 
+    // Slow reads must not serialize saves and activity behind a provider.
+    nonisolated func makeReader(timeout: UInt64? = nil) -> PanelPipe {
+        PanelPipe(executable: executable, environment: environment, timeout: timeout ?? self.timeout)
+    }
+
     // Scanning history can take longer than an activity poll. Use a short-lived
     // reader so switching tabs never cancels a save on the main connection.
     nonisolated func usage(_ args: [String: Doc]) async throws -> Doc {
-        let reader = PanelPipe(executable: executable, environment: environment, timeout: 60_000_000_000)
+        let reader = makeReader(timeout: 60_000_000_000)
         return try await reader.readUsage(args)
     }
 
@@ -212,7 +217,11 @@ actor PanelPipe {
         let reply: Doc
         do {
             if process?.isRunning != true || input == nil { try start() }
-            reply = try exchange(request, polling: ["activity", "load", "hosts", "models", "events", "analytics"].contains(action),
+            // Once ACP starts, allow the bounded request to populate the cache
+            // and clean up its sandbox even if the integration view disappears.
+            let discovery = action == "models" && args["connection"]?["kind"].str == "agy"
+            let polling = !discovery && ["activity", "load", "hosts", "models", "events", "analytics"].contains(action)
+            reply = try exchange(request, polling: polling,
                                  timeout: deadlineAfter ?? timeout)
             guard reply["id"].int == serial, reply["version"].int == 2,
                   reply.fields["value"] != nil || reply["error"] != .null else {

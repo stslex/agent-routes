@@ -1,6 +1,7 @@
 """Run the test build against disposable catalogs, including entry-scoped edits."""
 
 import copy
+import hashlib
 import json
 import os
 import sqlite3
@@ -37,6 +38,22 @@ with tempfile.TemporaryDirectory() as home:
         )
     )
 
+    # A cached Antigravity catalog with a deliberately unavailable refresh.
+    # Always shadow any real signed-in client when exercising this editor.
+    fake = Path(home).resolve() / "agy"
+    fake.write_text("#!/bin/sh\nexit 1\n")
+    fake.chmod(0o700)
+    env["PATH"] = str(fake.parent) + os.pathsep + env["PATH"]
+    scope = json.dumps([str(fake), "", False, None, None], separators=(",", ":"))
+    key = hashlib.sha256(scope.encode()).hexdigest()
+    model_cache = Path(env["XDG_STATE_HOME"]) / "agent-routes/agy-models-v1"
+    model_cache.mkdir(parents=True)
+    (model_cache / f"{key}.json").write_text(json.dumps({
+        "models": ["gemini-4-neon", "gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen",
+                   "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "claude-opus-5-5", "claude-sonnet-5-5"],
+        "model_levels": {"gemini-4-neon": ["low", "medium", "high", "xhigh"]},
+    }))
+
     (path.parent / "appearance.ini").write_text(
         "[General]\ntheme="
         + os.environ.get("AR_THEME", "light")
@@ -69,6 +86,7 @@ with tempfile.TemporaryDirectory() as home:
         "tray": False,
         "targets": {
             "test": {"name": "Test", "kind": "codex"},
+            "zz-agy": {"name": "Antigravity", "kind": "agy"},
             "zz-mac": {"name": "Imported", "kind": "hermes", "codex_login": True},
         },
         "routes": {"team": {"name": "Team", "participants": people(1)}},

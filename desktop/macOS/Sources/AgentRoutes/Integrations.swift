@@ -48,7 +48,7 @@ enum IntegrationKind: String, CaseIterable {
 }
 
 extension Panel {
-    func integrationModels(for connection: Doc, key: String? = nil) async throws -> Doc {
+    func integrationModels(for connection: Doc, key: String? = nil, refresh: Bool = false) async throws -> Doc {
         #if DEBUG && AGENT_ROUTES_DEMO
         let kind = connection["kind"].str
         let codex = kind == "codex" || connection["codex_login"].yes
@@ -63,8 +63,10 @@ extension Panel {
         return .object(["available": .bool(true), "models": .array(names.map(Doc.string)),
                         "levels": .array(levels.map(Doc.string))])
         #else
-        let args: [String: Doc] = key.map { ["key": .string($0)] } ?? ["connection": connection]
-        return try await engine.send("models", args)
+        var args: [String: Doc] = key.map { ["key": .string($0)] } ?? ["connection": connection]
+        if refresh { args["refresh"] = .bool(true) }
+        let reader = connection["kind"].str == "agy" ? modelReader : engine
+        return try await reader.send("models", args)
         #endif
     }
 }
@@ -107,8 +109,8 @@ struct ModelField: View {
     }
 }
 
-/// Model discovery only inspects local client configuration. Ignore edits to
-/// unrelated fields and never send account identifiers to the discovery call.
+/// Only include settings that affect discovery. Antigravity needs the opaque
+/// account pin to verify a bound Google login before starting ACP.
 struct ModelDiscovery: Equatable {
     let settings: Doc
     let refresh: Int
@@ -120,7 +122,8 @@ struct ModelDiscovery: Equatable {
         settings = .object([
             "kind": connection["kind"], "profile": .string(profile),
             "codex_login": .bool(connection["codex_login"].yes),
-            "google_login": .bool(connection["google_login"].yes)
+            "google_login": .bool(connection["google_login"].yes),
+            "keyring_account": connection["kind"].str == "agy" ? connection["keyring_account"] : .null
         ])
         self.refresh = refresh
     }
@@ -132,6 +135,7 @@ struct IntegrationFields: View {
     @ObservedObject var editor: EditorSession
     @State private var models = Doc.null
     @State private var refresh = 0
+    @State private var handledRefresh = 0
     @State private var loading = false
     @State private var loadError = ""
     @State private var model = ""
@@ -172,7 +176,7 @@ struct IntegrationFields: View {
             }
         }
         .disabled(working)
-        .onChange(of: [connection["kind"], connection["profile"], connection["codex_login"], connection["google_login"]]) {
+        .onChange(of: [connection["kind"], connection["profile"], connection["codex_login"], connection["google_login"], connection["keyring_account"]]) {
             models = .null
             model = ""
             effort = ""
@@ -190,12 +194,19 @@ struct IntegrationFields: View {
         loading = true
         loadError = ""
         do {
-            // Debounce profile edits and fast transitions through the integration page.
-            try await Task.sleep(for: .milliseconds(150))
-            let list = try await p.integrationModels(for: request.settings)
+            let force = request.refresh != handledRefresh
+            handledRefresh = request.refresh
+            // Debounce automatic loads only. Consume a click on its own connection.
+            if !force { try await Task.sleep(for: .milliseconds(150)) }
+            let list = try await p.integrationModels(for: request.settings, refresh: force)
             guard !Task.isCancelled, request == discovery else { return }
-            if models == .null && model.isEmpty { model = list["models"][0].str }
-            models = list
+            loadError = p.message(list["warning"].str)
+            if kind == .agy && !list["available"].yes && !names.isEmpty {
+                models["available"] = .bool(false)
+            } else if loadError.isEmpty || names.isEmpty || !list["models"].list.isEmpty {
+                if names.isEmpty && model.isEmpty { model = list["models"][0].str }
+                models = list
+            }
         } catch {
             guard !Task.isCancelled, request == discovery else { return }
             loadError = p.message(error.localizedDescription)
@@ -241,7 +252,7 @@ struct IntegrationFields: View {
                         .foregroundStyle(found ? SlexInk.positive : SlexInk.caution)
                     CountText(names.count).foregroundStyle(SlexInk.secondary)
                 } else if loading {
-                    Text(p.t("Reading local models…", "Ищем модели у клиента…")).foregroundStyle(SlexInk.secondary)
+                    Text(p.t("Loading models…", "Загружаем модели…")).foregroundStyle(SlexInk.secondary)
                 }
                 Spacer()
                 if loading { ProgressView().controlSize(.small) }

@@ -120,6 +120,8 @@ ApplicationWindow {
             "a workflow cannot reference itself": "Сценарий не может ссылаться на себя.",
             "invalid model or effort": "Проверьте модель и уровень усилия.",
             "unsupported model effort": "Модель не поддерживает выбранный уровень усилия.",
+            "Could not load Antigravity models. Check your sign-in and refresh.": "Не удалось загрузить модели Antigravity. Проверьте авторизацию и обновите список.",
+            "Could not save the model list.": "Не удалось сохранить список моделей.",
             "result locked": "Результат пока недоступен. Дождитесь завершения проверки.",
             "Engine disconnected": "Связь с движком потеряна",
             "Engine unavailable": "Движок недоступен",

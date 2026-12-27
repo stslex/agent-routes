@@ -104,7 +104,7 @@ open "build/Agent Routes Demo.app"
 
 Before rebuilding, use **Quit Agent Routes Demo** from the application menu. New demo profiles enable the menu bar, so ⌘Q keeps the old process running. The script uses the active Rust toolchain (1.92 or newer). If the default toolchain is older, prefix the build command with `RUSTUP_TOOLCHAIN=1.92.0` when that toolchain is installed. The demo uses a separate Swift scratch directory and writes no release archive. The release build excludes the demo profile and fixtures.
 
-Use **⌘F** in Activity, Routes, Workflows, Integrations or Usage to focus the visible search field. The shortcut is inactive in the workflow editor and Settings. Opening an integration loads its local model catalog automatically. Use the circular arrow to refresh. Account checks and sign-in still require a click. In an assignment, clear the model to let the lead choose again.
+Use **⌘F** in Activity, Routes, Workflows, Integrations or Usage to focus the visible search field. The shortcut is inactive in the workflow editor and Settings. Opening an integration loads its model catalog automatically. Outside Demo, Antigravity starts an isolated ACP session on the first visit and verifies a bound Google account before that session. Later visits reuse the saved list. Use the circular arrow to refresh. In an assignment, clear the model to let the lead choose again.
 
 In **Workflows**, select a workflow for its summary. Choose **Edit** or **Create → Workflow** to open the [canvas](MACOS.md#workflows). Click a node to open the inspector on the left. Click it again or click the background to return to workflow settings.
 

@@ -140,6 +140,7 @@ dependencies = [
  "ar-workflows",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

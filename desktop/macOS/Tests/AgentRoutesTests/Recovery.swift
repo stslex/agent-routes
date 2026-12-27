@@ -79,6 +79,41 @@ func staleRevisionRefreshesCatalogWithoutReplayingEdit(action: String) async thr
 // cancellation. Run the window and deadline checks one at a time.
 @Suite(.serialized)
 struct PanelWindowTests {
+    @MainActor @Test func antigravityDiscoveryFinishesIndependentlyOfSaves() async throws {
+        let engine = try FakePanel("""
+        case "$line" in
+          *'"action":"models"'*)
+            case "$line" in *'"refresh":true'*) ;; *) exit 1 ;; esac
+            until [ -f "$0.saved" ]; do
+                [ -f "$0" ] || exit 1
+                /bin/sleep 0.02
+            done
+            echo '{"id":1,"version":2,"value":{"models":["first"]}}' ;;
+          *'"action":"save"'*)
+            : > "$0.saved"
+            echo '{"id":1,"version":2,"value":"saved"}' ;;
+          *) exit 1 ;;
+        esac
+        """)
+        defer { engine.remove() }
+        let panel = Panel(engine: engine.pipe)
+        let task = Task {
+            try await panel.integrationModels(for: .object(["kind": .string("agy")]), refresh: true)
+        }
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: engine.log.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let started = try engine.actions()
+        try #require(started == ["models"])
+        // Closing the integration should not kill an in-flight catalog lookup.
+        task.cancel()
+        let saved = try await panel.engine.send("save", [:])
+        let models = try await task.value
+        #expect(saved.str == "saved")
+        #expect(models["models"][0].str == "first")
+        #expect(try engine.actions() == ["models", "save"])
+    }
+
     @MainActor @Test func closingWindowCancelsBlockedPoll() async throws {
         let engine = try FakePanel("""
         case "$line" in

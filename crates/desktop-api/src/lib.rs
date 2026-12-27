@@ -2,6 +2,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use ar_catalog as catalog;
 use ar_core::*;
+use ar_providers::ModelRequest;
 use ar_runtime::field;
 use ar_storage::Db;
 use std::io::{BufRead, Write};
@@ -130,7 +131,7 @@ fn apply_edit(
     }
     Ok(c)
 }
-pub fn handle(req: &Value) -> Result<Value> {
+pub async fn handle(req: &Value) -> Result<Value> {
     ensure!(req["version"] == 2, "desktop protocol v2 required");
     let db = Db::open()?;
     match field(req, "action")? {
@@ -161,15 +162,26 @@ pub fn handle(req: &Value) -> Result<Value> {
         )?)),
         "hosts" => Ok(catalog::hosts::list()),
         "install" => catalog::hosts::install(field(req, "host")?, true),
-        "models" if req.get("connection").is_some() => {
-            Ok(ar_providers::models(&draft_connection(req)?))
+        "models" => {
+            let draft = req.get("connection").is_some();
+            let t = if draft {
+                draft_connection(req)?
+            } else {
+                catalog::load()?
+                    .targets
+                    .remove(field(req, "key")?)
+                    .context("unknown connection")?
+            };
+            let request = if req["refresh"] == true {
+                ModelRequest::Refresh
+            } else if draft {
+                ModelRequest::Discover
+            } else {
+                // Route and workflow editors only read the saved suggestions.
+                ModelRequest::Cached
+            };
+            Ok(ar_providers::model_suggestions(&t, request).await)
         }
-        "models" => Ok(ar_providers::models(
-            catalog::load()?
-                .targets
-                .get(field(req, "key")?)
-                .context("unknown connection")?,
-        )),
         "check" => {
             ar_workflows::check(
                 &catalog::load()?,
@@ -235,21 +247,42 @@ fn validate_drafts_before_loading_models_or_testing() {
         assert!(draft_connection(&json!({"connection": bad})).is_err());
     }
 }
-pub fn serve() -> Result<()> {
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
+async fn respond(req: Value) -> Result<()> {
+    let mut reply = match handle(&req).await {
+        Ok(v) => json!({"value":v}),
+        Err(e) => json!({"error":e.to_string()}),
+    };
+    reply["version"] = json!(2);
+    reply["id"] = req["id"].clone();
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{reply}")?;
+    out.flush()?;
+    Ok(())
+}
+
+pub async fn serve() -> Result<()> {
+    // Keep model reads ordered so a second open can reuse the first result.
+    // A cold ACP session must not block saves, cancellation or activity polls.
+    let (models, mut queue) = tokio::sync::mpsc::channel(8);
+    let reader = tokio::spawn(async move {
+        while let Some(req) = queue.recv().await {
+            respond(req).await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    });
     for line in std::io::stdin().lock().lines() {
         let line = line?;
         ensure!(line.len() < 16 * 1024 * 1024, "request too large");
         let req: Value = serde_json::from_str(&line).unwrap_or_default();
-        let mut reply = match handle(&req) {
-            Ok(v) => json!({"value":v}),
-            Err(e) => json!({"error":e.to_string()}),
-        };
-        reply["version"] = json!(2);
-        reply["id"] = req["id"].clone();
-        writeln!(out, "{reply}")?;
-        out.flush()?;
+        if req["action"] == "models" {
+            models
+                .send(req)
+                .await
+                .map_err(|_| anyhow::anyhow!("model reader stopped"))?;
+        } else {
+            respond(req).await?;
+        }
     }
-    Ok(())
+    drop(models);
+    reader.await?
 }

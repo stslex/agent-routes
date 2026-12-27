@@ -5,6 +5,8 @@ extension Panel {
     func message(_ text: String) -> String {
         guard t("en", "ru") == "ru" else { return text }
         let messages = [
+            "Could not load Antigravity models. Check your sign-in and refresh.": "Не удалось загрузить модели Antigravity. Проверьте авторизацию и обновите список.",
+            "Could not save the model list.": "Не удалось сохранить список моделей.",
             "Missing usage breakdown": "Движок не вернул детализацию расходов.",
             "No check yet": "Проверки ещё не было",
             "Checking GitHub…": "Проверяем GitHub…",

@@ -20,7 +20,42 @@ struct Client<'a> {
     output: Output,
     selected: Map<String>,
 }
-impl Client<'_> {
+impl<'a> Client<'a> {
+    fn new(input: &'a mut ChildStdin, lines: &'a mut BufReader<ChildStdout>) -> Self {
+        Self {
+            input,
+            lines,
+            id: 0,
+            session_id: None,
+            output: Output::default(),
+            selected: Map::new(),
+        }
+    }
+
+    async fn open(&mut self, cwd: &str, ready: impl Fn(&Value) -> bool) -> Result<Value> {
+        self.call(
+            "initialize",
+            json!({"protocolVersion":1, "clientCapabilities":{},
+                   "clientInfo":{"name":"agent-routes","version":"1.0.0"}}),
+        )
+        .await?;
+        // Antigravity can start before its catalog. Retry only session creation,
+        // never a failed request, a selection or a prompt.
+        let mut delays = [250, 1000, 2500].into_iter();
+        loop {
+            let session = self
+                .call("session/new", json!({"cwd":cwd,"mcpServers":[]}))
+                .await?;
+            let sid = text(&session["sessionId"])?;
+            if ready(&session["configOptions"]) {
+                self.session_id = Some(sid.to_owned());
+                return Ok(session);
+            }
+            let delay = delays.next().ok_or(CatalogUnavailable)?;
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+    }
+
     async fn send(&mut self, frame: Value) -> Result<()> {
         self.input
             .write_all(format!("{frame}\n").as_bytes())
@@ -91,6 +126,70 @@ impl Client<'_> {
         bail!("ACP session closed")
     }
 }
+
+// ACP select options are either flat or grouped one level deep. Only wire
+// values can be used as model IDs, never the display names.
+fn choices<'a>(options: &'a Value, category: &'a str) -> impl Iterator<Item = &'a str> {
+    options
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |o| o["category"] == category)
+        .flat_map(|o| o["options"].as_array().into_iter().flatten())
+        .flat_map(|o| {
+            o["options"]
+                .as_array()
+                .map_or(std::slice::from_ref(o), Vec::as_slice)
+        })
+        .filter_map(|o| o["value"].as_str())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ModelCatalog {
+    pub models: Vec<String>,
+    pub model_levels: Map<Vec<String>>,
+}
+
+pub async fn catalog(
+    input: &mut ChildStdin,
+    lines: &mut BufReader<ChildStdout>,
+    cwd: &str,
+    t: &Integration,
+) -> Result<ModelCatalog> {
+    let session = Client::new(input, lines)
+        .open(cwd, |options| choices(options, "model").any(valid_model))
+        .await?;
+    let options = &session["configOptions"];
+    let mut seen = std::collections::BTreeSet::new();
+    let models = choices(options, "model")
+        .filter(|&id| valid_model(id) && seen.insert(id))
+        .map(str::to_owned)
+        .collect();
+    // The effort selector describes only the current model. Do not select
+    // each model to inspect it or infer its capabilities from the first one.
+    let mut model_levels = Map::new();
+    let selected = options
+        .as_array()
+        .ok_or(CatalogUnavailable)?
+        .iter()
+        .find(|o| o["category"] == "model")
+        .and_then(|o| o["currentValue"].as_str());
+    if let Some(id) = selected.filter(|id| seen.contains(id)) {
+        let supported: Vec<_> = levels(t)
+            .into_iter()
+            .filter(|level| choices(options, "thought_level").any(|v| v == *level))
+            .map(str::to_owned)
+            .collect();
+        if !supported.is_empty() {
+            model_levels.insert(id.to_string(), supported);
+        }
+    }
+    Ok(ModelCatalog {
+        models,
+        model_levels,
+    })
+}
+
 pub async fn run(
     input: &mut ChildStdin,
     lines: &mut BufReader<ChildStdout>,
@@ -100,33 +199,16 @@ pub async fn run(
     edit: bool,
     (cwd, prompt): (&str, &str),
 ) -> Result<Output> {
-    let mut client = Client {
-        input,
-        lines,
-        id: 0,
-        session_id: None,
-        output: Output::default(),
-        selected: Map::new(),
-    };
-    client.call("initialize",json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"agent-routes","version":"1.0.0"}})).await?;
-    let params = json!({"cwd":cwd,"mcpServers":[]});
-    let mut session = client.call("session/new", params.clone()).await?;
-    // Two back-to-back sessions can both predate Antigravity's catalog.
-    // Retry only before selection, never a failed request or a prompt.
-    if t.kind == "agy" {
-        let mut delays = [250, 1000, 2500].into_iter();
-        while !session["configOptions"]
-            .as_array()
-            .is_some_and(|options| options.iter().any(|o| o["category"] == "model"))
-        {
-            text(&session["sessionId"])?;
-            let delay = delays.next().ok_or(CatalogUnavailable)?;
-            tokio::time::sleep(Duration::from_millis(delay)).await;
-            session = client.call("session/new", params.clone()).await?;
-        }
-    }
+    let mut client = Client::new(input, lines);
+    let session = client
+        .open(cwd, |options| {
+            t.kind != "agy"
+                || options
+                    .as_array()
+                    .is_some_and(|opts| opts.iter().any(|o| o["category"] == "model"))
+        })
+        .await?;
     let sid = text(&session["sessionId"])?;
-    client.session_id = Some(sid.to_owned());
     let mut options = session["configOptions"].clone();
     let wire = if t.kind == "agy" {
         model.into()
@@ -229,6 +311,47 @@ mod tests {
         drop(peer.stdin.take());
         assert!(peer.wait().await?.success());
         result
+    }
+
+    #[tokio::test]
+    async fn discovery_waits_for_model_ids_without_selecting_or_prompting() -> Result<()> {
+        let mut peer = Command::new("sh")
+            .args(["-ec", r#"
+                read -r line
+                case "$line" in *initialize*) ;; *) exit 1 ;; esac
+                echo '{"id":1,"result":{}}'
+                read -r line
+                case "$line" in *session/new*'/project'*'"mcpServers":[]'*) ;; *) exit 1 ;; esac
+                echo '{"id":2,"result":{"sessionId":"cold","configOptions":[{"category":"model","options":[]}]}}'
+                read -r line
+                case "$line" in *session/new*) ;; *) exit 1 ;; esac
+                echo '{"id":3,"result":{"sessionId":"ready","configOptions":[{"category":"model","currentValue":"selected","options":[{"value":"selected","name":"Label"},{"group":"other","options":[{"value":"also/valid"},{"value":"selected"},{"value":"-no"},{"value":"bad id"}]}]},{"category":"thought_level","options":[{"value":"high"},{"value":"unknown"}]}]}}'
+                if read -r line; then exit 1; fi
+            "#])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut lines = BufReader::new(peer.stdout.take().unwrap());
+        let target = Integration {
+            kind: "agy".into(),
+            ..Default::default()
+        };
+        let list = tokio::time::timeout(
+            Duration::from_secs(5),
+            catalog(
+                peer.stdin.as_mut().unwrap(),
+                &mut lines,
+                "/project",
+                &target,
+            ),
+        )
+        .await??;
+        drop(peer.stdin.take());
+        assert!(peer.wait().await?.success());
+        assert_eq!(list.models, ["selected", "also/valid"]);
+        assert_eq!(json!(list.model_levels), json!({"selected":["high"]}));
+        Ok(())
     }
 
     #[tokio::test]

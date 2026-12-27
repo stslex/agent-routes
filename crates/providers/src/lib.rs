@@ -137,6 +137,23 @@ pub fn models(t: &Integration) -> Value {
     json!({"models":names,"levels":levels(t),"model_levels":model_levels,
         "available":which(binary(t)).is_ok()})
 }
+
+pub enum ModelRequest {
+    Cached,
+    Discover,
+    Refresh,
+}
+
+/// Model suggestions are advisory. A stale listing must never determine
+/// replacement eligibility or cause an MCP preview to start a client.
+pub async fn model_suggestions(t: &Integration, request: ModelRequest) -> Value {
+    let mut list = models(t);
+    if t.kind == "agy" && list["available"] == true {
+        antigravity::models(t, request, &mut list).await;
+    }
+    list
+}
+
 pub fn resolve(t: &Integration, model: &str, level: &str) -> Result<Value> {
     Ok(prepare(t, model, level)?.recipient)
 }
@@ -165,15 +182,18 @@ struct Prepared {
     gemini: Option<String>,
 }
 
+fn valid_model(model: &str) -> bool {
+    model.len() <= 100
+        && !model_key(model).is_empty()
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._/+:-".contains(&b))
+        && !model.starts_with('-')
+}
+
 fn prepare(t: &Integration, model: &str, level: &str) -> Result<Prepared> {
     ensure!(
-        !model_key(model).is_empty()
-            && model.len() <= 100
-            && model
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._/+:-".contains(&b))
-            && !model.starts_with('-')
-            && levels(t).contains(&level),
+        valid_model(model) && levels(t).contains(&level),
         "invalid model or effort"
     );
     let path = executable(t)?;
@@ -215,8 +235,7 @@ fn prepare(t: &Integration, model: &str, level: &str) -> Result<Prepared> {
         }
         "agy" => {
             if cfg!(target_os = "macos") && !t.google_login {
-                let key = gemini.insert(env::var("GEMINI_API_KEY")?);
-                ensure!(!key.is_empty(), "missing credential");
+                let key = gemini.insert(antigravity::gemini_key()?);
                 ("Gemini".into(), "API", hash(key))
             } else {
                 (
@@ -446,27 +465,7 @@ pub async fn execute(
         }
         "agy" => {
             proxy = antigravity::bus(&bus)?;
-            vars.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into());
-            let mut args = vec![
-                "acp".into(),
-                "--include-default-customizations=false".into(),
-                "--disable-telemetry".into(),
-            ];
-            if cfg!(target_os = "macos") {
-                if t.google_login {
-                    args.extend([
-                        "--gemini-dir".into(),
-                        private_home.join(".gemini").display().to_string(),
-                    ]);
-                } else {
-                    vars.insert("GEMINI_API_KEY".into(), gemini.context("missing account")?);
-                    save(
-                        &private_home.join(".gemini/antigravity-cli/settings.json"),
-                        json!({"modelProvider":"gemini"}),
-                    )?;
-                }
-            }
-            args
+            antigravity::acp_args(t, &private_home, gemini, &mut vars)?
         }
         _ => {
             let relay = relay.context("missing relay")?;

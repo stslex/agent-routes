@@ -14,6 +14,7 @@ ar-storage.workspace = true
 ar-providers.workspace = true
 ar-insights.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

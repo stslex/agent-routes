@@ -30,6 +30,12 @@ If the client needs an absolute path, use the output of `command -v agent-routes
 
 [Optional client registration](GUIDE.md#optional-client-registration) can fill in the settings for you. Install and sign in to the CLI for each worker you choose, then [run your first team](../README.md#run-your-first-team).
 
+## View Antigravity models
+
+Open **Integrations** and select your Antigravity connection. The first visit loads model IDs over ACP in an empty sandbox without sending a prompt. Click an ID to check the configuration. To assign it to a worker, choose the model in **Routes** or **Workflows**.
+
+The list persists across restarts. Use **Refresh models** after switching accounts or to check for new models. If the refresh fails, the last successful list remains available. In a terminal, `agent-routes models <integration-id>` reads the saved list and `--refresh` requests a new one.
+
 ## If a worker fails to start
 
 Workers need Bubblewrap with working user namespaces. Run `agent-routes doctor` to check your environment. The `sandbox_installed` field reports whether Bubblewrap is present. A successful test launch sets `sandbox` to `true`. Only check the CLI entries for workers you use.
