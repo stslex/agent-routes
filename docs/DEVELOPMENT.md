@@ -62,6 +62,14 @@ The optional package arguments `openCodeCA` and `proxyPorts` configure the OpenC
 
 ## macOS
 
+### Retry a build that never received a Mac
+
+The [retry workflow](../.github/workflows/macos-retry.yml) checks the latest macOS push to `main` twice an hour. It requires a cancelled build with no runner, no steps, an explicit hosted runner allocation failure and a skipped release. It ignores manual cancellations, failures after a step started, and versions with an existing tag.
+
+The original run keeps its version number. After attempts 1, 2 and 3 the minimum waits are 15, 45 and 120 minutes respectively. GitHub may delay scheduled checks. Manual retries count towards the limit. Checks stop 12 hours after the push run was created or when `main` moves. Before publishing, a retry verifies that its commit is still at the tip of `main`.
+
+Run the policy tests offline with `python3 -B -m unittest discover -s .github/scripts` (Python 3.11 or newer).
+
 ### Verify a downloaded macOS release
 
 Download the DMG and `SHA256SUMS` from the same release into an empty folder. In that folder, run `grep '\.dmg$' SHA256SUMS | shasum -a 256 -c -` and check for `OK` beside the DMG filename. After [installing the app](MACOS.md#install), run `codesign --verify --deep --strict "/Applications/Agent Routes.app"` to check the bundle signature.

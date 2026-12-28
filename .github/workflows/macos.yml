@@ -9,9 +9,9 @@ on:
 permissions:
   contents: read
 
-# Keep the release sequence independent from nix-v* tags.
+# A retry must never displace a pending build for a newer push.
 concurrency:
-  group: macos-${{ github.ref }}
+  group: macos-${{ github.ref }}-${{ github.run_attempt > 1 && github.run_id || 'initial' }}
   cancel-in-progress: false
 
 env:
@@ -89,6 +89,13 @@ jobs:
           sha256sum --check SHA256SUMS
           note='The app is ad hoc signed. This build is not notarized by Apple.'
           if [[ "$SIGNED" == true ]]; then note='Developer ID signed and notarized.'; fi
+          if [[ "$GITHUB_RUN_ATTEMPT" -gt 1 ]]; then
+            head_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+            if [[ "$head_sha" != "$GITHUB_SHA" ]]; then
+              echo "::notice::Skipping publication because main moved during the retry."
+              exit 0
+            fi
+          fi
           gh release create "$tag" "$name.dmg" "$name.zip" SHA256SUMS --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --latest=false --title "Agent Routes for macOS $VERSION" \
             --notes "[Download the DMG](https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$name.dmg) for macOS 26 or newer on Apple Silicon.
