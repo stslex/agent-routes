@@ -352,6 +352,47 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
     c.arg(bin).args(l.args);
     Ok(c)
 }
+
+// Both "login --status" and ACP stat this optional marker to select the
+// Google session. Denying stat fails sign-in, even with a private --gemini-dir.
+#[cfg(target_os = "macos")]
+fn google_session_marker(cmd: &mut Command, profile: &mut String, account: &Path) {
+    let marker = account.join(".gemini/antigravity-unified-session");
+    cmd.arg(format!("-DAGY_SESSION_MARKER={}", marker.display()));
+    profile.push_str(r#"(allow file-read-metadata (literal (param "AGY_SESSION_MARKER")))"#);
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn google_login_can_stat_only_the_unified_session_marker() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let account = temp.path().canonicalize()?;
+    let gemini = account.join(".gemini");
+    std::fs::create_dir(&gemini)?;
+    let marker = gemini.join("antigravity-unified-session");
+    let sibling = gemini.join("settings.json");
+    std::fs::write(&marker, "private")?;
+    std::fs::write(&sibling, "{}")?;
+
+    // Exercise the real Seatbelt rule with a synthetic home and no Google login.
+    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    cmd.env_clear()
+        .arg(format!("-DTEST_HOME={}", account.display()));
+    let mut profile = String::from(
+        r#"(version 1) (allow default) (deny file-read* (subpath (param "TEST_HOME")))"#,
+    );
+    google_session_marker(&mut cmd, &mut profile, &account);
+    let status = cmd
+        .args(["-p", &profile, "/bin/sh", "-c"])
+        .arg(r#"test -f "$1" && ! ( : < "$1" ) 2>/dev/null && ! test -e "$2""#)
+        .arg("probe")
+        .arg(marker)
+        .arg(sibling)
+        .status()?;
+    ensure!(status.success(), "unexpected Google session marker access");
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 pub fn command(l: Launch<'_>) -> Result<Command> {
     use std::os::unix::process::CommandExt;
@@ -397,6 +438,7 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
         );
         let account = ar_core::home();
         c.env("HOME", &account);
+        google_session_marker(&mut c, &mut profile, &account);
         for (k, name) in [
             (
                 "SCOPE",

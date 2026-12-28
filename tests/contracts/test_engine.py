@@ -141,7 +141,8 @@ class Engine(unittest.TestCase):
             + "\n"
             + """set -eu
 read -r -d '' task || true
-[[ "$task" == *"local test"* && ! -e .env && ! -e ../private ]]
+# macOS Bash 3.2 does not exit on a failed [[ ... ]] under set -e.
+[[ "$task" == *"local test"* && ! -e .env && ! -e ../private ]] || exit 1
 if [[ "$task" == *"local test wait"* ]]; then """
             + (
                 "/bin/sleep"
@@ -3584,6 +3585,8 @@ echo '{"id":3,"result":{"sessionId":"ready","configOptions":[{"category":"model"
         self.assertEqual(offline["models"], ["second"])
         self.assertEqual(self.panel("models", key="test")["value"]["models"], ["second"])
         fake.unlink()
+        # A system installation of agy must not stand in for the removed fixture.
+        self.env["PATH"] = str(home)
         missing = self.panel("models", connection=target)["value"]
         self.assertFalse(missing["available"])
         self.assertEqual(missing["models"], ["second"])
