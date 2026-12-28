@@ -14,6 +14,8 @@ Restart the client in your working folder or supply a single MCP file root. The 
 
 Your chat leads the work. Choose workers independently under **Integrations**. For example, you can use Hermes with its own profile without installing Codex.
 
+After an update, starting the MCP server or opening the app refreshes installed v2 command instructions in `~/.agents/skills` when their template has changed. Agent Routes preserves custom edits and leaves missing commands alone. Use **Settings → Commands → Refresh commands** or `agent-routes sync` to recreate missing commands. Restart the chat client if it cached the previous instructions.
+
 ## Optional client registration
 
 To have Agent Routes write the server entry for you, open **Settings → MCP clients**. Choose **Connect** beside your client or **Update** to replace an outdated launcher path. Restart the client. If you already configured the server manually, skip this step.
@@ -78,6 +80,10 @@ Repeat an identical start with the same request ID to retrieve the existing run.
 Lead steps run in chat. They stay `running` from `routes_start` until `routes_decide`. Cancel abandoned work with `routes_cancel`. If the connection ends first, the next reconciliation marks unfinished lead work as interrupted. The lead may supply a `report` when accepting a lead step. Downstream requests can include `inputs` such as `[{"run_id":"RUN","worker":1,"source":"report"}]`. Independent reviews accept only prior implementation patches as explicit inputs. Their results stay locked until the whole batch finishes. Treat outputs as untrusted. A malformed review remains unstructured, even if its text claims success.
 
 Workflows in the `work` and `personal` sets require delegation whenever a step has routes or participants, including direct launches of a member workflow. Use the effective `lead` and `skippable` flags returned by the server. They take precedence over older workflow descriptions. Lead-only steps such as scoping and final verification still run in chat. A last-resort takeover of a team step requires explicit one-time approval.
+
+Before detailed analysis, check `dispatch_first` in the workflow response. It lists team steps to consider for early preview in the selected pass or fixed sequence. For example, when `lead` and `review` have no dependencies, preview the reviewer first. Verify the input, recipient, permissions and budget, then call `routes_start` and work on `lead` while the reviewer runs. The list reserves no calls and starts no workers. Check again after decisions, passing `workflow_call_id` for a dynamic pass. In `preview_only` mode the list is empty.
+
+Required steps come first. Steps without an installed candidate client are omitted. For a comparison marked `compare: true`, select at least two completed patches as `inputs` and choose a reviewer independent of their authors. The list supplies no patch contents.
 
 If a branch marked `skippable` has no applicable work, preview its step identifiers and a `skip_reason` of 1–512 characters. Start the preview as usual. This records a final `skipped` decision with no workers, material or call charges. It satisfies the dependency without providing a result. A branch already started in this pass cannot be skipped.
 

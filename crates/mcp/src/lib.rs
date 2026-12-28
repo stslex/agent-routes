@@ -58,12 +58,12 @@ fn tools() -> Vec<Tool> {
     );
     add(
         "routes_open",
-        "Open a user-selected command in this invocation folder. Report the exact active model.",
+        "Open a user-selected command in this invocation folder. Report the exact active model. Check dispatch_first for team steps to preview before your own detailed analysis.",
         "command_id goal lead_model? preview_only?",
     );
     add(
         "routes_workflow",
-        "Inspect progress. For a listed multi-workflow, supply workflow to open another pass at any time (optional reason and stable request_id), or workflow_call_id to return to a pass. Pass its ID to preview. A sequence can still be selected upfront.",
+        "Inspect progress. For a listed multi-workflow, supply workflow to open another pass at any time (optional reason and stable request_id), or workflow_call_id to return to a pass. Pass its ID to preview. A sequence can still be selected upfront. Check dispatch_first for this pass whenever prerequisites change.",
         "invocation_id workflow? workflow_call_id? request_id? reason? sequence?",
     );
     add(
@@ -319,7 +319,7 @@ impl Server {
 }
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions("Only explicit commands. You are the lead. Use routes_open with your active model, preview, then start. No additional planner. Never delegate to your own model or alias. Ask directly for external folders and last-resort takeover.")
+        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions("Only explicit commands. You are the lead. Use routes_open with your active model, preview, then start. Unless preview_only, launch authorized independent workers before your own detailed analysis and work in parallel. No additional planner. Never delegate to your own model or alias. Ask directly for external folders and last-resort takeover.")
     }
     async fn list_tools(
         &self,
@@ -347,6 +347,9 @@ impl ServerHandler for Server {
     }
 }
 pub async fn serve(host: Option<String>, model: Option<String>) -> Result<()> {
+    if let Err(error) = ar_catalog::refresh_mcp_commands() {
+        eprintln!("Could not refresh Agent Routes commands: {error}");
+    }
     let service = Server {
         session: Mutex::new(Session::new(host.unwrap_or_else(|| "MCP".into()), model)),
         cwd: std::env::current_dir()?.canonicalize()?,

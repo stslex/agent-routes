@@ -100,6 +100,139 @@ impl Invocation {
         calls
     }
 
+    // A comparison can precede acceptance of a winner. Check for two usable
+    // patches from distinct slots (including retries), without returning their
+    // contents or choosing the inputs that the lead will send to a reviewer.
+    fn comparison_inputs(&self, origin: &str) -> Result<Vec<Input>> {
+        let db = Db::open()?;
+        let mut inputs = vec![];
+        // Preview waits for the original batch. An unrelated retry does not
+        // prevent the lead from selecting two already completed alternatives.
+        if db.status(None, origin)?["finished"] != true {
+            return Ok(inputs);
+        }
+        let mut participants = BTreeSet::new();
+        for (run, plan) in &self.attempts {
+            if plan.info["batch_id"] != origin {
+                continue;
+            }
+            let status = db.status(None, run)?;
+            if !status["decision"].is_null() {
+                continue;
+            }
+            for (i, row) in plan.rows.iter().enumerate() {
+                if result(&status, i + 1)
+                    .is_ok_and(|v| v["patch"].as_str().is_some_and(usable_material))
+                    && participants.insert(field(row, "participant_id")?)
+                {
+                    inputs.push(Input {
+                        run_id: run.clone(),
+                        worker: i + 1,
+                        source: "patch".into(),
+                    });
+                    if inputs.len() == 2 {
+                        return Ok(inputs);
+                    }
+                }
+            }
+        }
+        Ok(inputs)
+    }
+
+    // Priorities for the selected pass only. Use the same prerequisite checks
+    // as preview. Never resolve credentials, reserve calls or start a worker here.
+    pub(super) fn dispatch_first(
+        &self,
+        c: &Catalog,
+        command: &Graph,
+        selected_call: Option<&str>,
+    ) -> Result<Vec<Value>> {
+        let mut steps = vec![];
+        if self.preview_only
+            || model_key(&self.model).is_empty()
+            || command.calls.is_some_and(|n| self.spent >= n)
+        {
+            return Ok(steps);
+        }
+        let workflows = match selected_call {
+            Some(id) => std::slice::from_ref(&self.workflow_call(id)?.workflow),
+            None => self.sequence.as_slice(),
+        };
+        let mut optional = vec![];
+        for workflow in workflows {
+            if command.kind == "multi" && self.check_allowed(c, command, workflow).is_err() {
+                continue;
+            }
+            let graph = &c.workflows[workflow].graph;
+            if graph
+                .calls
+                .is_some_and(|n| self.workflow_calls_used(workflow) >= n as usize)
+            {
+                continue;
+            }
+            for node in &graph.nodes {
+                let execution = flow::execution(c, workflow, node);
+                if execution.lead || (node.phase == "review" && !node.independent) {
+                    continue;
+                }
+                let mut q = Request {
+                    workflow: workflow.clone(),
+                    workflow_call_id: selected_call.unwrap_or_default().into(),
+                    step: node.id.clone(),
+                    phase: node.phase.clone(),
+                    ..Default::default()
+                };
+                if self.current.contains_key(&q.key(&node.id)) {
+                    continue;
+                }
+                let mut authors = BTreeSet::new();
+                if node.phase == "review"
+                    && let Some(origin) = node
+                        .requires
+                        .iter()
+                        .map(|step| q.key(step))
+                        .filter(|key| self.resolved(key).is_none())
+                        .filter_map(|key| self.current.get(&key))
+                        .find(|id| self.attempts[*id].request.competing)
+                {
+                    q.inputs = self.comparison_inputs(origin)?;
+                    if q.inputs.len() < 2 {
+                        continue;
+                    }
+                    q.compare = true;
+                    authors = self.batch_authors(origin);
+                }
+                if self.selection(c, &q, false).is_err()
+                    || !flow::team(c, None, Some(node))?
+                        .into_iter()
+                        .any(|(p, route)| {
+                            self.candidate(c, p, route, &node.phase)
+                                && p.model
+                                    .as_deref()
+                                    .is_none_or(|m| !authors.contains(&model_key(m)))
+                                && providers::client_available(&c.targets[&p.integration])
+                        })
+                {
+                    continue;
+                }
+                let mut step = json!({"workflow":workflow,"step":node.id,"phase":node.phase});
+                if q.compare {
+                    step["compare"] = json!(true);
+                }
+                if let Some(id) = selected_call {
+                    step["workflow_call_id"] = json!(id);
+                }
+                if execution.skippable {
+                    optional.push(step);
+                } else {
+                    steps.push(step);
+                }
+            }
+        }
+        steps.extend(optional);
+        Ok(steps)
+    }
+
     pub(super) fn workflow(&mut self, c: &Catalog, v: &Value) -> Result<Value> {
         let actions = ["workflow", "workflow_call_id", "sequence"]
             .into_iter()
@@ -115,7 +248,7 @@ impl Invocation {
             "request_id and reason apply only to new workflow calls"
         );
         if actions == 0 {
-            return self.view(c);
+            return self.view(c, None);
         }
         let e = self.workflow_entry(c)?;
         ensure!(e.graph.kind == "multi", "expected a multi-workflow");
@@ -133,7 +266,7 @@ impl Invocation {
             }
             self.sequence = seq;
             self.previews.clear();
-            return self.view(c);
+            return self.view(c, None);
         }
 
         let mut added = false;
@@ -183,7 +316,7 @@ impl Invocation {
                 id
             }
         };
-        let mut out = match self.view(c) {
+        let mut out = match self.view(c, Some(&id)) {
             Ok(view) => view,
             Err(error) => {
                 if added {

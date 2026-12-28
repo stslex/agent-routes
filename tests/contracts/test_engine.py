@@ -198,6 +198,98 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.cli("migrate", "--restore")
         self.assertTrue(json.loads(self.file.read_text())["allow_all"])
 
+    @staticmethod
+    def before_dispatch(current):
+        return (
+            current[: current.index("Before your own detailed analysis")]
+            + current[current.index("Use routes_preview for each step.") :]
+        )
+
+    def test_auto_refresh_upgrades_only_intact_installed_commands(self):
+        self.cli("init")
+        folder = Path(self.env["HOME"]) / ".agents/skills/team"
+        command = folder / "SKILL.md"
+        policy = folder / "agents/openai.yaml"
+        current = command.read_text()
+        old = self.before_dispatch(current)
+        self.assertIn("dispatch_first", current)
+        manifest = self.file.parent / "backup-v1/manifest.json"
+        record = json.loads(manifest.read_text())
+        record[1]["team/SKILL.md"] = old
+        manifest.write_text(json.dumps(record))
+
+        def contents(*paths):
+            return [(p.stat().st_ino, p.stat().st_mtime_ns, p.read_bytes()) for p in paths]
+
+        original_policy = policy.read_bytes()
+        for start in [lambda: Peer(self), lambda: self.panel("load")]:
+            before = contents(self.file, manifest, policy)
+            command.write_text(old)
+            start()
+            self.assertEqual(command.read_text(), current)
+            upgraded = contents(command)
+            start()
+            self.assertEqual(contents(command), upgraded)
+            self.assertEqual(contents(self.file, manifest, policy), before)
+
+            custom = (
+                current[: current.index("Use the returned node flags")]
+                + current[current.index("For extra folders") :]
+            )
+            for text in [old + "My notes\n", custom]:
+                command.write_text(text)
+                edited = contents(command)
+                start()
+                self.assertEqual(contents(command), edited)
+            command.write_text(old)
+            policy.write_text("custom policy")
+            start()
+            self.assertEqual(command.read_text(), old)
+            self.assertEqual(policy.read_text(), "custom policy")
+            policy.write_bytes(original_policy)
+        Peer(self)
+        self.cli("migrate", "--restore")
+        self.assertFalse(command.exists())
+
+    def test_mcp_startup_does_not_install_migrate_or_recover_commands(self):
+        before = self.file.read_bytes()
+        skills = Path(self.env["HOME"]) / ".agents/skills"
+        Peer(self)
+        self.assertFalse(skills.exists())
+        self.assertEqual(self.file.read_bytes(), before)
+        self.file.unlink()
+        Peer(self)
+        self.assertFalse(self.file.exists())
+        self.assertFalse(skills.exists())
+        self.file.write_bytes(before)
+        self.cli("init")
+        journal = self.file.parent / ".migration.json"
+        journal.write_bytes((self.file.parent / "backup-v1/manifest.json").read_bytes())
+        command = skills / "team/SKILL.md"
+        command.unlink()
+        Peer(self)
+        self.assertTrue(journal.exists())
+        self.assertFalse(command.exists())
+        journal.unlink()
+        self.panel("load")
+        self.assertFalse(command.exists())
+        target = self.root / "file"
+        command.symlink_to(target)
+        Peer(self).call("list")
+        self.assertTrue(command.is_symlink())
+        self.assertEqual(target.read_text(), "before\n")
+
+    def test_panel_refresh_can_start_before_history_is_available(self):
+        self.cli("init")
+        command = Path(self.env["HOME"]) / ".agents/skills/team/SKILL.md"
+        current = command.read_text()
+        command.write_text(self.before_dispatch(current))
+        history = Path(self.env["XDG_STATE_HOME"]) / "agent-routes/v2/history.sqlite3"
+        history.mkdir(parents=True)
+        self.assertIn("value", self.panel("load"))
+        self.assertEqual(command.read_text(), current)
+        self.assertIn("error", self.panel("activity"))
+
     def test_panel_launch_preserves_legacy_files_until_explicit_save(self):
         before = self.file.read_bytes()
         manifest = self.file.parent / "backup-v1/manifest.json"
@@ -1680,6 +1772,110 @@ fi""",
         self.file.write_text(json.dumps(doc))
         return member["id"]
 
+    def review_workflows(self):
+        member = self.team_workflows()
+        doc = json.loads(self.file.read_text())
+        node = dict(phase="review", lead=True, outcome="Inspect", acceptance="Report")
+        for i, name in enumerate(["work", "personal"]):
+            flow = name + "-review"
+            nodes = [
+                dict(node, id="lead"),
+                dict(node, id="review", routes=["team"], project_with_diff=True),
+                dict(node, id="verify", phase="investigate", requires=["lead", "review"]),
+            ]
+            doc["workflows"][flow] = dict(
+                key=str(i + 7) * 32, graph=dict(kind="workflow", nodes=nodes)
+            )
+            doc["workflows"][name]["graph"]["workflows"].append(flow)
+        self.file.write_text(json.dumps(doc))
+        return member
+
+    def test_dispatch_first_follows_the_selected_pass_and_dependencies(self):
+        self.review_workflows()
+        doc = json.loads(self.file.read_text())
+        for name in ["work", "personal"]:
+            # Optional work is listed first in the editor. Required work gets priority.
+            nodes = doc["workflows"][name + "-develop"]["graph"]["nodes"]
+            nodes[1], nodes[2] = nodes[2], nodes[1]
+            review = doc["workflows"][name + "-review"]["graph"]["nodes"]
+            review.append(dict(review[1], id="follow-up", independent=False))
+        self.file.write_text(json.dumps(doc))
+        peer = Peer(self)
+        for name in ["work", "personal"]:
+            flow = name + "-review"
+            build = name + "-develop"
+            review = dict(workflow=flow, step="review", phase="review")
+            direct = peer.call("open", command_id=flow, goal="test", lead_model="other")
+            self.assertEqual(direct["dispatch_first"], [review])
+            self.assertIn("before your own detailed analysis", direct["execution_policy"].lower())
+            for args in [dict(lead_model="offline-test"), dict(lead_model="other", preview_only=True)]:
+                opened = peer.call("open", command_id=flow, goal="test", **args)
+                self.assertEqual(opened["dispatch_first"], [])
+
+            opened = peer.call("open", command_id=name, goal="test", lead_model="other")
+            self.assertEqual(opened["dispatch_first"], [])
+            inv = opened["invocation_id"]
+            fixed = peer.call("workflow", invocation_id=inv, sequence=[build, flow])
+            self.assertEqual(fixed["dispatch_first"], [])
+            dynamic = peer.call("workflow", invocation_id=inv, workflow=flow)
+            pass_id = dynamic["workflow_call_id"]
+            self.assertEqual(dynamic["dispatch_first"], [dict(review, workflow_call_id=pass_id)])
+            self.assertEqual(dynamic["calls_used"], 0)
+            self.assertEqual(dynamic["workflow_calls"][0]["runs"], [])
+            scope = dict(invocation_id=inv, workflow=build, step="scope", phase="investigate", lead=True)
+            run = self.dispatch(peer, scope, name)
+            self.assertEqual(peer.call("workflow", invocation_id=inv)["dispatch_first"], [])
+            peer.call("decide", run_id=run, action="accepted")
+            ready = peer.call("workflow", invocation_id=inv)["dispatch_first"]
+            self.assertEqual(ready, [
+                dict(workflow=build, step=step, phase="implement") for step in ["code", "tests"]
+            ])
+            resumed = peer.call("workflow", invocation_id=inv, workflow_call_id=pass_id)
+            self.assertEqual(resumed["dispatch_first"], dynamic["dispatch_first"])
+
+    def test_dispatch_first_requires_an_installed_client(self):
+        self.review_workflows()
+        self.env["PATH"] = self.env["HOME"]
+        peer = Peer(self)
+        args = dict(command_id="work-review", goal="test", lead_model="other")
+        client = Path(self.env["HOME"]) / "codex"
+        client.chmod(0o600)
+        self.assertEqual(peer.call("open", **args)["dispatch_first"], [])
+        client.chmod(0o700)
+        self.assertEqual(peer.call("open", **args)["dispatch_first"][0]["step"], "review")
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_independent_reviewer_starts_before_and_runs_with_lead(self):
+        member = self.review_workflows()
+        for name in ["work", "personal"]:
+            peer = Peer(self)
+            inv = peer.call("open", command_id=name, goal="test", lead_model="other")["invocation_id"]
+            view = peer.call("workflow", invocation_id=inv, workflow=name + "-review")
+            call = dict(invocation_id=inv, workflow_call_id=view["workflow_call_id"])
+            request = dict(
+                view["dispatch_first"][0],
+                invocation_id=inv,
+                assignments=[dict(participant_id=member, goal="local test wait")],
+            )
+            peer.call("preview", **request, error=True)
+            run = self.dispatch(peer, dict(request, full_snapshot=True, diff=True), "worker")
+            self.assertEqual(peer.call("workflow", **call)["dispatch_first"], [])
+            lead = dict(call, workflow=name + "-review", phase="review", step="lead", lead=True)
+            local = self.dispatch(peer, lead, "lead")
+            for _ in range(80):
+                if peer.call("status", run_id=run)["workers"][0]["state"] == "running":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(self.cli("bar")["running"], 2)
+            self.assertEqual(peer.call("status", run_id=local)["invocation_index"], 2)
+            peer.call("decide", run_id=local, action="accepted")
+            verify = dict(lead, phase="investigate", step="verify")
+            peer.call("preview", **verify, error=True)
+            self.assertEqual(self.wait_done(peer, run)["workers"][0]["state"], "completed")
+            peer.call("decide", run_id=run, action="accepted")
+            self.assertEqual(peer.call("workflow", **call)["dispatch_first"], [])
+            peer.call("preview", **verify)
+
     def test_managed_team_steps_require_delegation_or_approved_takeover(self):
         self.team_workflows()
         policies = self.panel("load")["value"]["team_policies"]
@@ -1881,7 +2077,9 @@ fi""",
     def test_comparison_takeover_precedes_winner_and_survives_retry_selection(self):
         _, base = self.replica(1)
         doc = json.loads(self.file.read_text())
-        doc["routes"]["team"]["participants"][2]["model"] = "arbiter"
+        members = doc["routes"]["team"]["participants"]
+        members[2]["model"] = "arbiter"
+        members.append(dict(members[0], id="d" * 32))
         node = dict(routes=["team"], outcome="Review", acceptance="Check")
         nodes = [
             dict(node, id="variants", phase="implement", host_paths=True),
@@ -1893,6 +2091,7 @@ fi""",
                 requires=["variants"],
                 reviews="variants",
             ),
+            dict(node, id="implicit", phase="review", requires=["variants"]),
         ]
         flow = "work-variants"
         doc["workflows"][flow] = dict(key="a" * 32, graph=dict(kind="workflow", nodes=nodes))
@@ -1902,6 +2101,7 @@ fi""",
         inv = peer.call("open", command_id="work", goal="test", lead_model="other")["invocation_id"]
         call = self.workflow_call(peer, inv, flow)
         authors = [dict(x, goal="local test wait", paths=["file"]) for x in base["assignments"][:2]]
+        authors.append(dict(participant_id=members[3]["id"], goal="local test wait", paths=["file"]))
         variants = dict(
             call,
             phase="implement",
@@ -1911,17 +2111,40 @@ fi""",
             assignments=authors,
         )
         run = self.dispatch(peer, variants, "variants")
+
+        def priorities():
+            return peer.call(
+                "workflow", invocation_id=inv, workflow_call_id=call["workflow_call_id"]
+            )["dispatch_first"]
+
+        self.assertEqual(priorities(), [])
         peer.call("cancel", run_id=run, worker=2)
+        peer.call("cancel", run_id=run, worker=3)
         self.wait_done(peer, run)
+        self.assertEqual(priorities(), [])
         retry = peer.call("retry_preview", run_id=run, worker=2)
         child = peer.call(
             "retry", invocation_id=inv, preview_id=retry["preview_id"], request_id="retry"
         )["run_id"]
         self.wait_done(peer, child)
         judge = dict(call, step="judge", phase="review")
+        choices = [
+            dict(workflow=flow, workflow_call_id=call["workflow_call_id"], step=step,
+                 phase="review", compare=True)
+            for step in ["judge", "implicit"]
+        ]
+        self.assertEqual(priorities(), choices)
         peer.call("authorize", **judge, purpose="untried reviewer", error=True)
         inputs = [dict(run_id=r, worker=1, source="patch") for r in [run, child]]
         reviewer = dict(base["assignments"][2], goal="fail")
+        third = peer.call("retry_preview", run_id=run, worker=3)
+        pending = peer.call(
+            "retry", invocation_id=inv, preview_id=third["preview_id"], request_id="third"
+        )["run_id"]
+        self.assertEqual(priorities(), choices)
+        peer.call("preview", invocation_id=inv, **choices[1], inputs=inputs, assignments=[reviewer])
+        peer.call("cancel", run_id=pending)
+        self.wait_done(peer, pending)
         compare = self.dispatch(
             peer, dict(judge, inputs=inputs, compare=True, assignments=[reviewer]), "judge"
         )
@@ -2226,14 +2449,18 @@ fi""",
         self.assertIn("workflow_call_id", current)
         self.assertIn("full_snapshot=true with diff=true", current)
         self.assertIn("skip_reason", current)
+        before_dispatch = self.before_dispatch(current)
         before_delegation = (
-            current[: current.index("Use the returned node flags")]
-            + current[current.index("For extra folders") :]
+            before_dispatch[: before_dispatch.index("Use the returned node flags")]
+            + before_dispatch[before_dispatch.index("For extra folders") :]
         )
         command.write_text(before_delegation)
         self.cli("sync")
         self.assertEqual(command.read_text(), current)
-        previous = current[: current.index("For an authorized project-wide")] + current[current.index("Inspect recipients, accounts and scope.") :]
+        previous = (
+            before_delegation[: before_delegation.index("For an authorized project-wide")]
+            + before_delegation[before_delegation.index("Inspect recipients, accounts and scope.") :]
+        )
         command.write_text(previous)
         self.cli("sync")
         self.assertEqual(command.read_text(), current)

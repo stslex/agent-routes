@@ -34,6 +34,9 @@ pub struct Input {
     pub worker: usize,
     pub source: String,
 }
+fn usable_material(content: &str) -> bool {
+    !content.is_empty() && content.len() <= 16 * 1024 * 1024
+}
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Request {
@@ -258,7 +261,7 @@ impl Session {
             takeovers: vec![],
             spent: 0,
         };
-        let out = inv.view(c)?;
+        let out = inv.view(c, None)?;
         self.invocations.insert(id.0, inv);
         Ok(out)
     }
@@ -492,7 +495,7 @@ pub fn result(status: &Value, n: usize) -> Result<Value> {
     read(&job(field(status, "run_id")?, n)?.join("result.json"))
 }
 impl Invocation {
-    fn view(&self, c: &Catalog) -> Result<Value> {
+    fn view(&self, c: &Catalog, selected_call: Option<&str>) -> Result<Value> {
         let mut out = json!({"invocation_id":self.id,"command_id":self.command,"lead_model":self.model,"preview_only":self.preview_only,"sequence":self.sequence,"workspace":self.scopes["here"].0["path"],"accepted":self.accepted,"calls_used":self.spent});
         let skipped: Map<_> = self
             .current
@@ -517,8 +520,9 @@ impl Invocation {
             let e = self.workflow_entry(c)?;
             if flow::team_policy(c, flow::entry(c, &self.command)?.0).is_some() {
                 out["execution_policy"] = json!(
-                    "Delegate team work. The returned lead and skippable flags override older workflow descriptions. A takeover requires one-time approval via routes_authorize. A skip needs a reason and supplies no result. Close every in-chat step with routes_decide."
+                    "Delegate team work. Before your own detailed analysis, preview applicable steps in dispatch_first. Check scope, recipient, permissions and budget, then start approved workers immediately unless preview_only. Work in parallel without waiting for their results. The returned lead and skippable flags override older workflow descriptions. A takeover requires one-time approval via routes_authorize. A skip needs a reason and supplies no result. Close every in-chat step with routes_decide."
                 );
+                out["dispatch_first"] = json!(self.dispatch_first(c, &e.graph, selected_call)?);
             }
             out["kind"] = json!(e.graph.kind);
             out["workflows"] = json!(e.graph.workflows.iter()
@@ -769,6 +773,18 @@ impl Invocation {
             .count()
     }
 
+    fn candidate(&self, c: &Catalog, p: &Participant, route: Option<&str>, phase: &str) -> bool {
+        (p.phases.is_empty() || p.phases.iter().any(|allowed| allowed == phase))
+            && p.model
+                .as_ref()
+                .is_none_or(|m| model_key(m) != model_key(&self.model))
+            && route.is_none_or(|k| {
+                c.routes[k]
+                    .calls
+                    .is_none_or(|limit| self.route_calls_used(k) < limit as usize)
+            })
+    }
+
     // Local discovery may still succeed after a provider failed to produce a
     // result. Only the latest attempt per participant, account and model in
     // this pass counts. A successful retry or changed prerequisite resets it.
@@ -816,6 +832,14 @@ impl Invocation {
         Ok(failed)
     }
 
+    fn batch_authors(&self, origin: &str) -> BTreeSet<String> {
+        self.attempts[origin]
+            .rows
+            .iter()
+            .map(|row| model_key(row["recipient"]["model"].as_str().unwrap_or_default()))
+            .collect()
+    }
+
     pub fn takeover_stamp(&self, c: &Catalog, q: &Request) -> Result<String> {
         let (node, dependencies) = self.selection(c, q, true)?;
         ensure!(
@@ -826,12 +850,9 @@ impl Invocation {
         let authors: BTreeSet<_> = node
             .and_then(|n| n.reviews.as_ref())
             .and_then(|id| self.current.get(&q.key(id)))
-            .map(|run| &self.attempts[run])
-            .filter(|plan| plan.request.competing)
-            .into_iter()
-            .flat_map(|plan| &plan.rows)
-            .map(|row| model_key(row["recipient"]["model"].as_str().unwrap_or_default()))
-            .collect();
+            .filter(|run| self.attempts[*run].request.competing)
+            .map(|run| self.batch_authors(run))
+            .unwrap_or_default();
         // A locally discoverable model is no replacement if this invocation
         // has no calls left. The user must still approve the takeover.
         if node.is_some()
@@ -849,24 +870,12 @@ impl Invocation {
         }
         let rows = flow::team(c, node.is_none().then_some(self.command.as_str()), node)?;
         for (p, route) in rows {
-            if let Some(route) = route
-                && c.routes[route]
-                    .calls
-                    .is_some_and(|n| self.route_calls_used(route) >= n as usize)
-            {
+            if !self.candidate(c, p, route, &q.phase) {
                 continue;
             }
             let Some(t) = c.targets.get(&p.integration) else {
                 continue;
             };
-            if !p.phases.is_empty() && !p.phases.contains(&q.phase) {
-                continue;
-            }
-            if let Some(m) = &p.model
-                && model_key(m) == model_key(&self.model)
-            {
-                continue;
-            }
             let opts = providers::models(t);
             let mut models = vec![];
             if let Some(m) = &p.model {
@@ -1079,7 +1088,7 @@ impl Invocation {
             let data = result(&status, input.worker)?;
             let content = data[&input.source]
                 .as_str()
-                .filter(|s| !s.is_empty() && s.len() <= 16 * 1024 * 1024)
+                .filter(|s| usable_material(s))
                 .context("missing or oversized input")?;
             materials.push(json!({"source":input,"content":content}));
         }

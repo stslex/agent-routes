@@ -106,6 +106,10 @@ pub fn read(path: &Path) -> Result<Value> {
     serde_json::from_reader(std::io::BufReader::new(file)).context("invalid document")
 }
 pub fn atomic(path: &Path, data: &[u8]) -> Result<()> {
+    atomic_checked(path, data, || Ok(()))
+}
+/// Revalidate an optimistic edit after staging and syncing the replacement.
+pub fn atomic_checked(path: &Path, data: &[u8], check: impl FnOnce() -> Result<()>) -> Result<()> {
     let parent = path.parent().context("missing parent")?;
     private(parent)?;
     ensure!(!path.is_symlink(), "symlink refused");
@@ -118,6 +122,7 @@ pub fn atomic(path: &Path, data: &[u8]) -> Result<()> {
     let res = (|| -> Result<()> {
         f.write_all(data)?;
         f.sync_all()?;
+        check()?;
         fs::rename(&temp, path)?;
         fs::File::open(parent)?.sync_all()?;
         Ok(())
@@ -127,6 +132,24 @@ pub fn atomic(path: &Path, data: &[u8]) -> Result<()> {
     }
     res
 }
+
+#[test]
+fn guarded_write_preserves_edits_during_staging() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("SKILL.md");
+    fs::write(&path, "original")?;
+    let result = atomic_checked(&path, b"upgrade", || {
+        assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+        fs::write(&path, "user edit")?;
+        ensure!(fs::read_to_string(&path)? == "original", "changed");
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(&path)?, "user edit");
+    assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+    Ok(())
+}
+
 pub fn save(path: &Path, value: impl Serialize) -> Result<()> {
     atomic(path, &serde_json::to_vec_pretty(&value)?)
 }

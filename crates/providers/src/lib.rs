@@ -63,6 +63,9 @@ fn login() -> Result<Value> {
 fn binary(t: &Integration) -> &str {
     if t.kind == "zai" { "opencode" } else { &t.kind }
 }
+pub fn client_available(t: &Integration) -> bool {
+    which(binary(t)).is_ok()
+}
 fn executable(t: &Integration) -> Result<PathBuf> {
     let path = which(binary(t))?.canonicalize()?;
     if t.kind == "agy" {
@@ -137,7 +140,7 @@ pub fn models(t: &Integration) -> Value {
         }
     }
     json!({"models":names,"levels":levels(t),"model_levels":model_levels,
-        "available":which(binary(t)).is_ok()})
+        "available":client_available(t)})
 }
 
 pub enum ModelRequest {

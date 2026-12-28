@@ -138,7 +138,8 @@ fn apply_edit(
 }
 pub async fn handle(req: &Value) -> Result<Value> {
     ensure!(req["version"] == 2, "desktop protocol v2 required");
-    let db = Db::open()?;
+    // Loading the catalog and refreshing commands must work independently of
+    // history, including when another process is initializing the database.
     match field(req, "action")? {
         "load" => {
             let (catalog, pending) = catalog::open_panel()?;
@@ -216,21 +217,21 @@ pub async fn handle(req: &Value) -> Result<Value> {
             ar_insights::analytics_details(bound("since")?, bound("until")?)
         }
         "analytics" => ar_insights::analytics(),
-        "events" if req["latest"] == true => db.latest_events(field(req, "run_id")?),
-        "events" => db.events(field(req, "run_id")?, req["after"].as_i64().unwrap_or(0)),
+        "events" if req["latest"] == true => Db::open()?.latest_events(field(req, "run_id")?),
+        "events" => Db::open()?.events(field(req, "run_id")?, req["after"].as_i64().unwrap_or(0)),
         "inspect" => ar_insights::result(
             field(req, "run_id")?,
             req["worker"].as_u64().context("missing worker")? as usize,
         ),
-        "stop" => db.cancel(
+        "stop" => Db::open()?.cancel(
             None,
             field(req, "run_id")?,
             req["worker"].as_u64().map(|n| n as usize),
         ),
-        "delivery" => ar_insights::delivery(&db, field(req, "run_id")?),
+        "delivery" => ar_insights::delivery(&Db::open()?, field(req, "run_id")?),
         "finding" => {
             ar_insights::mark_finding(
-                &db,
+                &Db::open()?,
                 field(req, "run_id")?,
                 field(req, "key")?,
                 field(req, "decision")?,

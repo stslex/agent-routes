@@ -9,7 +9,7 @@ use std::{
 pub mod archive;
 mod commands;
 pub mod hosts;
-pub use commands::{preview, restore, sync};
+pub use commands::{preview, refresh_mcp_commands, restore, sync};
 fn cfg() -> PathBuf {
     config().join("config.json")
 }
@@ -581,7 +581,10 @@ fn initialize(migrate: bool) -> Result<(Catalog, bool)> {
     commands::recover()?;
     let (c, source) = snapshot()?;
     match source {
-        Source::Current => Ok((c, false)),
+        Source::Current => {
+            commands::refresh_installed(&c);
+            Ok((c, false))
+        }
         Source::Legacy if !migrate => Ok((commands::planned(&c)?, true)),
         _ => Ok((commands::write(&c, &c)?, false)),
     }

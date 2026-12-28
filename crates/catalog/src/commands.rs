@@ -1,6 +1,17 @@
 use super::*;
 use std::{io::Read, os::unix::fs::OpenOptionsExt};
 const POLICY: &str = "policy:\n  allow_implicit_invocation: false\n";
+const DISPATCH: &str =
+    "Before your own detailed analysis, preview independent team steps as soon as
+their dependencies are met. Check dispatch_first when present. Prepare only
+the inputs needed to dispatch. Use the invocation folder and Git base when
+they match the authorized review exactly. Request required access immediately.
+Verify scope, recipient, permissions and budget. Prioritize required steps.
+Unless preview_only, call routes_start promptly and do your own work in
+parallel without waiting for reports.
+Recheck newly available steps after each decision. Keep other independent work
+moving while a permission or input is pending.
+";
 const EXECUTION: &str =
     "Use the returned node flags even if older descriptions suggest working alone.
 For lead=false delegate with assignments. Never perform that work yourself
@@ -55,7 +66,7 @@ Open routes_open with command_id="{name}", goal and your active lead_model. Hono
 Do not start a second planner or make a model call for routing.
 Select only eligible participants in this command by participant_id. Fill only unset
 fields. Never delegate to your own model or its aliases. {SELECTION}
-Use routes_preview for each step. Supply focused files, diff or filtered full_snapshot,
+{DISPATCH}Use routes_preview for each step. Supply focused files, diff or filtered full_snapshot,
 selected prior inputs, concrete tasks and writable paths. Keep independent reviews neutral.
 {PROJECT_SCOPE}Inspect recipients, accounts and scope. For normal steps use routes_start with preview_id
 and a stable request_id. Refresh stale previews. Do explicit lead steps here.
@@ -71,16 +82,16 @@ unless instructed.
     )
 }
 fn generated_command(text: &str, k: &str) -> bool {
-    let current = command(k);
-    [current.as_str(), &current.replacen(EXECUTION, "", 1)]
-        .iter()
-        .any(|version| {
-            [*version, &version.replacen(PROJECT_SCOPE, "", 1)]
-                .iter()
-                .any(|template| {
-                    text == *template || text == template.replacen(SELECTION, ORIGINAL_SELECTION, 1)
-                })
-        })
+    // Walk the actual v2 releases backwards. Removing an arbitrary section
+    // from a newer template is a user edit, even if the rest still matches.
+    let mut expected = command(k);
+    for block in [DISPATCH, EXECUTION, PROJECT_SCOPE] {
+        if text == expected {
+            return true;
+        }
+        expected = expected.replacen(block, "", 1);
+    }
+    text == expected || text == expected.replacen(SELECTION, ORIGINAL_SELECTION, 1)
 }
 fn owned(text: &str, k: &str, old: &Value) -> bool {
     // Upgrade only exact generated v2 commands. Preserve all user edits.
@@ -256,6 +267,61 @@ pub fn sync() -> Result<Catalog> {
     validate(&c)?;
     write(&c, &c)
 }
+
+/// MCP can be the first process after an update. Leave installation, legacy
+/// migration and interrupted catalog transactions to the panel or explicit CLI.
+pub fn refresh_mcp_commands() -> Result<()> {
+    if !cfg().is_file() {
+        return Ok(());
+    }
+    let _guard = lock(&config().join(".catalog.lock"))?;
+    if !journal().try_exists()?
+        && let (c, Source::Current) = snapshot()?
+    {
+        refresh_installed(&c);
+    }
+    Ok(())
+}
+
+// Called under the catalog lock. On startup update only intact, installed v2
+// commands. Each file can be upgraded independently and retried on next launch.
+// Comparing the template also handles builds with the same package version.
+pub(super) fn refresh_installed(c: &Catalog) {
+    for name in desired(c) {
+        if let Err(error) = refresh_command(&name) {
+            eprintln!("Could not refresh ${name}: {error}");
+        }
+    }
+}
+
+fn refresh_command(name: &str) -> Result<()> {
+    let file = destination(&format!("{name}/SKILL.md"))?;
+    let policy = destination(&format!("{name}/agents/openai.yaml"))?;
+    let current = command(name);
+    // Avoid reading large custom files at startup.
+    if !file.try_exists()?
+        || !policy.try_exists()?
+        || file.metadata()?.len() > 64 * 1024
+        || policy.metadata()?.len() != POLICY.len() as u64
+    {
+        return Ok(());
+    }
+    let text = managed_text(&file)?;
+    if text != current && generated_command(&text, name) && managed_text(&policy)? == POLICY {
+        // The catalog lock serializes our processes, but an editor can save
+        // either file while the new template is being staged.
+        atomic_checked(&file, current.as_bytes(), || {
+            ensure!(
+                managed_text(&destination(&format!("{name}/agents/openai.yaml"))?)? == POLICY
+                    && managed_text(&destination(&format!("{name}/SKILL.md"))?)? == text,
+                "command edited during refresh"
+            );
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 fn plan(c: &Catalog, previous: &Catalog, first: bool) -> Result<(Catalog, Backup)> {
     let mut c = c.clone();
     let active = desired(&c);
