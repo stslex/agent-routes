@@ -74,20 +74,24 @@ impl ServerHandler for Files {
     ) -> Result<ListToolsResult, rmcp::ErrorData> {
         let offset = json!({"type":"integer","minimum":0});
         let string = json!({"type":"string"});
-        let build = |name, description, props, required| {
-            Tool::new(name, description, json!({
-            "type":"object","properties":props,"required":required,"additionalProperties":false
-        }).as_object().unwrap().clone())
+        let build = |name, effect: Effect, description, props, required| {
+            let schema = json!({
+                "type":"object","properties":props,"required":required,"additionalProperties":false
+            });
+            Tool::new(name, description, schema.as_object().unwrap().clone())
+                .with_annotations(effect.annotations())
         };
         let mut tools = vec![
             build(
                 "list_files",
+                Effect::Read,
                 "List a directory, 500 names per page.",
                 json!({"directory":string,"offset":offset}),
                 json!([]),
             ),
             build(
                 "read_file",
+                Effect::Read,
                 "Read 32000 characters from a file or .agent-routes.diff.",
                 json!({"path":string,"offset":offset}),
                 json!(["path"]),
@@ -96,6 +100,7 @@ impl ServerHandler for Files {
         if !self.writes.is_empty() {
             tools.push(build(
                 "write_file",
+                Effect::Update,
                 "Replace UTF-8 text in an allowed patch path.",
                 json!({"path":string,"content":string}),
                 json!(["path", "content"]),

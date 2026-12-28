@@ -53,6 +53,8 @@ The following objects are MCP `tools/call` parameters. Replace the sample IDs wi
 {"name":"routes_open","arguments":{"command_id":"team","goal":"Investigate the flaky test","lead_model":"my-active-model"}}
 ~~~
 
+`routes_open` creates a local session and `routes_workflow` selects or inspects a workflow. Neither starts a worker. Previews calculate the selected snapshot locally. A preview or takeover request can trigger a network check of a client account. Only `routes_start` and `routes_retry` can dispatch a worker and share the selected material with its provider. The MCP client applies its own approval policy at each step.
+
 Use `preview_only: true` at open to prohibit dispatch. Inspect `participants`, `graphs` or the allowed `workflows` for a [multi-workflow](#switching-workflows-during-a-task).
 
 For a route, request an investigation as follows. Omit the model or effort when fixed by the assignment.
@@ -66,6 +68,8 @@ For a workflow include `workflow` and `step`. Preview each ready step independen
 For project-wide review or planning, set both `full_snapshot: true` and `diff: true` in the preview and omit `files`. Workers can explore the filtered project and read `.agent-routes.diff` against the requested base (default `HEAD`). **Require project and full diff** in a workflow step's Files section sets `project_with_diff`. It requires this explicit selection for delegated runs and cannot be combined with a read-path list. Review and investigation are read-only. Check that sharing this scope with the selected provider is authorized before starting. The preview computes local hashes and counts. Starting the worker makes that material available to it.
 
 For Git snapshots, use a self-contained checkout owned by the account running Agent Routes. The same account must own the `.git` file or directory and any linked worktree's Git and common directories. A `safe.directory` exception does not override this check.
+
+For project permissions, snapshots and diffs, Agent Routes looks for the nearest checkout. It skips an empty `.git` directory owned by the current user without changing it. Invalid Git metadata, symlinks and unreadable directories stop discovery. A nested checkout has its own root.
 
 ~~~json
 {"name":"routes_start","arguments":{"invocation_id":"INV","preview_id":"PREVIEW","request_id":"unique-stable-key"}}

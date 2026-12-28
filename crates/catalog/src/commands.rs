@@ -1,6 +1,13 @@
 use super::*;
 use std::{io::Read, os::unix::fs::OpenOptionsExt};
 const POLICY: &str = "policy:\n  allow_implicit_invocation: false\n";
+const LOCAL_SESSION: &str =
+    "Keep the goal brief. routes_open and routes_workflow only set up the local session.
+They do not start a worker or send the goal or project to a provider.
+Previews check accounts and selected inputs before dispatch. Only routes_start
+and routes_retry can send worker tasks and selected material to providers.
+Check the recipient and material against host approval before either launch.
+";
 const ACCESS: &str = "Check project_access first. For saved permissions matching every recipient,
 model and requested material, pass the listed scope_id to routes_preview and
 use paths relative to that project. No extra Agent Routes folder approval
@@ -73,7 +80,7 @@ Open routes_open with command_id="{name}", goal and your active lead_model. Hono
 Do not start a second planner or make a model call for routing.
 Select only eligible participants in this command by participant_id. Fill only unset
 fields. Never delegate to your own model or its aliases. {SELECTION}
-{ACCESS}{DISPATCH}Use routes_preview for each step. Supply focused files, diff or filtered full_snapshot,
+{LOCAL_SESSION}{ACCESS}{DISPATCH}Use routes_preview for each step. Supply focused files, diff or filtered full_snapshot,
 selected prior inputs, concrete tasks and writable paths. Keep independent reviews neutral.
 {PROJECT_SCOPE}Inspect recipients, accounts and scope. For normal steps use routes_start with preview_id
 and a stable request_id. Refresh stale previews. Do explicit lead steps here.
@@ -92,7 +99,7 @@ fn generated_command(text: &str, k: &str) -> bool {
     // Walk the actual v2 releases backwards. Removing an arbitrary section
     // from a newer template is a user edit, even if the rest still matches.
     let mut expected = command(k);
-    for block in [ACCESS, DISPATCH, EXECUTION, PROJECT_SCOPE] {
+    for block in [LOCAL_SESSION, ACCESS, DISPATCH, EXECUTION, PROJECT_SCOPE] {
         if text == expected {
             return true;
         }

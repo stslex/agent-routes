@@ -121,6 +121,11 @@ impl Checkout {
                 "Git checkout owned by another user"
             );
             let dir = if m.is_dir() {
+                // An empty placeholder is not a repository. Like Git, keep
+                // looking upwards, but never skip unreadable or partial stores.
+                if fs::read_dir(&marker)?.next().transpose()?.is_none() {
+                    continue;
+                }
                 marker.clone()
             } else {
                 let gitfile = pointer(tree, ".git")?;
@@ -194,6 +199,36 @@ impl Checkout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_empty_owned_git_directories_are_transparent() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let tree = temp.path().canonicalize()?;
+        git(&tree, &["init", "--quiet", "--template="])?;
+        let nested = tree.join("module");
+        let marker = nested.join(".git");
+        let child = nested.join("src");
+        fs::create_dir_all(&marker)?;
+        fs::create_dir_all(child.join(".git"))?;
+        assert_eq!(Checkout::find(&child)?.unwrap().tree, tree);
+        assert!(Checkout::find_owned(&child, tree.metadata()?.uid().wrapping_add(1)).is_err());
+        assert!(fs::read_dir(&marker)?.next().is_none());
+
+        fs::write(marker.join("config"), "")?;
+        assert!(Checkout::find(&child).is_err());
+        fs::remove_file(marker.join("config"))?;
+        fs::remove_dir(&marker)?;
+        fs::write(&marker, "broken gitfile")?;
+        assert!(Checkout::find(&child).is_err());
+        fs::remove_file(&marker)?;
+        std::os::unix::fs::symlink(child.join(".git"), &marker)?;
+        assert!(Checkout::find(&child).is_err());
+        fs::remove_file(&marker)?;
+
+        git(&nested, &["init", "--quiet", "--template="])?;
+        assert_eq!(Checkout::find(&child)?.unwrap().tree, nested);
+        Ok(())
+    }
 
     #[test]
     fn ownership_is_required_for_the_checkout_and_each_git_directory() -> Result<()> {

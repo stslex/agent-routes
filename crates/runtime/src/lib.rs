@@ -274,6 +274,31 @@ impl Session {
             .context("unknown invocation")
     }
     pub fn call(&mut self, name: &str, v: Value) -> Result<Value> {
+        // Local catalog queries must not initialize history or reconcile jobs.
+        match name {
+            "routes_list" | "routes_capabilities" => {
+                let c = catalog::load()?;
+                return Ok(
+                    json!({"version":2,"commands":flow::list(&c),"history":"connection","client":self.host,"explicit":true}),
+                );
+            }
+            "routes_diagnose" => {
+                let c = catalog::load()?;
+                return Ok(providers::models(
+                    c.targets
+                        .get(field(&v, "integration")?)
+                        .context("unknown integration")?,
+                ));
+            }
+            "routes_check_plan" => {
+                flow::check(
+                    &catalog::load()?,
+                    &serde_json::from_value(v["graph"].clone())?,
+                )?;
+                return Ok(json!({"valid":true}));
+            }
+            _ => {}
+        }
         let mut db = Db::open()?;
         db.reconcile()?;
         let owner = self.owner.clone();
@@ -352,18 +377,6 @@ impl Session {
         }
         let c = catalog::load()?;
         match name {
-            "routes_list" | "routes_capabilities" => Ok(
-                json!({"version":2,"commands":flow::list(&c),"history":"connection","client":host,"explicit":true}),
-            ),
-            "routes_diagnose" => Ok(providers::models(
-                c.targets
-                    .get(field(&v, "integration")?)
-                    .context("unknown integration")?,
-            )),
-            "routes_check_plan" => {
-                flow::check(&c, &serde_json::from_value(v["graph"].clone())?)?;
-                Ok(json!({"valid":true}))
-            }
             "routes_workflow" => self.invocation(&v)?.workflow(&c, &v),
             "routes_preview" => {
                 let inv = self.invocation(&v)?;

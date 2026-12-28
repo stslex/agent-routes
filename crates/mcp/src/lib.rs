@@ -14,9 +14,37 @@ struct Server {
     session: Mutex<Session>,
     cwd: PathBuf,
 }
+
+// Require a classification at registration. A local operation can still
+// change session state, request consent, or cancel a running job.
+#[derive(Clone, Copy)]
+enum Effect {
+    Read,
+    Prepare,
+    AccountCheck,
+    Update,
+    Dispatch,
+}
+
+impl Effect {
+    fn annotations(self) -> ToolAnnotations {
+        let hints = ToolAnnotations::new()
+            // Login-status probes can use a network-enabled client, even
+            // though only dispatch can forward worker inputs to a provider.
+            .open_world(matches!(self, Self::AccountCheck | Self::Dispatch))
+            .read_only(matches!(self, Self::Read));
+        match self {
+            Self::Read => hints,
+            Self::Prepare | Self::AccountCheck => hints.destructive(false).idempotent(false),
+            Self::Update | Self::Dispatch => hints.destructive(true).idempotent(false),
+        }
+    }
+}
+
 fn tools() -> Vec<Tool> {
+    use Effect::*;
     let mut out = vec![];
-    let mut add = |name: &'static str, description: &'static str, fields: &str| {
+    let mut add = |name: &'static str, effect: Effect, description: &'static str, fields: &str| {
         let mut schema =
             json!({"type":"object","properties":{},"required":[],"additionalProperties":false});
         for f in fields.split_whitespace() {
@@ -44,86 +72,111 @@ fn tools() -> Vec<Tool> {
                 schema["required"].as_array_mut().unwrap().push(json!(k));
             }
         }
-        out.push(Tool::new(
-            name,
-            description,
-            schema.as_object().unwrap().clone(),
-        ));
+        out.push(
+            Tool::new(name, description, schema.as_object().unwrap().clone())
+                .with_annotations(effect.annotations()),
+        );
     };
-    add("routes_list", "List explicit commands.", "");
+    add(
+        "routes_list",
+        Read,
+        "List commands in the local catalog.",
+        "",
+    );
     add(
         "routes_capabilities",
+        Read,
         "Local client and command availability.",
         "command_id?",
     );
     add(
         "routes_open",
-        "Open a user-selected command in this invocation folder. Report the exact active model. Check project_access for saved permissions and dispatch_first for team steps to preview before your own detailed analysis.",
+        Prepare,
+        "Create a local in-memory session for the selected command. Resolve the invocation folder and read catalog, Git root and saved permissions. No worker starts, no project snapshot is taken and no task or files are sent to a provider. Supply the active lead_model and a short goal. Check project_access and dispatch_first.",
         "command_id goal lead_model? preview_only?",
     );
     add(
         "routes_workflow",
-        "Inspect progress. For a listed multi-workflow, supply workflow to open another pass at any time (optional reason and stable request_id), or workflow_call_id to return to a pass. Pass its ID to preview. A sequence can still be selected upfront. Check dispatch_first for this pass whenever prerequisites change.",
+        Update,
+        "Inspect or select workflows in the local session. No worker starts and no data goes to a provider. Supply workflow to open a pass (optional reason and stable request_id) or workflow_call_id to return to one. Pass its ID to preview. Setting a sequence replaces prior choices and clears previews. Check dispatch_first as prerequisites change.",
         "invocation_id workflow? workflow_call_id? request_id? reason? sequence?",
     );
     add(
         "routes_authorize",
-        "Directly ask the user to approve an additional folder without matching project_access or a last-resort takeover.",
+        AccountCheck,
+        "Ask the user directly for additional folder access or a last-resort takeover. A takeover can check client accounts over the network. Approval changes this local session only. Does not dispatch a worker.",
         "invocation_id purpose folder? patch? workflow? workflow_call_id? step? phase?",
     );
     add(
         "routes_preview",
-        "Prepare one step locally. For matching saved project_access, pass its scope_id and project-relative paths. Check the verified recipient before starting. Use assignments for team steps. Use lead=true only on an explicit lead node or with one-time takeover approval. Only for a skippable branch with no applicable work, send skip_reason alone with the step identifiers. For a dynamic pass include workflow and workflow_call_id. Select accepted inputs explicitly. For authorized project-wide review or planning use full_snapshot=true and diff=true together, omit files, and optionally set base (default HEAD). No worker receives data until routes_start.",
+        AccountCheck,
+        "Prepare and cache a local preview of selected files, Git diff and prior inputs. Client account checks may use the network. No worker receives data until routes_start. For matching project_access pass scope_id and project-relative paths. Check the verified recipient before starting. Use assignments for team steps. Use lead=true only on an explicit lead node or with one-time takeover approval. Only for a skippable branch with no applicable work, send skip_reason alone with the step identifiers. For a dynamic pass include workflow and workflow_call_id. Select accepted inputs explicitly. For authorized project-wide review or planning use full_snapshot=true and diff=true together, omit files, and optionally set base (default HEAD).",
         "invocation_id phase assignments? lead? skip_reason? workflow? workflow_call_id? workflow_reason? step? scope_id? files? diff? base? full_snapshot? inputs? competing? compare? parallelism?",
     );
     add(
         "routes_start",
+        Dispatch,
         "Start the exact preview. Delegated workers can send the selected files, diff and inputs to their model providers. Verify the destination and authorized scope first. Lead steps run until routes_decide. A skip is final at start. Reuse request_id only for the identical call.",
         "invocation_id preview_id request_id",
     );
+    // History queries reconcile interrupted jobs and may update the journal.
     add(
         "routes_status",
-        "Read this connection's run status.",
+        Update,
+        "Refresh interrupted jobs in local history and read this connection's run status.",
         "run_id? limit?",
     );
     add(
         "routes_events",
-        "Read worker events from cursor.",
+        Update,
+        "Refresh interrupted jobs in local history and read worker events from cursor.",
         "run_id after?",
     );
     add(
         "routes_result",
-        "Read a completed attempt and its isolated patch.",
+        Update,
+        "Refresh interrupted jobs in local history and read a completed result and its isolated patch.",
         "run_id worker",
     );
     add(
         "routes_cancel",
-        "Stop one worker or the run.",
+        Update,
+        "Cancel a local worker or run. This cannot recall data already sent.",
         "run_id worker?",
     );
     add(
         "routes_decide",
-        "Finish in-chat lead work or record a decision after integration. Pick a worker for competing patches.",
+        Update,
+        "Finish in-chat lead work or record a decision in local history after integration. Pick a worker for competing patches.",
         "run_id action worker? report?",
     );
     add(
         "routes_retry_preview",
-        "Preview a new attempt of one worker. Check possible previous charges.",
+        AccountCheck,
+        "Recheck the original inputs and cache a retry preview locally. Client account checks may use the network. No worker receives data until routes_retry. Check possible previous charges.",
         "run_id worker",
     );
     add(
         "routes_retry",
-        "Dispatch the reviewed retry with a new request ID.",
+        Dispatch,
+        "Dispatch the reviewed retry with a new request ID. This can resend task text and selected project data to the worker's provider and incur charges.",
         "invocation_id preview_id request_id",
     );
-    add("routes_check_plan", "Validate graph offline.", "graph");
+    add(
+        "routes_check_plan",
+        Read,
+        "Validate graph offline.",
+        "graph",
+    );
     add(
         "routes_delivery",
-        "Read the run and its local checks.",
+        Update,
+        "Refresh interrupted jobs in local history and read the run and its checks.",
         "run_id",
     );
     add(
         "routes_diagnose",
+        Read,
         "Read cached model information.",
         "integration",
     );
@@ -319,7 +372,7 @@ impl Server {
 }
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions("Only explicit commands. You are the lead. Use routes_open with your active model, preview, then start. Unless preview_only, launch authorized independent workers before your own detailed analysis and work in parallel. No additional planner. Never delegate to your own model or alias. Use matching project_access scope_id when available. Ask directly for other external folders and last-resort takeover. Respect host policy.")
+        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions("Only explicit commands. You are the lead. Open a local session with routes_open and your active model. Workflow selection and previews do not dispatch workers. Only routes_start and routes_retry can send selected task and project material to worker providers. Check recipient, scope and host approval before dispatch. Unless preview_only, launch authorized independent workers before your own detailed analysis and work in parallel. No additional planner. Never delegate to your own model or alias. Use matching project_access scope_id when available. Ask directly for other external folders and last-resort takeover. Respect host policy.")
     }
     async fn list_tools(
         &self,

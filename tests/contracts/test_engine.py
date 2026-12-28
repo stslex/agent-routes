@@ -198,10 +198,63 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.cli("migrate", "--restore")
         self.assertTrue(json.loads(self.file.read_text())["allow_all"])
 
+    def test_mcp_local_tools_and_dispatch_boundaries(self):
+        doc, member = self.custom_access_catalog()
+        peer = Peer(self, False)
+        tools = {t["name"]: t for t in peer.request("tools/list", {})["tools"]}
+        launches = {"routes_start", "routes_retry"}
+        account_checks = {"routes_preview", "routes_retry_preview", "routes_authorize"}
+        external = launches | account_checks
+        self.assertEqual(
+            {name for name, tool in tools.items() if tool["annotations"]["openWorldHint"]}, external
+        )
+        for name in ("routes_list", "routes_capabilities", "routes_check_plan", "routes_diagnose"):
+            self.assertTrue(tools[name]["annotations"]["readOnlyHint"])
+        history_tools = {"routes_status", "routes_events", "routes_result", "routes_delivery"}
+        for name in (
+            history_tools | external | {"routes_cancel", "routes_decide", "routes_workflow", "routes_open"}
+        ):
+            self.assertFalse(tools[name]["annotations"]["readOnlyHint"])
+        for name in account_checks:
+            self.assertIn("network", tools[name]["description"])
+        for name in account_checks | {"routes_open"}:
+            self.assertFalse(tools[name]["annotations"]["destructiveHint"])
+        self.assertTrue(tools["routes_cancel"]["annotations"]["destructiveHint"])
+        for name in ("routes_open", "routes_workflow"):
+            self.assertIn("local", tools[name]["description"])
+            self.assertIn("No worker starts", tools[name]["description"])
+
+        # Discovery needs no job database or running provider. Keep a marker
+        # outside the checkout to detect accidental client execution.
+        history = Path(self.env["XDG_STATE_HOME"]) / "agent-routes/v2/history.sqlite3"
+        marker = Path(self.env["HOME"]) / "client-started"
+        fake = marker.with_name("codex")
+        fake.write_text(fake.read_text().replace("set -eu", 'set -eu\n: >"$HOME/client-started"\nexit 1'))
+        peer.call("list")
+        peer.call("capabilities")
+        peer.call("diagnose", integration="test")
+        peer.call("check_plan", graph=doc["workflows"]["inspect"]["graph"])
+        opened = peer.call("open", command_id="workflow-mobile", goal="test", lead_model="other")
+        self.assertFalse(history.exists())
+        call = self.workflow_call(peer, opened["invocation_id"], "inspect")
+        preview = peer.call(
+            "preview",
+            **call,
+            phase="investigate",
+            step="read",
+            files=["file"],
+            assignments=[{"participant_id": member, "goal": "local test"}],
+        )
+        self.assertEqual(preview["snapshot"]["files"], 1)
+        self.assertNotIn("before\\n", json.dumps(preview))
+        self.assertFalse(marker.exists())
+        self.assertEqual(peer.call("status")["runs"], [])
+        self.assertEqual(peer.prompts, [])
+
     @staticmethod
     def before_dispatch(current):
         return (
-            current[: current.index("Check project_access first.")]
+            current[: current.index("Keep the goal brief.")]
             + current[current.index("Use routes_preview for each step.") :]
         )
 
@@ -1690,6 +1743,30 @@ fi""",
         )
         self.dispatch(a, dict(req, step="c"), "c")
 
+    def test_mcp_catalog_queries_leave_job_history_to_workflow(self):
+        peer, inv, _, _ = self.dynamic_catalog()
+        call = self.workflow_call(peer, inv, "build")
+        spec = dict(call, phase="investigate", step="spec", lead=True)
+        run = self.dispatch(peer, spec, "abandoned")
+        peer.close()
+        db = Path(self.env["XDG_STATE_HOME"]) / "agent-routes/v2/history.sqlite3"
+
+        def state():
+            connection = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
+            try:
+                return connection.execute("SELECT state FROM jobs WHERE run=?", (run,)).fetchone()[0]
+            finally:
+                connection.close()
+
+        observer = Peer(self)
+        observer.call("list")
+        observer.call("capabilities")
+        observer.call("diagnose", integration="test")
+        other = observer.call("open", command_id="release", goal="test", lead_model="other")
+        self.assertEqual(state(), "running")
+        observer.call("workflow", invocation_id=other["invocation_id"])
+        self.assertEqual(state(), "interrupted")
+
     def test_lead_lifetime_follows_decision_and_connection(self):
         peer, inv, _, _ = self.dynamic_catalog()
         call = self.workflow_call(peer, inv, "build")
@@ -2111,6 +2188,89 @@ fi""",
         }
         self.file.write_text(json.dumps(doc))
         return doc, member["id"]
+
+    def test_empty_git_directory_preserves_scope_and_diff(self):
+        _, member = self.custom_access_catalog()
+        parent = self.root.parent
+        self.grant(
+            command_id="mobile",
+            audience="team",
+            key="",
+            models=[],
+            path="",
+            all_projects=True,
+            diff=True,
+            full_snapshot=True,
+        )
+        peer = Peer(self, False)
+
+        def opened():
+            return peer.call("open", command_id="mobile", goal="test", lead_model="other")
+
+        def git(*args):
+            subprocess.check_call(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=t@example.test",
+                    "-c",
+                    "commit.gpgSign=false",
+                    *args,
+                ],
+                env=self.env,
+                cwd=parent,
+            )
+
+        def snapshots(inv, scope):
+            result = []
+            for key, folder in (("here", self.root), (scope, parent)):
+                preview = peer.call(
+                    "preview",
+                    invocation_id=inv,
+                    phase="investigate",
+                    scope_id=key,
+                    full_snapshot=True,
+                    diff=True,
+                    assignments=[{"participant_id": member, "goal": "local test"}],
+                )
+                self.assertEqual(preview["workspace"], str(folder))
+                self.assertGreater(preview["snapshot"]["diff_bytes"], 0)
+                self.assertFalse(preview["snapshot"].get("diff_includes_all_files"))
+                result.append(preview["snapshot"])
+            return result
+
+        marker = self.root / ".git"
+        marker.mkdir()
+        self.assertNotIn("project_access", opened())
+        marker.rmdir()
+        git("init", "--quiet", "--template=")
+        git("add", "private", "nested/file")
+        git("commit", "--quiet", "-m", "baseline")
+        (self.root / "file").write_text("edited\n")
+        original = opened()
+        scope = original["project_access"][0]["scope_id"]
+        expected = snapshots(original["invocation_id"], scope)
+        self.assertEqual([s["files"] for s in expected], [1, 2])
+
+        marker.mkdir()
+        nested = opened()
+        self.assertEqual(nested["project_access"], original["project_access"])
+        self.assertEqual(snapshots(nested["invocation_id"], scope), expected)
+        self.assertEqual(list(marker.iterdir()), [])
+        (marker / "HEAD").write_text("invalid")
+        self.assertNotIn("project_access", opened())
+        peer.call(
+            "preview",
+            invocation_id=nested["invocation_id"],
+            phase="investigate",
+            scope_id=scope,
+            files=["private"],
+            error=True,
+            assignments=[{"participant_id": member, "goal": "local test"}],
+        )
+        self.assertEqual(peer.prompts, [])
 
     def test_project_permission_custom_catalog(self):
         doc, _ = self.custom_access_catalog()
@@ -3176,8 +3336,16 @@ echo 'Signed in as test@example.test'
         self.assertIn("workflow_call_id", current)
         self.assertIn("full_snapshot=true with diff=true", current)
         self.assertIn("skip_reason", current)
+        self.assertIn("Only routes_start and routes_retry", " ".join(current.split()))
+        previous_access = (
+            current[: current.index("Keep the goal brief.")]
+            + current[current.index("Check project_access first.") :]
+        )
+        command.write_text(previous_access)
+        Peer(self)
+        self.assertEqual(command.read_text(), current)
         previous_dispatch = (
-            current[: current.index("Check project_access first.")]
+            current[: current.index("Keep the goal brief.")]
             + current[current.index("Before your own detailed analysis") :]
         )
         command.write_text(previous_dispatch)
