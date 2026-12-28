@@ -72,6 +72,16 @@ async fn perform(
     if req.full_snapshot {
         prompt.push_str("\nThe workspace contains a filtered project snapshot. Explore relevant files and dependencies there independently.");
     }
+    if t.kind == "hermes" && level != "default" {
+        prompt.push_str(&format!(
+            "\nThe lead already selected reasoning effort: {level}."
+        ));
+    }
+    if cfg!(target_os = "macos") && t.kind == "agy" {
+        // The noninteractive client can end a turn without a report after
+        // trying to launch its terminal in the worker sandbox.
+        prompt.push_str("\nUse only built-in file tools. Do not launch a terminal or run shell commands, builds or tests. The lead will run checks.");
+    }
     if req.phase == "review" {
         prompt.push('\n');
         prompt.push_str(ar_insights::REVIEW_FORMAT);

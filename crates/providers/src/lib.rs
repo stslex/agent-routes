@@ -181,6 +181,8 @@ pub fn current_google_account() -> Result<String> {
 struct Prepared {
     recipient: Value,
     executable: PathBuf,
+    #[cfg(target_os = "macos")]
+    hermes: Option<ar_sandbox::Hermes>,
     skills: Option<PathBuf>,
     codex: Option<Value>,
     relay: Option<relay::Relay>,
@@ -268,11 +270,24 @@ fn prepare(t: &Integration, model: &str, level: &str) -> Result<Prepared> {
         }
         _ => bail!("unknown client"),
     };
+    #[cfg(target_os = "macos")]
+    let hermes = if t.kind == "hermes" {
+        ar_sandbox::Hermes::resolve(&path)?
+    } else {
+        None
+    };
+    #[cfg(target_os = "macos")]
+    let marker = match &hermes {
+        Some(runtime) => digest((marker, runtime.identity()?)),
+        None => marker,
+    };
     let meta = path.metadata()?;
     Ok(Prepared {
         recipient: json!({"provider":provider,"funding":funding,"profile":t.profile,"client":t.kind,
             "identity":digest((t,marker,&path,meta.len(),meta.modified()?,&skills))}),
         executable: path,
+        #[cfg(target_os = "macos")]
+        hermes,
         skills,
         codex,
         relay,
@@ -358,6 +373,8 @@ pub async fn execute(
     let Prepared {
         recipient,
         executable: exe,
+        #[cfg(target_os = "macos")]
+        hermes,
         skills,
         codex,
         relay,
@@ -537,7 +554,7 @@ pub async fn execute(
             }
         }
     };
-    let command = ar_sandbox::command(Launch {
+    let launch = Launch {
         home: &private_home,
         work,
         exe: &exe,
@@ -550,7 +567,33 @@ pub async fn execute(
         snapshot_helper: helper.as_deref(),
         google_login: t.google_login,
         keyring: proxy.as_ref().map(|_| bus.as_path()),
-    })?;
+    };
+    #[cfg(target_os = "macos")]
+    let (command, acp) = if let Some(runtime) = hermes {
+        // The managed ACP frontend connects to a shared gateway. Instead,
+        // run Hermes itself in this private home through the same relay.
+        let mut launch = launch;
+        launch.env.insert(
+            "HERMES_HOME".into(),
+            format!("{home_name}/.hermes/profiles/work"),
+        );
+        launch.env.insert(
+            "HERMES_INSTALL_STATE_DIR".into(),
+            format!("{home_name}/install"),
+        );
+        launch.args = vec![
+            "-I".into(),
+            "-B".into(),
+            "-c".into(),
+            include_str!("hermes.py").into(),
+            runtime.source().to_str().context("Hermes path")?.into(),
+        ];
+        (runtime.command(launch)?, false)
+    } else {
+        (ar_sandbox::command(launch)?, true)
+    };
+    #[cfg(target_os = "linux")]
+    let (command, acp) = (ar_sandbox::command(launch)?, true);
     before_launch()?;
     let mut child = Command::from(command)
         .stdin(Stdio::piped())
@@ -562,7 +605,7 @@ pub async fn execute(
     let _group = ar_sandbox::ProcessGroup(child.id().context("missing guard PID")?);
     let mut stdin = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap());
-    if matches!(t.kind.as_str(), "hermes" | "agy") {
+    if acp && matches!(t.kind.as_str(), "hermes" | "agy") {
         let output = acp::run(
             &mut stdin,
             &mut lines,

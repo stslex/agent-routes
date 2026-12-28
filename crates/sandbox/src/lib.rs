@@ -1,6 +1,10 @@
 //! OS boundaries. There is deliberately no unconfined worker mode.
 use anyhow::{Context, Result, ensure};
 use ar_core::Map;
+#[cfg(target_os = "macos")]
+mod hermes;
+#[cfg(target_os = "macos")]
+pub use hermes::Hermes;
 use std::{
     env,
     path::{Path, PathBuf},
@@ -395,6 +399,11 @@ fn google_login_can_stat_only_the_unified_session_marker() -> Result<()> {
 
 #[cfg(target_os = "macos")]
 pub fn command(l: Launch<'_>) -> Result<Command> {
+    darwin_command(l, None)
+}
+
+#[cfg(target_os = "macos")]
+fn darwin_command(l: Launch<'_>, hermes: Option<&Hermes>) -> Result<Command> {
     use std::os::unix::process::CommandExt;
     preflight()?;
     let mut c = Command::new(env::current_exe()?);
@@ -424,10 +433,16 @@ pub fn command(l: Launch<'_>) -> Result<Command> {
  "#,
     );
     let mut parents = std::collections::BTreeSet::new();
-    for (k, v) in [("PRIVATE", l.home), ("WORK", l.work), ("EXE", l.exe)] {
+    // Pin the executable resolved at preview verification, while launching
+    // through the venv link so Python can locate its installed dependencies.
+    let exe = hermes.map_or(l.exe, Hermes::python);
+    for (k, v) in [("PRIVATE", l.home), ("WORK", l.work), ("EXE", exe)] {
         let path = v.canonicalize()?;
         parents.extend(path.ancestors().skip(1).map(Path::to_owned));
         c.arg(format!("-D{k}={}", path.display()));
+    }
+    if let Some(h) = hermes {
+        h.permissions(&mut c, &mut profile, &mut parents);
     }
     if l.google_login {
         let status=Command::new("/usr/bin/codesign").args(["--verify","--strict",r#"-R=anchor apple generic and certificate leaf[subject.OU] = EQHXZ8M8AV and identifier "cli""#])

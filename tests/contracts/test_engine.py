@@ -3973,6 +3973,136 @@ echo '{"id":3,"result":{"stopReason":"end_turn"}}'
         )
         self.assertEqual(self.cli("analytics")["usage"], {"used": 7, "size": 128})
 
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "managed Hermes on macOS")
+    def test_managed_hermes_turn(self):
+        import sys
+
+        script = Path(__file__).resolve().parents[2] / "crates/providers/src/hermes.py"
+        src = Path(self.env["HOME"]) / "synthetic"
+        src.mkdir()
+        (src / "hermes_bootstrap.py").touch()
+        (src / "run_agent.py").write_text("""
+class AIAgent:
+    session_input_tokens, session_output_tokens, session_cache_read_tokens = 20, 7, 4
+
+    def __init__(self, **options):
+        assert options["model"] == "offline-test"
+        assert options["api_key"] == "disposable"
+        assert options["api_mode"] == "codex_responses"
+        assert options["reasoning_config"] == {"effort": "xhigh"}
+        assert options["enabled_toolsets"] == ["file", "no_mcp"]
+        assert options["skip_memory"] and options["skip_context_files"]
+        print("diagnostics")
+        options["tool_start_callback"]("one", "read_file", {"path": "hidden"})
+
+    def run_conversation(self, prompt):
+        return {"completed": True, "partial": prompt != "complete", "final_response": "answer"}
+""")
+        (src / "config.yaml").write_text(json.dumps({
+            "model": {"provider": "openai-codex", "default": "offline-test",
+                      "base_url": "http://127.0.0.1:1/v1"},
+            "agent": {"reasoning_effort": "xhigh"},
+            "platform_toolsets": {"acp": ["file", "no_mcp"]},
+        }))
+        (src / "auth.json").write_text(json.dumps({
+            "providers": {"openai-codex": {"tokens": {"access_token": "disposable"}}}
+        }))
+        for prompt in ("complete", "partial"):
+            result = subprocess.run(
+                [sys.executable, "-IB", "-c", script.read_text(), str(src)],
+                env=dict(self.env, HERMES_HOME=str(src)), cwd=self.root, input=prompt,
+                text=True, capture_output=True, timeout=10,
+            )
+            frames = list(map(json.loads, result.stdout.splitlines()))
+            self.assertEqual(frames[0]["part"], {"callID": "one", "tool": "read"})
+            if prompt == "complete":
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(frames[1]["part"]["text"], "answer")
+                self.assertEqual(frames[2]["usage"]["output_tokens"], 7)
+            else:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(len(frames), 1)
+
+    @unittest.skipUnless(
+        os.uname().sysname == "Darwin" and os.getenv("AR_ISOLATION_TEST"),
+        "requires Darwin sandbox-exec",
+    )
+    def test_darwin_managed_hermes(self):
+        import hashlib
+
+        self.cli("init")
+        home = Path(self.env["HOME"])
+        root = home / ".hermes"
+        src = root / "hermes-agent"
+        entry = src / ".hermes/bin/hermes"
+        entry.parent.mkdir(parents=True)
+        entry.write_text("#!/bin/bash\nexit 99\n")
+        entry.chmod(0o700)
+        launcher = home / ".local/bin/hermes"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text(f'#!/bin/sh\nexec {entry} "$@"\n')
+        launcher.chmod(0o700)
+        self.env["PATH"] = str(launcher.parent) + ":" + self.env["PATH"]
+        (src / "run_agent.py").write_text("module")
+        (src / ".env").write_text("private")
+        (root / "auth.json").write_text("private")
+        key = hashlib.sha256(os.fsencode(src)).hexdigest()[:16]
+        install = root / "installs" / key
+        venv = install / "environments" / ("a" * 32) / "venv"
+        (venv / "bin").mkdir(parents=True)
+        python = root / "tools/python-test/bin/python3.14"
+        python.parent.mkdir(parents=True)
+        # A shell fixture stands in for managed Python. No host Python, gateway
+        # or provider account is used inside the isolated worker.
+        python.write_text(r"""#!/bin/bash
+set -eu
+[[ "$1" == -I && "$2" == -B && "$3" == -c && "$4" == *AIAgent* ]] || exit 1
+[[ "$HERMES_HOME" == "$HOME/.hermes/profiles/work" ]] || exit 2
+[[ "$HERMES_INSTALL_STATE_DIR" == "$HOME/install" ]] || exit 3
+[[ "$HERMES_CODEX_BASE_URL" == http://127.0.0.1:*/v1 ]] || exit 4
+[[ "$(<"$5/run_agent.py")" == module ]] || exit 5
+for f in "$5/.env" "$5/../auth.json" "$5/../../.codex/auth.json"; do
+    if /bin/cat "$f" >/dev/null 2>&1; then exit 6; fi
+done
+if (: > "$5/run_agent.py") 2>/dev/null; then exit 7; fi
+if (: > "$HERMES_HOME/auth.json") 2>/dev/null; then exit 8; fi
+[[ "$(<"$HERMES_HOME/auth.json")" != *synthetic* ]] || exit 9
+read -r -d '' task || true
+[[ "$task" == *"local test"* && "$task" == *"selected reasoning effort: high"* ]] || exit 10
+echo '{"type":"text","part":{"text":"managed worker"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens":2}}'
+""")
+        python.chmod(0o700)
+        (venv / "bin/python").symlink_to(python)
+        facts = install / "facts.json"
+
+        def select(env):
+            facts.write_text(json.dumps({"packages": {"venv": {"environment": str(env)}}}))
+
+        select(venv)
+        doc = json.loads(self.file.read_bytes())
+        doc["targets"]["test"].update(kind="hermes", codex_login=True)
+        self.file.write_text(json.dumps(doc))
+        peer = Peer(self)
+        inv = peer.call("open", command_id="team", lead_model="other", goal="test")
+        req = dict(
+            invocation_id=inv["invocation_id"],
+            phase="investigate",
+            assignments=[dict(participant_id=inv["participants"][0]["id"], goal="local test")],
+        )
+        run = self.dispatch(peer, req, "managed")
+        self.assertEqual(self.wait_done(peer, run)["workers"][0]["state"], "completed")
+        result = peer.call("result", run_id=run, worker=1)
+        self.assertEqual(result["report"], "managed worker")
+        self.assertEqual(result["usage"]["input_tokens"], 7)
+        other = install / "environments" / ("b" * 32) / "venv"
+        other.parent.mkdir()
+        other.symlink_to(venv)
+        select(other)
+        peer.call("preview", **req, error=True)
+        select(home)
+        peer.call("preview", **req, error=True)
+
     @unittest.skipUnless(
         os.uname().sysname == "Darwin" and os.getenv("AR_ISOLATION_TEST"),
         "requires Darwin sandbox-exec",
@@ -4028,6 +4158,9 @@ read -r request
                 + r"""
 read -r request
 [[ "$request" == *session/prompt* && "$request" == *demo* ]]
+if [[ "$id" == 4 ]]; then
+    [[ "$request" == *"Use only built-in file tools"* ]] || exit 11
+fi
 echo '{"method":"session/update","params":{"sessionId":"cold","update":{"sessionUpdate":"config_option_update","configOptions":[]}}}'
 echo '{"method":"session/update","params":{"sessionId":"cold","update":{"sessionUpdate":"usage_update","used":991}}}'
 echo '{"method":"session/update","params":{"sessionId":"demo","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"Inspecting"}}}}'
