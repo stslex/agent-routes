@@ -1865,6 +1865,226 @@ fi""",
         self.file.write_text(json.dumps(doc))
         return member
 
+    def access_team(self):
+        member = self.access_route()
+        doc = json.loads(self.file.read_text())
+        doc["routes"]["work-team"] = doc["routes"].pop("work-test")
+        self.file.write_text(json.dumps(doc))
+        return member
+
+    def test_project_permission_team_and_git_roots(self):
+        self.access_team()
+        rule = {
+            "audience": "team",
+            "team": "work",
+            "key": "",
+            "models": [],
+            "all_projects": True,
+            "path": "",
+            "patch": True,
+            "full_snapshot": True,
+            "diff": True,
+        }
+        rows = self.grant(**rule)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual({m["key"] for m in rows[0]["members"]}, {"test", "other"})
+        peer = Peer(self, False)
+
+        def opened(cmd):
+            return peer.call("open", command_id=cmd, goal="test", lead_model="other")
+
+        self.assertNotIn("project_access", opened("work"))
+        subprocess.check_call(["git", "init", "--quiet", "--template="], cwd=self.root.parent, env=self.env)
+        # A bare store under .git does not make the surrounding directory a checkout.
+        git_config = self.root.parent / ".git/config"
+        original = git_config.read_text()
+        git_config.write_text(original + "\n[core]\n    bare = true\n")
+        self.assertNotIn("project_access", opened("work"))
+        git_config.write_text(original)
+        for command in ["work", "work-team", "work-review"]:
+            (access,) = opened(command)["project_access"]
+            self.assertEqual(access["path"], str(self.root.parent))
+            self.assertTrue(access["all_projects"])
+        for command in ["team", "personal", "personal-review"]:
+            self.assertNotIn("project_access", opened(command))
+        self.grant(**dict(rule, team="personal"))
+        self.assertNotEqual(opened("personal")["project_access"][0]["scope_id"], access["scope_id"])
+        inv = opened("work-team")
+        assignments = [{"participant_id": p["id"], "goal": "local test"} for p in inv["participants"]]
+        req = {
+            "invocation_id": inv["invocation_id"],
+            "phase": "investigate",
+            "scope_id": access["scope_id"],
+            "files": ["private"],
+            "assignments": assignments,
+        }
+        preview = peer.call("preview", **req)
+        self.assertEqual(len(preview["project_access"]), 3)
+        self.assertEqual(preview["project_access"][0]["model"], "offline-test")
+        self.assertTrue(all(g["account"] and g["provider"] == "OpenAI" for g in preview["project_access"]))
+        # An explicitly approved team follows its roster; a similarly named route is unrelated.
+        doc = json.loads(self.file.read_text())
+        doc["targets"]["new"] = doc["targets"]["test"]
+        route = doc["routes"]["work-team"]
+        route["participants"].append(
+            dict(route["participants"][0], id="d" * 32, integration="new", model="new")
+        )
+        doc["routes"]["work-fake"] = dict(route, participants=[dict(route["participants"][0], id="9" * 32)])
+        self.file.write_text(json.dumps(doc))
+        self.assertNotIn("project_access", opened("work-fake"))
+        new = opened("work-team")
+        req.update(
+            invocation_id=new["invocation_id"],
+            assignments=[{"participant_id": "d" * 32, "goal": "local test"}],
+        )
+        self.assertEqual(peer.call("preview", **req)["project_access"][0]["key"], "new")
+        # A local permission is more specific, and a narrower folder wins over the parent.
+        self.grant(key="new", models=["new"])
+        peer.call("preview", **dict(req, full_snapshot=True, files=[]), error=True)
+        peer.call("preview", **req)
+        self.grant(path=str(self.root))
+        local = opened("work-team")["project_access"]
+        self.assertEqual([g["path"] for g in local], [str(self.root)])
+        peer.call("preview", **req, error=True)
+        # Another checkout gets a different root. A project ID cannot be replayed across projects.
+        other = self.root.parent.parent / "other-project"
+        other.mkdir()
+        subprocess.check_call(["git", "init", "--quiet", "--template="], cwd=other, env=self.env)
+        self.root = other
+        another = Peer(self, False)
+        opened_other = another.call("open", command_id="work-team", goal="test", lead_model="other")
+        (other_grant,) = opened_other["project_access"]
+        self.assertEqual(other_grant["path"], str(other))
+        self.assertNotEqual(other_grant["scope_id"], req["scope_id"])
+        another.call(
+            "preview", **dict(req, invocation_id=opened_other["invocation_id"], files=[]), error=True
+        )
+        self.assertEqual(peer.prompts + another.prompts, [])
+
+    def test_project_permission_edit_and_integration_inheritance(self):
+        member = self.access_team()
+        peer = Peer(self, False)
+        (old,) = self.grant()
+        # Load the original model-specific on-disk format.
+        db = self.file.parent / "project-permissions-v2.json"
+        legacy = json.loads(db.read_text())
+        for field in ("all_projects", "audience", "accounts"):
+            legacy[0].pop(field, None)
+        db.write_text(json.dumps(legacy))
+        self.assertEqual(self.panel("project_access_list")["value"], [old])
+        inv = peer.call("open", command_id="work-team", goal="test", lead_model="other")
+        one = {"participant_id": member, "goal": "local test"}
+        two = {"participant_id": "b" * 32, "goal": "local test"}
+        req = {
+            "invocation_id": inv["invocation_id"],
+            "phase": "investigate",
+            "scope_id": inv["project_access"][0]["scope_id"],
+            "files": ["private"],
+            "assignments": [one],
+        }
+        cached = peer.call("preview", **req)
+        request = self.access_request(audience="integration", models=[], edit_id=old["id"])
+        preview = self.panel("project_access_preview", **request)["value"]
+        self.assertEqual(self.panel("project_access_list")["value"], [old])
+        peer.call("preview", **dict(req, assignments=[one, two]), error=True)
+        self.assertIn(
+            "error", self.panel("project_access_grant", token=preview["token"], **dict(request, edit_id=""))
+        )
+        (edited,) = self.grant(**request)
+        self.assertNotEqual(old["id"], edited["id"])
+        self.assertEqual(edited["members"][0]["provider"], "OpenAI")
+        self.assertIn("error", self.panel("project_access_preview", **request))
+        peer.call(
+            "start",
+            invocation_id=inv["invocation_id"],
+            preview_id=cached["preview_id"],
+            request_id="edited",
+            error=True,
+        )
+        peer.call("preview", **dict(req, assignments=[one, two]))
+        peer.call("preview", **dict(req, assignments=[dict(one, participant_id="a" * 32)]), error=True)
+        # A newly configured model inherits this account's integration grant.
+        doc = json.loads(self.file.read_text())
+        route = doc["routes"]["work-team"]
+        route["participants"][0]["model"] = "new-model"
+        doc["routes"]["work-fake"] = dict(route, participants=[dict(route["participants"][0], id="9" * 32)])
+        self.file.write_text(json.dumps(doc))
+        unrelated = peer.call("open", command_id="work-fake", goal="test", lead_model="other")
+        self.assertNotIn("project_access", unrelated)
+        self.assertEqual(peer.call("preview", **req)["project_access"][0]["model"], "new-model")
+        auth = Path(self.env["HOME"]) / ".codex/auth.json"
+        auth.write_text('{"tokens":{"account_id":"different","access_token":"synthetic"}}')
+        peer.call("preview", **req, error=True)
+        # Editing one rule cannot overwrite an unrelated existing rule.
+        rows = self.grant(team="personal")
+        collision = self.access_request(team="personal", edit_id=edited["id"])
+        self.assertIn("error", self.panel("project_access_preview", **collision))
+        self.assertEqual(self.panel("project_access_list")["value"], rows)
+        moved = self.grant(edit_id=edited["id"], path=str(self.root), team="personal", patch=True)
+        self.assertEqual(len(moved), 2)
+        self.assertNotIn("project_access", peer.call("open", command_id="work", goal="test"))
+
+    def test_project_permission_accounts_on_direct_team(self):
+        member = self.access_route()
+        doc = json.loads(self.file.read_text())
+        del doc["workflows"]["work"]
+        route = doc["routes"]["work"] = doc["routes"].pop("work-test")
+        route["participants"][0].update(model="office/test", effort="high")
+        route["participants"][2].update(model="personal/test", effort="high")
+        doc["targets"]["test"] = {"kind": "opencode"}
+        self.file.write_text(json.dumps(doc))
+        home = Path(self.env["HOME"])
+        (home / "opencode").symlink_to(home / "codex")
+        path = home / "opencode.json"
+        self.env["OPENCODE_CONFIG"] = str(path)
+
+        # Accounts at the same host have different credentials and provider IDs.
+        def provider(key):
+            return {
+                "package": "@opencode/ai/providers/openai-compatible",
+                "models": {"test": {}},
+                "settings": {"baseURL": "https://example.invalid/v1", "apiKey": key},
+            }
+
+        accounts = {"office": provider("synthetic")}
+        path.write_text(json.dumps({"providers": accounts}))
+        (old,) = self.grant(audience="integration", models=[])
+        accounts["personal"] = provider("another")
+        path.write_text(json.dumps({"providers": accounts}))
+        edit = self.access_request(audience="integration", models=[], edit_id=old["id"], diff=True)
+        preview = self.panel("project_access_preview", **edit)["value"]
+        choices = [m["source"] == "office" for m in preview["entries"][0]["members"]]
+        self.assertCountEqual(choices, [True, False])
+        self.assertEqual(preview["account_selection"], choices)
+        for mask in [[False, False], [True]]:
+            self.assertIn(
+                "error",
+                self.panel("project_access_grant", token=preview["token"], account_selection=mask, **edit),
+            )
+        (saved,) = self.grant(**edit, account_selection=choices)
+        self.assertEqual([m["source"] for m in saved["members"]], ["office"])
+        peer = Peer(self, False)
+        opened = peer.call("open", command_id="work", goal="test", lead_model="other")
+        req = {
+            "invocation_id": opened["invocation_id"],
+            "phase": "investigate",
+            "scope_id": opened["project_access"][0]["scope_id"],
+            "files": ["private"],
+        }
+
+        def preview_for(who, denied=False):
+            return peer.call(
+                "preview", **req, assignments=[{"participant_id": who, "goal": "local test"}], error=denied
+            )
+
+        preview_for(member)
+        preview_for("b" * 32, True)
+        # The direct route by itself is a valid team, too.
+        (team,) = self.grant(edit_id=saved["id"], audience="team", key="", models=[])
+        self.assertEqual({m["key"] for m in team["members"]}, {"test", "other"})
+        preview_for("b" * 32)
+        self.assertEqual(peer.prompts, [])
+
     def test_saved_project_permissions_bind_recipient_material_and_directory(self):
         member = self.access_route()
         rows = self.grant()
@@ -2054,21 +2274,32 @@ echo 'Signed in as test@example.test'
             "models": {"test": {}},
             "settings": {"baseURL": "https://office.invalid/v1", "apiKey": "synthetic"},
         }
-        (home / "opencode.json").write_text(json.dumps({"providers": {"office": office}}))
+        unsupported = dict(office, package="other")
+        office["models"]["alias"] = {"modelID": "different"}
+        providers = {"office": office, "other": unsupported}
+        (home / "opencode.json").write_text(json.dumps({"providers": providers}))
         self.env["OPENCODE_CONFIG"] = str(home / "opencode.json")
         doc = json.loads(self.file.read_text())
         for kind, models, provider_name in [
             ("agy", ["neon", "second"], "Gemini" if os.uname().sysname == "Darwin" else "Google"),
             ("opencode", ["office/test"], "office.invalid"),
-            ("zai", ["zai/test"], "api.z.ai"),
+            ("zai", ["zai/test", "zai-coding-plan/test"], "api.z.ai"),
             ("hermes", ["offline-test", "second"], "lab.invalid"),
         ]:
             doc["targets"]["test"] = {"kind": kind, "profile": "lab" if kind == "hermes" else ""}
-            first = doc["routes"]["work-test"]["participants"][0]
+            # Discover accounts before any model from this provider is in the roster.
+            self.file.write_text(json.dumps(doc))
+            request = self.access_request(audience="integration", models=[])
+            accounts = self.panel("project_access_preview", **request)["value"]["entries"][0]["members"]
+            self.assertEqual([a["provider"] for a in accounts], [provider_name] * (2 if kind == "zai" else 1))
+            self.assertNotIn("synthetic", json.dumps(accounts))
+            first, _, second = doc["routes"]["work-test"]["participants"]
             first.update(model=models[0], effort="default" if kind == "zai" else "high")
+            second.update(model=models[-1], effort=first["effort"])
             self.file.write_text(json.dumps(doc))
             rows = self.grant(models=models)
             self.assertEqual(rows[-1]["provider"], provider_name)
+            self.assertEqual({a["account"] for a in accounts}, {r["account"] for r in rows[-len(models):]})
             self.assertNotIn("synthetic", json.dumps(rows))
             peer = Peer(self, False)
             opened = peer.call("open", command_id="work-test", goal="test", lead_model="other")

@@ -94,6 +94,15 @@ fn check_storage(dir: &Path, uid: libc::uid_t) -> Result<()> {
 }
 
 impl Checkout {
+    pub(super) fn worktree_root(&self) -> Result<Value> {
+        // Check Git's own root before pinning GIT_WORK_TREE. Otherwise even
+        // a bare repository placed in .git would claim its parent directory.
+        let top = git(&self.tree, &["rev-parse", "--show-toplevel"])?;
+        let top = std::str::from_utf8(&top)?.trim_end_matches(['\r', '\n']);
+        ensure!(Path::new(top) == self.tree, "unexpected Git worktree");
+        root(&self.tree)
+    }
+
     pub(super) fn find(p: &Path) -> Result<Option<Self>> {
         // Explicit GIT_DIR skips Git's ownership check. Check before opening
         // a gitfile or consulting local config, including for linked worktrees.

@@ -168,6 +168,13 @@ pub fn physical(r: &Value) -> Result<PathBuf> {
     ensure!(root(&p)? == *r, "folder changed");
     Ok(p)
 }
+/// An all-projects rule follows the invocation's own validated checkout.
+/// A linked worktree uses its local tree, never the common Git directory.
+pub fn git_root(here: &Value) -> Result<Option<Value>> {
+    Checkout::find(&physical(here)?)?
+        .map(|repo| repo.worktree_root())
+        .transpose()
+}
 fn open(dir: &File, name: &str) -> Result<File> {
     let mut file = dir.try_clone()?;
     for part in name.split('/') {

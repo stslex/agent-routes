@@ -514,9 +514,9 @@ impl Invocation {
         out["skipped"] = json!(skipped);
         match access::project(c, &self.command, &self.scopes["here"].0) {
             Ok(Some(project)) => {
-                out["project_access"] = project.view();
+                out["project_access"] = project.view(c);
                 out["project_access_policy"] = json!(
-                    "Saved by the user in Agent Routes. For matching recipients and permissions, use the listed scope_id in routes_preview with paths relative to its project root. No additional Agent Routes folder prompt is needed. Preview verifies the current account. Respect host policy and any earlier denial."
+                    "Saved by the user in Agent Routes. Use the first matching rule per recipient in listed order. Team covers current participants, integration covers the listed accounts, model covers just that model and account. For permitted material, use the listed scope_id in routes_preview with paths relative to its project root. No additional Agent Routes folder prompt is needed. Preview verifies the current account. Respect host policy and any earlier denial."
                 );
             }
             Ok(None) => {}
@@ -1179,7 +1179,7 @@ impl Invocation {
             if let Some(project) = &project {
                 permissions.push(project.authorize(
                     &p.integration,
-                    field(&recipient, "model")?,
+                    &recipient,
                     &binding,
                     permit.as_mut().context("missing permit")?,
                     q.phase == "implement",

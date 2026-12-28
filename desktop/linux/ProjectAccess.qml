@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 ColumnLayout {
@@ -14,12 +15,23 @@ ColumnLayout {
     property string pending: ""
     readonly property bool writing: pending === "project_access_grant" || pending === "project_access_revoke"
     property bool editing: false
+    property string editId: ""
     property string team: ""
     property string integration: ""
+    property string modelChoice: ""
     readonly property var keys: Object.keys(app.cfg.targets).sort()
-    readonly property var models: modelIds.text.split(",").map(s => s.trim()).filter(Boolean)
+    readonly property var recipients: [app.t("Whole team", "Вся команда")].concat(keys.map(key => {
+        const name = app.cfg.targets[key].name;
+        return name && name !== key ? name + " · " + key : key;
+    }))
+    readonly property var modelOptions: suggestedModels(integration)
+    readonly property string modelId: modelChoice === "*" ? customId.text.trim() : modelChoice
+    readonly property string audience: !integration ? "team" : !modelChoice ? "integration" : "model"
     property var draft: null
     property var preview: null
+    property var selectedAccounts: []
+    property var accountDraft: ({})
+    property bool chooseAccounts: false
     readonly property bool ready: visible && app.loaded
     onReadyChanged: {
         if (ready && !pending)
@@ -33,9 +45,8 @@ ColumnLayout {
         pending = action;
         app.call(action, args);
     }
-    function chooseIntegration(key) {
-        if (integration === key) return;
-        integration = key;
+    function suggestedModels(key) {
+        if (!key) return [];
         const ids = new Set();
         function collect(row) {
             for (const person of row.participants || []) {
@@ -46,15 +57,57 @@ ColumnLayout {
         Object.values(app.cfg.routes).forEach(collect);
         for (const flow of Object.values(app.cfg.workflows))
             (flow.graph?.nodes || []).forEach(collect);
-        modelIds.text = [...ids].sort().join(", ");
+        return [...ids].sort();
+    }
+    function chooseIntegration(key) {
+        if (integration === key) return;
+        integration = key;
+        modelChoice = "";
+        customId.clear();
+    }
+    function edit(row) {
+        editId = row.id;
+        team = row.team;
+        allProjects.checked = !!row.all_projects;
+        project.text = row.path || "";
+        integration = row.audience === "team" ? "" : row.key;
+        const id = (row.audience || "model") === "model" ? row.model : "";
+        modelChoice = id && !modelOptions.includes(id) ? "*" : id;
+        customId.text = modelChoice === "*" ? id : "";
+        snapshot.checked = row.full_snapshot;
+        diff.checked = row.diff;
+        patch.checked = row.patch;
+        editing = true;
     }
     function cancel() {
         preview = draft = null;
+        accountDraft = {};
+        chooseAccounts = false;
         editing = false;
         project.clear();
-        modelIds.clear();
-        team = integration = "";
-        snapshot.checked = diff.checked = patch.checked = false;
+        customId.clear();
+        editId = team = integration = modelChoice = "";
+        allProjects.checked = snapshot.checked = diff.checked = patch.checked = false;
+    }
+    function audienceNote(mode) {
+        if (mode === "team")
+            return app.t("All current and future members inherit access, including changes to providers and accounts.",
+                         "Доступ получат все нынешние и будущие участники, в том числе при смене провайдера или аккаунта.");
+        if (mode === "integration")
+            return app.t("All models of the approved provider accounts, including new models.",
+                         "Все модели подтверждённых аккаунтов провайдеров, включая новые модели.");
+        return app.t("Only this model and account.", "Только эта модель и аккаунт.");
+    }
+    function recipient(row) {
+        const parts = [row.team];
+        if (row.audience === "team") parts.push(app.t("Whole team", "Вся команда"));
+        else parts.push(row.key, row.audience === "integration" ? app.t("All models", "Все модели") : row.model);
+        return parts.join(" · ");
+    }
+    function account(row) {
+        return [row.name, row.key, row.client, row.profile, row.source, row.provider,
+                row.account ? app.t("Account ", "Аккаунт ") + row.account : "",
+                (row.models || []).join(", ")].filter(Boolean).join(" · ");
     }
     function scope(row) {
         const parts = [app.t("Selected files and folders", "Выбранные файлы и папки")];
@@ -74,8 +127,12 @@ ColumnLayout {
                 return;
             }
             if (tag === "project_access_preview") {
-                if (access.editing && data?.token && data?.entries?.length)
+                if (access.editing && data?.token && data?.entries?.length) {
+                    const ids = data.account_ids || [];
+                    access.selectedAccounts = ids.map((id, i) => access.accountDraft[id] ?? data.account_selection[i]);
+                    access.chooseAccounts = ids.length > 1 || access.selectedAccounts[0] === false;
                     access.preview = data;
+                }
             } else {
                 access.grants = data;
                 if (tag === "project_access_grant") access.cancel();
@@ -87,8 +144,16 @@ ColumnLayout {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         color: access.app.quiet
-        text: access.app.t("Permissions apply to future runs from this folder and its subfolders with the same account. Other apps may still ask for approval.",
-                           "Разрешения действуют для запусков из этой папки и её подпапок с тем же аккаунтом. Другие приложения могут запросить подтверждение.")
+        text: access.app.t("Permissions apply when you invoke the selected team. Other apps may still ask for approval.",
+                           "Разрешения действуют при вызове выбранной команды. Другие приложения могут запросить подтверждение.")
+    }
+    Label {
+        visible: !access.editing && !!access.grants?.length
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        color: access.app.quiet
+        text: access.app.t("The nearest project takes priority over all projects. Within it, model rules take priority over integration rules, then team rules.",
+                           "Сначала действует правило ближайшего проекта, затем общее. Внутри проекта приоритет у модели, затем у интеграции и команды.")
     }
     ActionButton {
         objectName: "addAccess"
@@ -98,15 +163,55 @@ ColumnLayout {
         symbol: "plus"
         onClicked: access.editing = true
     }
+    FolderDialog {
+        id: folderPicker
+        objectName: "projectFolderPicker"
+        title: access.app.t("Choose project folder", "Выберите папку проекта")
+        acceptLabel: access.app.t("Choose", "Выбрать")
+        rejectLabel: access.app.t("Cancel", "Отмена")
+        onAccepted: {
+            const path = native.localFolder(selectedFolder);
+            if (path && access.editing && !allProjects.checked && !access.preview && !access.pending)
+                project.text = path;
+        }
+    }
     FormGroup {
         visible: access.editing && !access.preview
         enabled: !access.pending
-        Field {
-            id: project
-            objectName: "accessPath"
+        Toggle {
+            id: allProjects
+            objectName: "allProjects"
+            text: access.app.t("All projects", "Все проекты")
+        }
+        RowLayout {
+            visible: !allProjects.checked
+            Field {
+                id: project
+                objectName: "accessPath"
+                Layout.fillWidth: true
+                placeholderText: access.app.t("Absolute path to the project", "Абсолютный путь к проекту")
+                Accessible.name: placeholderText
+            }
+            ActionButton {
+                objectName: "chooseProjectFolder"
+                text: access.app.t("Choose folder…", "Выбрать папку…")
+                symbol: "folder"
+                compact: true
+                onClicked: {
+                    folderPicker.currentFolder = native.folderUrl(project.text);
+                    folderPicker.open();
+                }
+            }
+        }
+        Label {
             Layout.fillWidth: true
-            placeholderText: access.app.t("Absolute path to the project", "Абсолютный путь к проекту")
-            Accessible.name: placeholderText
+            wrapMode: Text.Wrap
+            color: access.app.quiet
+            text: allProjects.checked
+                  ? access.app.t("Each run is limited to its current Git repository.",
+                                 "При каждом запуске доступ ограничен текущим Git-репозиторием.")
+                  : access.app.t("Applies to this folder and its subfolders.",
+                                 "Действует для этой папки и её подпапок.")
         }
         RowLayout {
             Label { text: access.app.t("Team", "Команда"); Layout.fillWidth: true }
@@ -117,26 +222,39 @@ ColumnLayout {
             }
         }
         RowLayout {
-            Label { text: access.app.t("Integration", "Интеграция") }
+            Label { text: access.app.t("Recipient", "Получатель") }
             Choice {
                 Layout.fillWidth: true
-                model: [access.app.t("Choose…", "Выберите…")].concat(access.keys)
-                selectedIndex: access.keys.indexOf(access.integration) + 1
-                onActivated: access.chooseIntegration(access.keys[currentIndex - 1] || "")
+                model: access.recipients
+                selectedIndex: !access.integration ? 0 : access.keys.includes(access.integration)
+                                ? access.keys.indexOf(access.integration) + 1 : -1
+                onActivated: access.chooseIntegration(currentIndex ? access.keys[currentIndex - 1] : "")
             }
         }
-        Label { text: access.app.t("Model IDs", "ID моделей") + " · " + access.models.length }
+        RowLayout {
+            visible: !!access.integration
+            Label { text: access.app.t("Models", "Модели") }
+            Choice {
+                Layout.fillWidth: true
+                model: [access.app.t("All models", "Все модели")].concat(access.modelOptions, access.app.t("Other ID…", "Другой ID…"))
+                selectedIndex: !access.modelChoice ? 0 : access.modelChoice === "*" ? access.modelOptions.length + 1
+                                : access.modelOptions.indexOf(access.modelChoice) + 1
+                onActivated: access.modelChoice = currentIndex ? access.modelOptions[currentIndex - 1] || "*" : ""
+            }
+        }
         Field {
-            id: modelIds
+            id: customId
+            visible: !!access.integration && access.modelChoice === "*"
             Layout.fillWidth: true
-            placeholderText: access.app.t("Exact model IDs, separated by commas", "Точные ID моделей через запятую")
+            placeholderText: access.app.t("Model ID", "ID модели")
             Accessible.name: placeholderText
         }
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            text: access.app.t("By default, the recipient can only read selected files and folders.",
-                               "По умолчанию получателю доступно только чтение выбранных файлов и папок.")
+            text: access.audienceNote(access.audience) + " " +
+                  access.app.t("Selected files and folders are readable by default.",
+                               "По умолчанию можно читать выбранные файлы и папки.")
             color: access.app.quiet
         }
         Toggle { id: snapshot; text: access.app.t("Share full filtered project", "Передавать весь проект с учётом фильтров") }
@@ -152,11 +270,14 @@ ColumnLayout {
                 objectName: "previewAccess"
                 text: access.app.t("Review access", "Проверить доступ")
                 symbol: "review"
-                enabled: project.text.startsWith("/") && !!access.team &&
-                         access.keys.includes(access.integration) && access.models.length > 0
+                enabled: (allProjects.checked || project.text.startsWith("/")) && !!access.team &&
+                         (!access.integration || access.keys.includes(access.integration)) &&
+                         (access.audience !== "model" || !!access.modelId)
                 onClicked: {
-                    access.draft = {path: project.text, team: access.team, key: access.integration,
-                                    models: access.models, full_snapshot: snapshot.checked,
+                    access.draft = {path: allProjects.checked ? "" : project.text, all_projects: allProjects.checked,
+                                    team: access.team, key: access.integration, audience: access.audience,
+                                    edit_id: access.editId, models: access.audience === "model" ? [access.modelId] : [],
+                                    full_snapshot: snapshot.checked,
                                     diff: diff.checked, patch: patch.checked};
                     access.send("project_access_preview", access.draft);
                 }
@@ -167,8 +288,8 @@ ColumnLayout {
         visible: !!access.preview
         Layout.fillWidth: true
         wrapMode: Text.Wrap
-        text: access.app.t("Check who can receive project data. Saving replaces any matching permissions.",
-                           "Проверьте, кому можно передавать данные проекта. При сохранении совпадающие разрешения обновятся.")
+        text: access.app.t("Check who can receive project data before saving.",
+                           "Перед сохранением проверьте, кому можно передавать данные проекта.")
     }
     Repeater {
         model: access.preview?.entries || (access.editing ? [] : access.grants || [])
@@ -181,7 +302,15 @@ ColumnLayout {
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     font.weight: Font.DemiBold
-                    text: [entry.modelData.team, entry.modelData.key, entry.modelData.model].join(" · ")
+                    text: access.recipient(entry.modelData)
+                }
+                ActionButton {
+                    objectName: "changeAccess"
+                    visible: !access.preview && !!entry.modelData.id
+                    enabled: !access.pending
+                    compact: true
+                    text: access.app.t("Edit", "Изменить")
+                    onClicked: access.edit(entry.modelData)
                 }
                 ActionButton {
                     objectName: "revokeAccess"
@@ -197,9 +326,38 @@ ColumnLayout {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
-                text: entry.modelData.path + "\n" +
-                      [entry.modelData.client, entry.modelData.provider, entry.modelData.profile,
-                       access.app.t("Account ", "Аккаунт ") + entry.modelData.account].filter(Boolean).join(" · ")
+                text: entry.modelData.all_projects
+                      ? access.app.t("All projects · current Git repository only", "Все проекты · только текущий Git-репозиторий")
+                      : entry.modelData.path
+            }
+            Label {
+                visible: !!access.preview
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: access.audienceNote(entry.modelData.audience)
+            }
+            Label {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                visible: !!text && !access.chooseAccounts
+                text: (entry.modelData.members?.length ? entry.modelData.members : [entry.modelData])
+                      .map(member => access.account(member)).join("\n")
+            }
+            Repeater {
+                model: access.chooseAccounts ? entry.modelData.members : []
+                delegate: Toggle {
+                    required property int index
+                    required property var modelData
+                    objectName: "accessAccount" + index
+                    text: access.account(modelData)
+                    checked: access.selectedAccounts[index] === true
+                    onToggled: {
+                        const next = access.selectedAccounts.slice();
+                        next[index] = checked;
+                        access.selectedAccounts = next;
+                    }
+                }
             }
             Label {
                 Layout.fillWidth: true
@@ -215,15 +373,22 @@ ColumnLayout {
         ActionButton {
             objectName: "editAccess"
             text: access.app.t("Back", "Назад")
-            onClicked: access.preview = null
+            onClicked: {
+                (access.preview.account_ids || []).forEach((id, i) => access.accountDraft[id] = access.selectedAccounts[i]);
+                access.chooseAccounts = false;
+                access.preview = null;
+            }
         }
         Item { Layout.fillWidth: true }
         ActionButton {
             objectName: "saveAccess"
-            text: access.app.t("Save permission", "Сохранить разрешение")
+            enabled: !access.chooseAccounts || access.selectedAccounts.includes(true)
+            text: access.editId ? access.app.t("Save changes", "Сохранить изменения")
+                                : access.app.t("Save permission", "Сохранить разрешение")
             symbol: "check"
             prominent: true
-            onClicked: access.send("project_access_grant", Object.assign({}, access.draft, {token: access.preview.token}))
+            onClicked: access.send("project_access_grant", Object.assign({}, access.draft,
+                                   {token: access.preview.token, account_selection: access.selectedAccounts}))
         }
     }
     Label {

@@ -128,11 +128,19 @@ The command authorizes normal steps. Choose eligible replacements inside the sel
 
 ### Project access
 
-On Linux and macOS open **Settings → Project access → Add permission**. Enter the absolute project directory, select **work** or **personal** and a saved integration. Check the exact model IDs, separated by commas. The form suggests IDs from saved participants. Remove any you do not want to authorize.
+On Linux and macOS open **Settings → Project access → Add permission**. Select **work** or **personal**. Click **Choose folder…** to select the project root or enter an absolute path. A folder rule applies from that folder and its subfolders. Alternatively, **All projects** uses the current Git checkout for each explicit team invocation. A linked worktree uses its own root. Outside a validated checkout this option adds no access.
 
-The default allows selected files and folders. You can independently allow the full filtered project, Git diff and proposed edits. Proposed edits stay in a separate workspace. Choose **Review access**, check the resolved path, provider, account fingerprint, models and permissions, then **Save permission**. Saving replaces matching entries. Use **Revoke** for an individual model. Revocation affects future launches including queued workers. It cannot recall data already sent.
+Choose who inherits the permission.
 
-For a compatible command started in this directory or a subdirectory, `routes_open` and `routes_workflow` list the nearest saved project in `project_access`. Pass its `scope_id` and project-relative paths to `routes_preview`. Every recipient must match. A change of directory identity, integration, model, provider account or API key may require new consent. A matching grant avoids another Agent Routes folder prompt. Host approval policies, provider limits and workflow restrictions still apply.
+- **Whole team** follows the selected team’s workflows and roster, including future participants, provider changes and account changes. Check the recipient list carefully, especially for teams that use personal accounts.
+- A saved integration with **All models** covers new models on approved provider accounts. If more than one account is available, you can deselect individual accounts in the preview. When you edit a rule, newly discovered accounts start unchecked. A new endpoint, account or API key requires an updated permission.
+- To restrict an integration to one model, choose it from the list or enter a custom ID. Existing model permissions retain their original scope.
+
+Select the rights you need. The default allows selected files and folders. You can independently allow the full filtered project, Git diff and proposed edits in an isolated copy. Choose **Review access**, check the scope and recipients, then save. Use **Edit** to change the folder, recipients or rights. Changes apply only on save. **Revoke** removes the rule for future launches, including queued workers. It cannot recall data already sent.
+
+The nearest explicit project sets the folder boundary. At the same root a project rule takes precedence over an all-projects rule for a matching recipient. Within each scope the order is model, integration, then team. Revoking a narrower rule can leave a broader rule in effect.
+
+`routes_open` and `routes_workflow` list applicable rules in `project_access`. Pass the returned `scope_id` and project-relative paths to `routes_preview`. Check the actual provider and model for each worker. A matching rule avoids another Agent Routes folder prompt. Host approval policies, provider limits and workflow restrictions still apply.
 
 With an empty Git baseline, an unrestricted diff includes the entire filtered project. This requires both permissions. Select specific paths to limit the diff instead. If the preview shows `material_notice`, the worker has no source files, diff content or prior inputs to inspect.
 

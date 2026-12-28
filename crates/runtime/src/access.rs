@@ -2,11 +2,25 @@
 //! command's generated instructions can mint a permission.
 use super::*;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Audience {
+    // Older v2 rows always represented an exact recipient.
+    #[default]
+    Model,
+    Integration,
+    Team,
+}
+
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Grant {
     id: String,
     root: Value,
+    #[serde(default)]
+    all_projects: bool,
+    #[serde(default)]
+    audience: Audience,
     team: String,
     key: String,
     model: String,
@@ -14,6 +28,9 @@ struct Grant {
     provider: String,
     profile: String,
     binding: String,
+    // An integration can route different models to different accounts.
+    #[serde(default)]
+    accounts: Map<(String, String)>,
     full_snapshot: bool,
     diff: bool,
     patch: bool,
@@ -21,20 +38,47 @@ struct Grant {
 
 impl Grant {
     fn view(&self) -> Value {
-        json!({
+        let mut row = json!({
             "path": self.root["path"], "team":self.team, "key":self.key, "model":self.model,
+            "all_projects":self.all_projects,"audience":self.audience,
             "client":self.client, "provider":self.provider, "profile":self.profile,
-            "account":self.binding.chars().take(12).collect::<String>(),
+            "account":short(&self.binding),
             "full_snapshot":self.full_snapshot, "diff":self.diff, "patch":self.patch
-        })
+        });
+        if self.audience == Audience::Integration {
+            row["members"] = Value::Array(
+                self.accounts
+                    .iter()
+                    .map(|(binding, (provider, source))| {
+                        json!({"key":self.key,"client":self.client,"profile":self.profile,
+                       "provider":provider,"source":source,"account":short(binding),"models":[]})
+                    })
+                    .collect(),
+            );
+        }
+        row
     }
 
     fn same_slot(&self, other: &Self) -> bool {
         self.team == other.team
+            && self.audience == other.audience
             && self.key == other.key
             && self.model == other.model
+            && self.all_projects == other.all_projects
             && self.root["path"] == other.root["path"]
     }
+
+    fn covers(&self, key: &str, model: &str) -> bool {
+        match self.audience {
+            Audience::Model => self.key == key && self.model == model,
+            Audience::Integration => self.key == key,
+            Audience::Team => true,
+        }
+    }
+}
+
+fn short(binding: &str) -> String {
+    binding.chars().take(12).collect()
 }
 
 fn file() -> std::path::PathBuf {
@@ -49,12 +93,65 @@ fn load() -> Result<Vec<Grant>> {
     Ok(serde_json::from_value(read(&path)?)?)
 }
 
+// Include direct participants as well as integrations shared via routes.
+fn roster(c: &Catalog, team: &str) -> Map<BTreeSet<String>> {
+    let mut keys = Map::<BTreeSet<String>>::new();
+    let mut add = |p: &Participant| {
+        let models = keys.entry(p.integration.clone()).or_default();
+        if let Some(model) = &p.model {
+            models.insert(model.clone());
+        }
+    };
+    for name in [team, &format!("{team}-team")] {
+        if let Some(r) = c.routes.get(name).filter(|r| r.enabled) {
+            r.participants.iter().for_each(&mut add);
+        }
+    }
+    for (key, entry) in &c.workflows {
+        if entry.variants.is_empty() && member_workflow(c, team, key) {
+            for step in &entry.graph.nodes {
+                step.participants.iter().for_each(&mut add);
+                for name in &step.routes {
+                    if let Some(r) = c.routes.get(name).filter(|r| r.enabled) {
+                        r.participants.iter().for_each(&mut add);
+                    }
+                }
+            }
+        }
+    }
+    keys
+}
+
+fn member_workflow(c: &Catalog, team: &str, key: &str) -> bool {
+    key == team
+        || c.workflows
+            .get(team)
+            .is_some_and(|e| e.graph.workflows.iter().any(|k| k == key))
+}
+
+fn members(c: &Catalog, team: &str) -> Value {
+    Value::Array(roster(c,team).into_iter().filter_map(|(key,models)| {
+        let t=c.targets.get(&key)?;
+        Some(json!({"key":key,"name":t.name,"client":t.kind,"profile":t.profile,"models":models}))
+    }).collect())
+}
+
 fn entries(grants: &[Grant]) -> Value {
+    let c = grants
+        .iter()
+        .any(|g| g.audience == Audience::Team)
+        .then(catalog::saved)
+        .and_then(Result::ok);
     Value::Array(
         grants
             .iter()
             .map(|g| {
                 let mut v = g.view();
+                if g.audience == Audience::Team
+                    && let Some(c) = &c
+                {
+                    v["members"] = members(c, &g.team);
+                }
                 if !g.id.is_empty() {
                     v["id"] = json!(g.id);
                 }
@@ -70,11 +167,57 @@ fn candidates(req: &Value) -> Result<Vec<Grant>> {
         matches!(team, "work" | "personal"),
         "choose work or personal"
     );
-    let key = field(req, "key")?;
+    let audience: Audience =
+        serde_json::from_value(req.get("audience").cloned().unwrap_or(json!("model")))?;
     let c = catalog::saved()?;
+    let all_projects = req["all_projects"] == true;
+    let root = if all_projects {
+        ensure!(
+            req["path"].as_str().unwrap_or_default().is_empty(),
+            "unexpected project path"
+        );
+        Value::Null
+    } else {
+        ws::root(Path::new(field(req, "path")?))?
+    };
+    let models: Vec<String> =
+        serde_json::from_value(req.get("models").cloned().unwrap_or(json!([])))?;
+    ensure!(
+        audience == Audience::Model || models.is_empty(),
+        "unexpected model selection"
+    );
+    let grant = || Grant {
+        root: root.clone(),
+        team: team.into(),
+        audience,
+        all_projects,
+        full_snapshot: req["full_snapshot"] == true,
+        diff: req["diff"] == true,
+        patch: req["patch"] == true,
+        ..Default::default()
+    };
+    if audience == Audience::Team {
+        ensure!(
+            req["key"].as_str().unwrap_or_default().is_empty(),
+            "unexpected integration"
+        );
+        ensure!(!roster(&c, team).is_empty(), "no members in this team");
+        return Ok(vec![grant()]);
+    }
+    let key = field(req, "key")?;
     let t = c.targets.get(key).context("unknown integration")?;
-    let root = ws::root(Path::new(field(req, "path")?))?;
-    let models: Vec<String> = serde_json::from_value(req["models"].clone())?;
+    let target = || Grant {
+        key: key.into(),
+        client: t.kind.clone(),
+        profile: t.profile.clone(),
+        ..grant()
+    };
+    if audience == Audience::Integration {
+        return Ok(vec![Grant {
+            accounts: providers::integration_accounts(t)?,
+            ..target()
+        }]);
+    }
     ensure!(
         (1..=64).contains(&models.len())
             && models.iter().collect::<BTreeSet<_>>().len() == models.len(),
@@ -82,8 +225,6 @@ fn candidates(req: &Value) -> Result<Vec<Grant>> {
     );
     let options = providers::models(t);
     let mut grants = Vec::new();
-    // Antigravity's login status is shared by every model. Probe it once
-    // per preview or save, even for long lists of model IDs.
     ensure!(
         models.iter().all(|m| providers::valid_model(m)),
         "invalid model or effort"
@@ -101,18 +242,10 @@ fn candidates(req: &Value) -> Result<Vec<Grant>> {
             None => providers::resolve_access(t, &model, level)?,
         };
         grants.push(Grant {
-            id: String::new(),
-            root: root.clone(),
-            team: team.into(),
-            key: key.into(),
             model,
-            client: t.kind.clone(),
             provider: field(&recipient, "provider")?.into(),
-            profile: t.profile.clone(),
             binding,
-            full_snapshot: req["full_snapshot"] == true,
-            diff: req["diff"] == true,
-            patch: req["patch"] == true,
+            ..target()
         });
     }
     Ok(grants)
@@ -138,15 +271,65 @@ pub fn panel(req: &Value) -> Result<Value> {
             .context("unknown project permission")?;
         grants.remove(index);
     } else {
-        let token = digest((&fresh, &grants));
+        let edit = req
+            .get("edit_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        if let Some(id) = edit {
+            ensure!(fresh.len() == 1, "select one rule to edit");
+            ensure!(
+                grants.iter().any(|g| g.id == id),
+                "unknown project permission"
+            );
+            ensure!(
+                !grants.iter().any(|g| g.id != id && g.same_slot(&fresh[0])),
+                "project permission already exists"
+            );
+        }
+        // The confirmation binds the full ordered account list. The panel
+        // can only narrow it. Keep newly added accounts off during an edit.
+        let previous = grants.iter().find(|g| {
+            g.audience == Audience::Integration
+                && g.key == fresh[0].key
+                && edit.map_or_else(|| g.same_slot(&fresh[0]), |id| g.id == id)
+        });
+        let selected: Vec<bool> = fresh[0]
+            .accounts
+            .keys()
+            .map(|key| previous.is_none_or(|old| old.accounts.contains_key(key)))
+            .collect();
+        let preview = entries(&fresh);
+        let token = digest((&fresh, &grants, edit, &preview));
         if action == "project_access_preview" {
-            return Ok(json!({"entries": entries(&fresh), "token":token}));
+            // Stable, panel-only IDs let Back preserve choices across changes
+            // in the account list without relying on the abbreviated labels.
+            let ids: Vec<_> = fresh[0]
+                .accounts
+                .keys()
+                .map(|key| digest(("account-choice", &fresh[0].key, key)))
+                .collect();
+            return Ok(json!({"entries":preview, "token":token,
+                "account_selection":selected, "account_ids":ids}));
         }
         ensure!(
             field(req, "token")? == token,
             "project access preview changed"
         );
-        grants.retain(|g| !fresh.iter().any(|f| f.same_slot(g)));
+        if fresh[0].audience == Audience::Integration {
+            let selected: Vec<bool> = match req.get("account_selection") {
+                Some(mask) => serde_json::from_value(mask.clone())?,
+                None => selected,
+            };
+            ensure!(
+                selected.len() == fresh[0].accounts.len() && selected.contains(&true),
+                "select a provider account"
+            );
+            let mut selected = selected.into_iter();
+            fresh[0]
+                .accounts
+                .retain(|_, _| selected.next() == Some(true));
+        }
+        grants.retain(|g| Some(g.id.as_str()) != edit && !fresh.iter().any(|f| f.same_slot(g)));
         for g in &mut fresh {
             g.id = uid();
         }
@@ -188,32 +371,56 @@ pub(super) fn project(c: &Catalog, command: &str, here: &Value) -> Result<Option
         return Ok(None);
     };
     let mut grants = load()?;
+    // Dynamic grants require an explicit team command, its declared workflow
+    // or its roster route. A similar-looking public name grants no membership.
+    let managed = (command == team || command == format!("{team}-team"))
+        && c.routes.contains_key(command)
+        || flow::entry(c, command).is_ok_and(|(key, _)| member_workflow(c, team, key));
+    grants.retain(|g| {
+        g.team == team && (managed || !g.all_projects && g.audience == Audience::Model)
+    });
     if grants.is_empty() {
         return Ok(None);
     }
     let dir = ws::physical(here)?;
-    grants
-        .retain(|g| g.team == team && g.root["path"].as_str().is_some_and(|p| dir.starts_with(p)));
-    let Some(path) = grants
+    let explicit = grants
         .iter()
+        .filter(|g| !g.all_projects)
         .filter_map(|g| g.root["path"].as_str())
-        .max_by_key(|s| s.len())
-    else {
-        return Ok(None);
+        .filter(|p| dir.starts_with(p))
+        .max_by_key(|s| s.len());
+    let git_root = if grants.iter().any(|g| g.all_projects) {
+        ws::git_root(here).ok().flatten()
+    } else {
+        None
     };
-    // Never fall back to a broader parent when the closest root was replaced.
-    let Ok(root) = ws::root(Path::new(path)) else {
+    let root = if let Some(path) = explicit {
+        // A replaced project must never fall back to a broader grant.
+        let Ok(current) = ws::root(Path::new(path)) else {
+            return Ok(None);
+        };
+        if !grants.iter().any(|g| !g.all_projects && g.root == current) {
+            return Ok(None);
+        }
+        current
+    } else if let Some(root) = &git_root {
+        root.clone()
+    } else {
         return Ok(None);
     };
     grants.retain(|g| {
-        g.root == root
-            && c.targets
-                .get(&g.key)
-                .is_some_and(|t| t.kind == g.client && t.profile == g.profile)
+        if g.all_projects {
+            git_root.as_ref() == Some(&root)
+        } else {
+            g.root == root
+        }
     });
     if grants.is_empty() || catalog::saved().is_err() {
         return Ok(None);
     }
+    // A project rule takes precedence over a global one. Within a project,
+    // a specific model or integration can restrict a team-wide permission.
+    grants.sort_by_key(|g| (g.all_projects, g.audience));
     Ok(Some(Project {
         scope_id: format!("project-{}", digest((team, &root))),
         root,
@@ -222,13 +429,17 @@ pub(super) fn project(c: &Catalog, command: &str, here: &Value) -> Result<Option
 }
 
 impl Project {
-    pub fn view(&self) -> Value {
+    pub fn view(&self, c: &Catalog) -> Value {
         Value::Array(
             self.grants
                 .iter()
                 .map(|g| {
                     let mut v = g.view();
                     v["scope_id"] = json!(self.scope_id);
+                    v["path"] = self.root["path"].clone();
+                    if g.audience == Audience::Team {
+                        v["members"] = members(c, &g.team);
+                    }
                     v
                 })
                 .collect(),
@@ -243,19 +454,33 @@ impl Project {
         Ok(self)
     }
 
+    fn rule(&self, key: &str, model: &str) -> Result<&Grant> {
+        self.grants
+            .iter()
+            .find(|g| g.covers(key, model))
+            .context("project permission missing for this integration or model")
+    }
+
     pub fn authorize(
         &self,
         key: &str,
-        model: &str,
+        recipient: &Value,
         binding: &str,
         permit: &mut Permit,
         patch: bool,
     ) -> Result<Value> {
-        let grant = self
-            .grants
-            .iter()
-            .find(|g| g.key == key && g.model == model && g.binding == binding)
-            .context("project permission missing for this integration, model or account")?;
+        let model = field(recipient, "model")?;
+        let grant = self.rule(key, model)?;
+        // The workflow has already checked the participant ID. Team grants
+        // explicitly follow that roster. Other grants pin their recipients.
+        ensure!(
+            match grant.audience {
+                Audience::Team => true,
+                Audience::Integration => grant.accounts.contains_key(binding),
+                Audience::Model => grant.binding == binding,
+            },
+            "project permission missing for this account"
+        );
         ensure!(
             !permit.full_snapshot || grant.full_snapshot,
             "project permission excludes full snapshot"
@@ -266,7 +491,14 @@ impl Project {
         );
         ensure!(!patch || grant.patch, "project permission excludes patches");
         permit.fingerprints.push(digest(grant));
-        Ok(grant.view())
+        let mut v = grant.view();
+        v["path"] = self.root["path"].clone();
+        v["key"] = json!(key);
+        v["account"] = json!(short(binding));
+        for k in ["model", "client", "provider", "profile"] {
+            v[k] = recipient[k].clone();
+        }
+        Ok(v)
     }
 }
 
@@ -302,14 +534,14 @@ impl Permit {
         Ok(())
     }
 
-    pub fn recheck(&self, c: &Catalog, cmd: &str, n: usize) -> Result<()> {
+    pub fn recheck(&self, c: &Catalog, cmd: &str, n: usize, row: &Value) -> Result<()> {
         let scope = project(c, cmd, &self.here)?.context("project permission revoked")?;
         ensure!(
             scope.scope_id == self.scope_id
-                && scope
-                    .grants
-                    .iter()
-                    .any(|g| digest(g) == self.fingerprints[n - 1]),
+                && digest(scope.rule(
+                    field(row, "integration")?,
+                    field(&row["recipient"], "model")?
+                )?) == self.fingerprints[n - 1],
             "project permission changed"
         );
         Ok(())

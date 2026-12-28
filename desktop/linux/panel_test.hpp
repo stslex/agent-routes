@@ -264,27 +264,68 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         auto press = [&](const QString &name) {
             return check("if (!control.enabled) return false; control.click(); return true", item(name));
         };
-        if (!settled() || !press("addAccess") || !replaceText("accessPath", QDir::homePath() + "/code")
+        auto *picker = access ? access->findChild<QObject *>("projectFolderPicker") : nullptr;
+        const auto typed = QDir::homePath() + "/code";
+        const auto selected = typed + QString::fromUtf8("/Проект #1 %20");
+        auto pick = [&](const char *action) {
+            if (!picker || !press("chooseProjectFolder")
+                || !QTest::qWaitFor([&] { return picker->property("visible").toBool(); }, 1500))
+                return false;
+            return picker->setProperty("selectedFolder", QUrl::fromLocalFile(selected))
+                && QMetaObject::invokeMethod(picker, action)
+                && QTest::qWaitFor([&] { return !picker->property("visible").toBool(); }, 1500);
+        };
+        if (!settled() || !press("addAccess") || !replaceText("accessPath", typed)
+            || !QDir().mkpath(selected) || !pick("reject") || item("accessPath")->property("text") != typed
+            || !pick("accept") || item("accessPath")->property("text") != selected
             || !check(R"JS(
+                if (control.audience !== "team") return false
                 control.chooseIntegration("new-test")
-                return !control.team && control.models.join() === "offline,typed"
+                return !control.team && control.modelOptions.join() === "offline,typed" &&
+                    control.audience === "integration" && !control.modelId &&
+                    !control.pending && !control.preview && !control.grants.length
             )JS", access)
             || !check("return !control.enabled", item("previewAccess"))
             || !check("control.team = 'work'; return true", access)
             || !press("previewAccess") || !settled()
             || !check(R"JS(
-                return !control.grants.length && !!control.preview.token && control.preview.entries.length === 2
-                    && control.preview.entries.every(row => row.team === "work" && row.account &&
-                        row.key === "new-test" && !row.full_snapshot && !row.diff && !row.patch)
+                const row = control.preview.entries[0]
+                return !control.grants.length && !!control.preview.token && control.preview.entries.length === 1
+                    && row.team === "work" && row.audience === "integration" && row.key === "new-test"
+                    && !row.all_projects && !row.full_snapshot && !row.diff && !row.patch
+                    && !control.draft.models.length && row.members.length > 0
             )JS", access)
             || !press("editAccess") || !check("return !control.preview && control.editing", access)
             || !press("previewAccess") || !settled() || !press("saveAccess") || !settled()
-            || !check("return !control.editing && !control.preview && control.grants.length === 2", access))
+            || !check("return !control.editing && !control.preview && control.grants.length === 1", access))
             return false;
         QTest::qWait(40);
         window->grabWindow().save("project-access.png");
-        if (!press("revokeAccess") || !settled() || !check("return control.grants.length === 1", access)
+        if (!press("changeAccess") || item("accessPath")->property("text") != selected
+            || !check(R"JS(
+                return control.editId === control.grants[0].id && control.team === "work" &&
+                    control.integration === "new-test" && control.audience === "integration"
+            )JS", access)
+            || !press("allProjects") || item("accessPath") || item("chooseProjectFolder")
+            || !press("previewAccess") || !settled()
+            || !check(R"JS(
+                return !control.grants[0].all_projects && control.preview.entries[0].all_projects &&
+                    control.draft.path === "" && control.draft.edit_id === control.grants[0].id
+            )JS", access)
+            || !press("saveAccess") || !settled()
+            || !check("return control.grants.length === 1 && control.grants[0].all_projects", access)
             || !press("revokeAccess") || !settled() || !check("return control.grants.length === 0", access))
+            return false;
+        // Back must not silently reselect an excluded provider account.
+        if (!press("addAccess") || !replaceText("accessPath", typed)
+            || !check("control.team = 'work'; control.chooseIntegration('zz-zai'); return true", access)
+            || !press("previewAccess") || !settled() || !press("accessAccount0")
+            || !press("editAccess") || !press("allProjects") || !press("previewAccess") || !settled()
+            || !check("return !control.checked", item("accessAccount0"))
+            || !press("accessAccount1") || !check("return !control.enabled", item("saveAccess"))
+            || !press("accessAccount1") || !press("saveAccess") || !settled()
+            || !check("return control.grants[0].members.length === 1", access)
+            || !press("revokeAccess") || !settled())
             return false;
         if (!check("page.section = 'commands'; return true")) return false;
         return tray && spin && check(R"JS(

@@ -170,6 +170,45 @@ pub fn resolve_access(t: &Integration, model: &str, level: &str) -> Result<(Valu
     Ok((prepared.recipient, prepared.access_identity))
 }
 
+/// Resolve accounts directly, without depending on model suggestions. One
+/// unsupported or signed-out provider must not hide another valid account.
+pub fn integration_accounts(t: &Integration) -> Result<Map<(String, String)>> {
+    let ids = match t.kind.as_str() {
+        "opencode" => relay::opencode()?["providers"]
+            .as_object()
+            .context("missing OpenCode providers")?
+            .keys()
+            .filter(|id| !id.is_empty() && !id.contains('/'))
+            .cloned()
+            .collect(),
+        "zai" => vec!["zai".to_owned(), "zai-coding-plan".to_owned()],
+        _ => vec![String::new()],
+    };
+    let mut accounts = Map::new();
+    for id in &ids {
+        let prepared = match prepare_recipient(t, Selection::Account(id)) {
+            Ok(p) => p,
+            Err(_) if ids.len() > 1 => continue,
+            Err(e) => return Err(e),
+        };
+        accounts.insert(
+            prepared.access_identity,
+            (
+                text(&prepared.recipient["provider"])?.to_owned(),
+                id.clone(),
+            ),
+        );
+    }
+    ensure!(!accounts.is_empty(), "no supported signed-in accounts");
+    Ok(accounts)
+}
+
+#[derive(Clone, Copy)]
+enum Selection<'a> {
+    Model(&'a str, &'a str),
+    Account(&'a str),
+}
+
 /// Inspect the signed-in Antigravity account without opening a project or
 /// sending a prompt. Only the opaque pin crosses the local panel boundary.
 #[cfg(target_os = "macos")]
@@ -211,10 +250,6 @@ fn prepare(t: &Integration, model: &str, level: &str) -> Result<Prepared> {
         valid_model(model) && levels(t).contains(&level),
         "invalid model or effort"
     );
-    let path = executable(t)?;
-    ar_sandbox::preflight()?;
-    let skills = skills(t)?;
-    let (mut codex, mut relay, mut gemini) = (None, None, None);
     if (t.kind == "codex" || t.codex_login)
         && let Ok(doc) = read(&codex_home().join("models_cache.json"))
         && let Some(row) = doc["models"]
@@ -231,6 +266,14 @@ fn prepare(t: &Integration, model: &str, level: &str) -> Result<Prepared> {
             "unsupported model effort"
         );
     }
+    prepare_recipient(t, Selection::Model(model, level))
+}
+
+fn prepare_recipient(t: &Integration, selection: Selection<'_>) -> Result<Prepared> {
+    let path = executable(t)?;
+    ar_sandbox::preflight()?;
+    let skills = skills(t)?;
+    let (mut codex, mut relay, mut gemini) = (None, None, None);
     let (provider, funding, marker) = match t.kind.as_str() {
         "codex" => {
             let v = codex.insert(login()?);
@@ -263,12 +306,12 @@ fn prepare(t: &Integration, model: &str, level: &str) -> Result<Prepared> {
         "hermes" | "zai" | "opencode" => {
             #[cfg(target_os = "linux")]
             which("socat")?;
-            let r = relay.insert(relay::Relay::resolve(t, model, level)?);
+            let r = relay.insert(relay::Relay::resolve(t, selection)?);
             (
                 reqwest::Url::parse(&r.url)?.host_str().unwrap().to_string(),
                 if t.codex_login {
                     "Codex login"
-                } else if t.kind == "zai" && model.starts_with("zai-coding-plan/") {
+                } else if t.kind == "zai" && r.url == relay::ZAI_CODING_URL {
                     "Coding Plan"
                 } else {
                     "API"

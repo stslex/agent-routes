@@ -18,6 +18,7 @@
 #include <QStyle>
 #include <QSystemTrayIcon>
 #include <QTimer>
+#include <QUrl>
 #include <QUuid>
 #ifdef AR_PANEL_TEST
 #include "panel_test.hpp"
@@ -162,6 +163,13 @@ class Bridge : public QObject {
         preferences.setValue(key, value);
     }
     Q_INVOKABLE void copy(const QString &value) { QApplication::clipboard()->setText(value); }
+    Q_INVOKABLE QUrl folderUrl(const QString &path) const {
+        return QUrl::fromLocalFile(QDir::isAbsolutePath(path) && QDir(path).exists()
+                                       ? path : QDir::homePath());
+    }
+    Q_INVOKABLE QString localFolder(const QUrl &url) const {
+        return url.isLocalFile() && url.host().isEmpty() ? url.toLocalFile() : QString();
+    }
     Q_INVOKABLE bool showTray(bool enabled) {
         tray.setVisible(enabled && QSystemTrayIcon::isSystemTrayAvailable());
         return tray.isVisible();

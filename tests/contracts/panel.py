@@ -46,6 +46,9 @@ with tempfile.TemporaryDirectory() as home:
     # Exercise account-bound project access without any live account or worker.
     (Path(home) / "code").mkdir()
     (fake.parent / "codex").symlink_to(fake)
+    (fake.parent / "opencode").symlink_to(fake)
+    (fake.parent / "socat").symlink_to(fake)
+    env["ZAI_API_KEY"] = "synthetic"
     (cache.parent / "auth.json").write_text(json.dumps({
         "tokens": {"account_id": "synthetic", "access_token": "synthetic"}
     }))
@@ -94,6 +97,7 @@ with tempfile.TemporaryDirectory() as home:
             "test": {"name": "Test", "kind": "codex"},
             "zz-agy": {"name": "Antigravity", "kind": "agy"},
             "zz-mac": {"name": "Imported", "kind": "hermes", "codex_login": True},
+            "zz-zai": {"name": "Two accounts", "kind": "zai"},
         },
         "routes": {"team": {"name": "Team", "participants": people(1)}},
         "workflows": {

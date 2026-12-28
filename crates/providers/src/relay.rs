@@ -6,6 +6,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 const MAX_CONNECTIONS: usize = 8;
+pub(super) const ZAI_CODING_URL: &str = "https://api.z.ai/api/coding/paas/v4";
 
 type Reply = Response<reqwest::Body>;
 
@@ -163,7 +164,11 @@ pub(super) fn wire_model<'a>(kind: &str, model: &'a str) -> Result<&'a str> {
 }
 
 impl Relay {
-    pub fn resolve(t: &Integration, model: &str, level: &str) -> Result<Self> {
+    pub(super) fn resolve(t: &Integration, selection: Selection<'_>) -> Result<Self> {
+        let (model, level) = match selection {
+            Selection::Model(model, level) => (Some(model), level),
+            Selection::Account(_) => (None, ""),
+        };
         let mut account = None;
         let mut responses = false;
         let mut ca = None;
@@ -194,7 +199,7 @@ impl Relay {
             if name == "openai-api" && selected["api_mode"] == "codex_responses" {
                 responses = true;
                 ensure!(
-                    selected["default"] == model
+                    model.is_none_or(|m| selected["default"] == m)
                         && text(&selected["base_url"])?.trim_end_matches('/')
                             == "https://api.openai.com/v1",
                     "invalid Responses provider"
@@ -207,9 +212,9 @@ impl Relay {
                 let entry = &v["providers"][name.trim_start_matches("custom:")];
                 ensure!(
                     entry["api_mode"].as_str().unwrap_or("chat_completions") == "chat_completions"
-                        && (selected["default"] == model
-                            || entry["model"] == model
-                            || entry["models"].get(model).is_some()),
+                        && model.is_none_or(|m| selected["default"] == m
+                            || entry["model"] == m
+                            || entry["models"].get(m).is_some()),
                     "model unavailable in profile"
                 );
                 if let Some(p) = entry["ssl_ca_cert"].as_str() {
@@ -221,11 +226,17 @@ impl Relay {
                 )
             }
         } else {
-            let (id, m) = model.split_once('/').context("use provider/model")?;
+            let (id, requested) = match selection {
+                Selection::Account(id) => (id, None),
+                Selection::Model(name, _) => {
+                    let (id, m) = name.split_once('/').context("use provider/model")?;
+                    (id, Some(m))
+                }
+            };
             if t.kind == "zai" {
                 let url = match id {
                     "zai" => "https://api.z.ai/api/paas/v4",
-                    "zai-coding-plan" => "https://api.z.ai/api/coding/paas/v4",
+                    "zai-coding-plan" => ZAI_CODING_URL,
                     _ => anyhow::bail!("unknown Z.ai endpoint"),
                 };
                 (
@@ -238,12 +249,20 @@ impl Relay {
             } else {
                 let v = opencode()?;
                 let provider = &v["providers"][id];
-                let row = &provider["models"][m];
+                let supported = |m: &str| {
+                    let row = &provider["models"][m];
+                    row.is_object()
+                        && row["modelID"].as_str().unwrap_or(m) == m
+                        && row.get("package").is_none()
+                };
                 ensure!(
                     provider["package"] == "@opencode/ai/providers/openai-compatible"
-                        && row.is_object()
-                        && row["modelID"].as_str().unwrap_or(m) == m
-                        && row.get("package").is_none(),
+                        && match requested {
+                            Some(m) => supported(m),
+                            None => provider["models"]
+                                .as_object()
+                                .is_some_and(|rows| rows.keys().any(|m| supported(m))),
+                        },
                     "unsupported OpenCode model"
                 );
                 if let Some(p) = env::var_os("AGENT_ROUTES_OPENCODE_CA")
@@ -311,7 +330,11 @@ impl Relay {
             account,
             ca,
             proxy,
-            model: wire_model(&t.kind, model)?.into(),
+            model: model
+                .map(|m| wire_model(&t.kind, m))
+                .transpose()?
+                .unwrap_or_default()
+                .into(),
             effort: level.into(),
             responses,
             token: uid(),
