@@ -1,3 +1,4 @@
+#include "folder_portal.hpp"
 #include <QApplication>
 #include <QClipboard>
 #include <QDir>
@@ -193,6 +194,11 @@ class Bridge : public QObject {
     void reply(QString tag, QVariant data, QString error);
 };
 int main(int argc, char **argv) {
+#ifdef AR_PANEL_TEST
+    // The automatic fixture must never open a real desktop dialog.
+    if (!qEnvironmentVariableIsSet("AR_PORTAL_TEST"))
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+#endif
     QApplication app(argc, argv);
     app.setApplicationName("Agent Routes");
     const auto args = app.arguments();
@@ -220,6 +226,14 @@ int main(int argc, char **argv) {
         return 6;
     }
 #endif
+#ifdef AR_PANEL_TEST
+    FixturePortal mockPortal;
+    if (qEnvironmentVariableIsSet("AR_PORTAL_TEST") && !mockPortal.start())
+        return 7;
+    FolderPortal folderPortal(mockPortal.service);
+#else
+    FolderPortal folderPortal;
+#endif
     QQmlApplicationEngine qml;
 #ifdef AR_PANEL_TEST
     // Nix builds can disable the Qt warning categories. Always include QML
@@ -230,6 +244,7 @@ int main(int argc, char **argv) {
     });
 #endif
     qml.rootContext()->setContextProperty("native", &bridge);
+    qml.rootContext()->setContextProperty("folderPortal", &folderPortal);
     qml.load(QUrl("qrc:/Main.qml"));
     if (qml.rootObjects().isEmpty())
         return 1;

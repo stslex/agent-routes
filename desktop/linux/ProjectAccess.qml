@@ -80,6 +80,8 @@ ColumnLayout {
         editing = true;
     }
     function cancel() {
+        folderPortal.cancel();
+        folderPicker.close();
         preview = draft = null;
         accountDraft = {};
         chooseAccounts = false;
@@ -166,18 +168,32 @@ ColumnLayout {
     FolderDialog {
         id: folderPicker
         objectName: "projectFolderPicker"
+        property bool fallback: false
+        options: fallback ? FolderDialog.DontUseNativeDialog : 0
         title: access.app.t("Choose project folder", "Выберите папку проекта")
         acceptLabel: access.app.t("Choose", "Выбрать")
         rejectLabel: access.app.t("Cancel", "Отмена")
-        onAccepted: {
-            const path = native.localFolder(selectedFolder);
+        function apply(url) {
+            const path = native.localFolder(url);
             if (path && access.editing && !allProjects.checked && !access.preview && !access.pending)
                 project.text = path;
+        }
+        onAccepted: apply(selectedFolder)
+    }
+    Connections {
+        target: folderPortal
+        function onFinished(fallback, folder) {
+            if (fallback && access.editing && access.ready) {
+                folderPicker.fallback = true;
+                folderPicker.open();
+            } else {
+                folderPicker.apply(folder);
+            }
         }
     }
     FormGroup {
         visible: access.editing && !access.preview
-        enabled: !access.pending
+        enabled: !access.pending && !folderPortal.active
         Toggle {
             id: allProjects
             objectName: "allProjects"
@@ -199,7 +215,9 @@ ColumnLayout {
                 compact: true
                 onClicked: {
                     folderPicker.currentFolder = native.folderUrl(project.text);
-                    folderPicker.open();
+                    folderPicker.fallback = false;
+                    if (!folderPortal.open(access.app, folderPicker.currentFolder, folderPicker.title, folderPicker.acceptLabel))
+                        folderPicker.open();
                 }
             }
         }

@@ -194,12 +194,17 @@ ApplicationWindow {
     palette.button: dark ? "#303030" : "#f1f1f1"
     palette.brightText: critical
     palette.midlight: chosen
+    // The fallback picker uses Light for the toolbars and a translucent
+    // highlight on the current folder. Keep its foreground high-contrast.
+    palette.light: surface
+    palette.dark: chosen
     palette.window: group
     palette.base: dark ? "#262626" : "#ffffff"
     palette.toolTipBase: group
     palette.toolTipText: ink
     palette.highlight: accent
-    palette.highlightedText: surface
+    palette.highlightedText: ink
+    contentItem.palette.highlightedText: win.surface
     readonly property var fixturePage: [activity, routes, workflows, integrations, usage, preferences][page] || null
     function finishQuit() {
         hide();

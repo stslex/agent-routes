@@ -2,10 +2,47 @@
 #pragma once
 
 #include <algorithm>
+#include <QDBusArgument>
+#include <QDBusVirtualObject>
 #include <QInputMethodEvent>
 #include <QQuickItem>
 #include <QSignalSpy>
 #include <QTest>
+
+// Use a second connection on the test bus, never the desktop's real name.
+class FixturePortal : public QDBusVirtualObject {
+    int calls = 0;
+  public:
+    const QString service = "org.agentroutes.Test.Portal";
+    bool start() {
+        auto bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "folder-test");
+        return bus.registerService(service) && bus.registerVirtualObject("/org/freedesktop/portal/desktop", this);
+    }
+    QString introspect(const QString &) const override { return {}; }
+    bool handleMessage(const QDBusMessage &msg, const QDBusConnection &bus) override {
+        const auto args = msg.arguments();
+        if (msg.member() == "Get" && args.value(1) == "version")
+            return bus.send(msg.createReply(QVariant::fromValue(QDBusVariant(4u))));
+        if (msg.member() != "OpenFile") return false;
+        const auto options = qdbus_cast<QVariantMap>(args.value(2));
+        if (!options["directory"].toBool() || options["multiple"].toBool()
+            || options["current_folder"].toByteArray() != QFile::encodeName(QDir::homePath() + "/code").append('\0'))
+            return false;
+        // Cancel the first request. The second uses a different response path.
+        const bool cancel = ++calls == 1;
+        const auto handle = msg.path() + "/request/" + msg.service().mid(1).replace('.', '_') + "/" +
+                            options["handle_token"].toString() + (cancel ? "" : "_other");
+        bus.send(msg.createReply(QVariant::fromValue(QDBusObjectPath(handle))));
+        QTimer::singleShot(100, this, [handle, bus, cancel] {
+            auto answer = QDBusMessage::createSignal(handle, "org.freedesktop.portal.Request", "Response");
+            const auto url = QUrl::fromLocalFile(QDir::homePath() + QString::fromUtf8("/code/Проект #1 %20"));
+            const QVariantMap data{{"uris", QStringList{url.toString(QUrl::FullyEncoded)}}};
+            answer << (cancel ? 1u : 0u) << (cancel ? QVariantMap{} : data);
+            bus.send(answer);
+        });
+        return true;
+    }
+};
 
 static QQuickItem *visibleItem(QQuickItem *root, const QString &name) {
     if (!root->isVisible())
@@ -268,9 +305,40 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         const auto typed = QDir::homePath() + "/code";
         const auto selected = typed + QString::fromUtf8("/Проект #1 %20");
         auto pick = [&](const char *action) {
-            if (!picker || !press("chooseProjectFolder")
-                || !QTest::qWaitFor([&] { return picker->property("visible").toBool(); }, 1500))
+            if (!picker || !press("chooseProjectFolder"))
                 return false;
+            if (qEnvironmentVariableIsSet("AR_PORTAL_TEST"))
+                return QTest::qWaitFor([&] {
+                    auto *button = item("chooseProjectFolder");
+                    return button && button->isEnabled();
+                }, 2000)
+                    && !picker->property("visible").toBool();
+            if (!QTest::qWaitFor([&] { return picker->property("visible").toBool(); }, 4500))
+                return false;
+            if (qstrcmp(action, "reject") == 0) {
+                QTest::qWait(80);
+                bool captured = false;
+                for (auto *w : QGuiApplication::topLevelWindows()) {
+                    auto *popup = qobject_cast<QQuickWindow *>(w);
+                    if (!popup || !popup->isVisible() || popup == window)
+                        continue;
+                    const QImage shot = popup->grabWindow();
+                    shot.save("folder-picker.png");
+                    if (shot.isNull())
+                        return false;
+                    captured = true;
+                    // The left margin of both toolbars must follow the panel theme.
+                    const bool dark = window->property("dark").toBool();
+                    for (int y : {shot.height() / 12, shot.height() * 11 / 12}) {
+                        if ((qGray(shot.pixel(shot.width() / 60, y)) < 128) != dark) {
+                            qWarning() << "Wrong folder picker toolbar theme";
+                            return false;
+                        }
+                    }
+                }
+                if (!captured && QGuiApplication::platformName() == "offscreen")
+                    return false;
+            }
             return picker->setProperty("selectedFolder", QUrl::fromLocalFile(selected))
                 && QMetaObject::invokeMethod(picker, action)
                 && QTest::qWaitFor([&] { return !picker->property("visible").toBool(); }, 1500);

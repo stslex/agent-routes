@@ -14,10 +14,11 @@ in {
       </fontconfig>
     '';
     AR_BIN = pkgs.lib.getExe package;
-    nativeBuildInputs = [pkgs.python3];
+    nativeBuildInputs = [pkgs.python3 pkgs.dbus];
   } ''
     AR_THEME=light AR_LANGUAGE=en python3 -B ${../tests/contracts/panel.py}
-    AR_THEME=dark AR_LANGUAGE=ru python3 -B ${../tests/contracts/panel.py}
+    AR_THEME=dark AR_LANGUAGE=ru AR_PORTAL_TEST=1 dbus-run-session \
+      --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- python3 -B ${../tests/contracts/panel.py}
     AR_COMPACT=1 AR_THEME=dark AR_LANGUAGE=ru python3 -B ${../tests/contracts/panel.py}
     touch "$out"
   '';
