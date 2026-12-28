@@ -163,6 +163,13 @@ pub fn resolve(t: &Integration, model: &str, level: &str) -> Result<Value> {
     Ok(prepare(t, model, level)?.recipient)
 }
 
+/// Keep the durable account binding local. Normal previews still pin the exact
+/// credentials and client binary, even after a routine login token refresh.
+pub fn resolve_access(t: &Integration, model: &str, level: &str) -> Result<(Value, String)> {
+    let prepared = prepare(t, model, level)?;
+    Ok((prepared.recipient, prepared.access_identity))
+}
+
 /// Inspect the signed-in Antigravity account without opening a project or
 /// sending a prompt. Only the opaque pin crosses the local panel boundary.
 #[cfg(target_os = "macos")]
@@ -180,6 +187,7 @@ pub fn current_google_account() -> Result<String> {
 // local material we will use to the fingerprint bound by the preview.
 struct Prepared {
     recipient: Value,
+    access_identity: String,
     executable: PathBuf,
     #[cfg(target_os = "macos")]
     hermes: Option<ar_sandbox::Hermes>,
@@ -189,7 +197,7 @@ struct Prepared {
     gemini: Option<String>,
 }
 
-fn valid_model(model: &str) -> bool {
+pub fn valid_model(model: &str) -> bool {
     model.len() <= 100
         && !model_key(model).is_empty()
         && model
@@ -270,6 +278,21 @@ fn prepare(t: &Integration, model: &str, level: &str) -> Result<Prepared> {
         }
         _ => bail!("unknown client"),
     };
+    // Login tokens rotate. Bind to the account when the adapter knows it.
+    // For API credentials a key rotation requires a fresh permission.
+    let account = if let Some(v) = &codex
+        && text(&v["OPENAI_API_KEY"]).is_err()
+        && let Ok(id) = text(&v["tokens"]["account_id"])
+    {
+        digest(id)
+    } else if let Some(r) = &relay
+        && r.account.is_some()
+    {
+        digest((&r.url, &r.ca, &r.proxy, &r.account))
+    } else {
+        marker.clone()
+    };
+    let access_identity = digest((&t.kind, &t.profile, &provider, funding, account));
     #[cfg(target_os = "macos")]
     let hermes = if t.kind == "hermes" {
         ar_sandbox::Hermes::resolve(&path)?
@@ -283,6 +306,7 @@ fn prepare(t: &Integration, model: &str, level: &str) -> Result<Prepared> {
     };
     let meta = path.metadata()?;
     Ok(Prepared {
+        access_identity,
         recipient: json!({"provider":provider,"funding":funding,"profile":t.profile,"client":t.kind,
             "identity":digest((t,marker,&path,meta.len(),meta.modified()?,&skills))}),
         executable: path,
@@ -379,6 +403,7 @@ pub async fn execute(
         codex,
         relay,
         gemini,
+        ..
     } = prepare(t, model, level)?;
     ensure!(
         recipient["identity"] == expected["identity"],

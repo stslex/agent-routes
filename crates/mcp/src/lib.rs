@@ -58,7 +58,7 @@ fn tools() -> Vec<Tool> {
     );
     add(
         "routes_open",
-        "Open a user-selected command in this invocation folder. Report the exact active model. Check dispatch_first for team steps to preview before your own detailed analysis.",
+        "Open a user-selected command in this invocation folder. Report the exact active model. Check project_access for saved permissions and dispatch_first for team steps to preview before your own detailed analysis.",
         "command_id goal lead_model? preview_only?",
     );
     add(
@@ -68,12 +68,12 @@ fn tools() -> Vec<Tool> {
     );
     add(
         "routes_authorize",
-        "Directly ask the user to approve an external folder or last-resort takeover.",
+        "Directly ask the user to approve an additional folder without matching project_access or a last-resort takeover.",
         "invocation_id purpose folder? patch? workflow? workflow_call_id? step? phase?",
     );
     add(
         "routes_preview",
-        "Prepare one step locally. Use assignments for team steps. Use lead=true only on an explicit lead node or with one-time takeover approval. Only for a skippable branch with no applicable work, send skip_reason alone with the step identifiers. For a dynamic pass include workflow and workflow_call_id. Select accepted inputs explicitly. For authorized project-wide review or planning use full_snapshot=true and diff=true together, omit files, and optionally set base (default HEAD). No worker receives data until routes_start.",
+        "Prepare one step locally. For matching saved project_access, pass its scope_id and project-relative paths. Check the verified recipient before starting. Use assignments for team steps. Use lead=true only on an explicit lead node or with one-time takeover approval. Only for a skippable branch with no applicable work, send skip_reason alone with the step identifiers. For a dynamic pass include workflow and workflow_call_id. Select accepted inputs explicitly. For authorized project-wide review or planning use full_snapshot=true and diff=true together, omit files, and optionally set base (default HEAD). No worker receives data until routes_start.",
         "invocation_id phase assignments? lead? skip_reason? workflow? workflow_call_id? workflow_reason? step? scope_id? files? diff? base? full_snapshot? inputs? competing? compare? parallelism?",
     );
     add(
@@ -319,7 +319,7 @@ impl Server {
 }
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions("Only explicit commands. You are the lead. Use routes_open with your active model, preview, then start. Unless preview_only, launch authorized independent workers before your own detailed analysis and work in parallel. No additional planner. Never delegate to your own model or alias. Ask directly for external folders and last-resort takeover.")
+        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions("Only explicit commands. You are the lead. Use routes_open with your active model, preview, then start. Unless preview_only, launch authorized independent workers before your own detailed analysis and work in parallel. No additional planner. Never delegate to your own model or alias. Use matching project_access scope_id when available. Ask directly for other external folders and last-resort takeover. Respect host policy.")
     }
     async fn list_tools(
         &self,

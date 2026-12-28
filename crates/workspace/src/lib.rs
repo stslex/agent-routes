@@ -564,8 +564,12 @@ pub fn snapshot_into(
         Map::new()
     };
     let mut delta = String::new();
+    let mut all_added = false;
     if diff {
         let old = baseline(&p, base, files, repo.as_ref())?;
+        // With no baseline (including an unborn HEAD) the patch itself can
+        // contain every source file, even when no file copies are requested.
+        all_added = files.is_empty() && !t.is_empty() && old.is_empty();
         delta = patch(&old, &t)?;
         if !full && files.is_empty() {
             t.clear()
@@ -585,9 +589,11 @@ pub fn snapshot_into(
             atomic(&folder.join(".agent-routes.diff"), delta.as_bytes())?
         }
     }
-    Ok(
-        json!({"digest":digest_tree(&t),"files":t.len(),"diff":hash(&delta),"diff_bytes":delta.len()}),
-    )
+    let mut info = json!({"digest":digest_tree(&t),"files":t.len(),"diff":hash(&delta),"diff_bytes":delta.len()});
+    if all_added {
+        info["diff_includes_all_files"] = json!(true);
+    }
+    Ok(info)
 }
 pub fn finish(source: &Path, work: &Path, allowed: &[String]) -> Result<Value> {
     let before = scan(source, &[], None)?;

@@ -11,7 +11,7 @@ This release replaces the runtime with Rust, the Linux Python bridge with C++20 
 5. Resolve notices in **Workflows**. Select a variant if project policies supplied different worker choices. For a legacy `native` node that has no other executor, choose a participant, a route or an explicit lead. You can no longer create native subagent nodes.
 6. Try a migrated command in your chat and inspect old runs in **Activity**. For a local preview, run `agent-routes preview ID`.
 
-Old project registrations, host grants, strict pins and global access switches grant no access in 1.0. A new invocation starts at its folder. Additional folders need fresh user approval. Existing configurations retain route order, profile names, explicit choices, phase overrides, old caps, graph links and layout where present. Existing log files remain in place. The v2 supervisor cannot resume old processes.
+Old project registrations, host grants, strict pins and global access switches grant no access in 1.0. A new invocation starts at its folder. After migration, you can [save new project permissions](GUIDE.md#project-access) for specific integrations and models. Other folders need fresh user approval. Existing configurations retain route order, profile names, explicit choices, phase overrides, old caps, graph links and layout where present. Existing log files remain in place. The v2 supervisor cannot resume old processes.
 
 The preview also detects a standalone `workflows-v1.json` without `config.json`. Project templates with the same name are disambiguated. Previously removed templates stay removed. Migrating the catalog leaves your MCP client configuration unchanged. A missing integration stays visible for reassignment and blocks execution of the affected graph.
 

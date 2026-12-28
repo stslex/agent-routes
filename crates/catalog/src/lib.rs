@@ -518,6 +518,17 @@ pub fn load() -> Result<Catalog> {
     Ok(snapshot()?.0)
 }
 
+/// Persistent permissions apply only to integrations saved in the current
+/// catalog, never to a migration preview or factory defaults.
+pub fn saved() -> Result<Catalog> {
+    let (catalog, source) = snapshot()?;
+    ensure!(
+        matches!(source, Source::Current),
+        "save or migrate the catalog first"
+    );
+    Ok(catalog)
+}
+
 // A rollback can restore exactly the same content as a v2 catalog. A preview
 // must still have a distinct revision so a stale panel cannot undo that rollback.
 pub fn panel_revision(c: &Catalog, pending: bool) -> String {

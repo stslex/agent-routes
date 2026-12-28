@@ -13,6 +13,7 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
+pub mod access;
 mod worker;
 mod workflow;
 pub use worker::supervise;
@@ -66,6 +67,8 @@ pub struct Plan {
     info: Value,
     rows: Vec<Value>,
     scope: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permit: Option<access::Permit>,
     materials: Vec<Value>,
     revision: String,
     timeout: u32,
@@ -137,12 +140,12 @@ fn effective(
     a: &Assignment,
     phase: &str,
     lead: &str,
-) -> Result<Value> {
+) -> Result<(Value, String)> {
     let (model, level) = choices(p, a, phase, lead)?;
-    let mut dest = providers::resolve(t, model, level)?;
+    let (mut dest, binding) = providers::resolve_access(t, model, level)?;
     dest["model"] = json!(model);
     dest["effort"] = json!(level);
-    Ok(dest)
+    Ok((dest, binding))
 }
 fn choices<'a>(
     p: &'a Participant,
@@ -509,6 +512,20 @@ impl Invocation {
             })
             .collect();
         out["skipped"] = json!(skipped);
+        match access::project(c, &self.command, &self.scopes["here"].0) {
+            Ok(Some(project)) => {
+                out["project_access"] = project.view();
+                out["project_access_policy"] = json!(
+                    "Saved by the user in Agent Routes. For matching recipients and permissions, use the listed scope_id in routes_preview with paths relative to its project root. No additional Agent Routes folder prompt is needed. Preview verifies the current account. Respect host policy and any earlier denial."
+                );
+            }
+            Ok(None) => {}
+            Err(_) => {
+                out["project_access_warning"] = json!(
+                    "Saved project permissions unavailable. Check Project access in Settings."
+                );
+            }
+        }
         if self.command_key.is_none() {
             out["kind"] = json!("route");
             out["participants"] = json!(listing(
@@ -903,7 +920,7 @@ impl Invocation {
                         effort: effort.as_str().map(String::from),
                         ..Default::default()
                     };
-                    if let Ok(recipient) = effective(p, t, &choice, &q.phase, &self.model)
+                    if let Ok((recipient, _)) = effective(p, t, &choice, &q.phase, &self.model)
                         && !failed.contains(&digest((&p.id, &recipient["identity"], model)))
                     {
                         bail!("eligible replacement available")
@@ -1011,8 +1028,24 @@ impl Invocation {
         if q.scope_id.is_empty() {
             q.scope_id = "here".into()
         }
-        let (root, patch) = self.scopes.get(&q.scope_id).context("unapproved folder")?;
-        ensure!(q.phase != "implement" || *patch, "folder is read-only");
+        let here = &self.scopes["here"].0;
+        let project = if q.scope_id.starts_with("project-") {
+            Some(
+                access::project(c, &self.command, here)?
+                    .context("unapproved project scope")?
+                    .selected(&q)?,
+            )
+        } else {
+            None
+        };
+        let mut permit = project.as_ref().map(|_| access::Permit::new(here, &q));
+        let root = if let Some(scope) = &project {
+            &scope.root
+        } else {
+            let (root, patch) = self.scopes.get(&q.scope_id).context("unapproved folder")?;
+            ensure!(q.phase != "implement" || *patch, "folder is read-only");
+            root
+        };
         if q.base.is_empty() {
             q.base = "HEAD".into()
         }
@@ -1053,6 +1086,15 @@ impl Invocation {
                 .attempts
                 .get(&input.run_id)
                 .context("input outside invocation")?;
+            if let Some(source) = &prior.permit {
+                if q.lead && permit.is_none() {
+                    permit = Some(source.clone());
+                }
+                permit
+                    .as_mut()
+                    .context("project inputs require the same project scope")?
+                    .inherit(source, input.source == "patch")?;
+            }
             ensure!(
                 input.worker > 0 && matches!(input.source.as_str(), "report" | "patch"),
                 "invalid material"
@@ -1098,6 +1140,7 @@ impl Invocation {
         );
         let team = flow::team(c, step.is_none().then_some(self.command.as_str()), step)?;
         let mut rows = vec![];
+        let mut permissions = vec![];
         let mut assigned = BTreeSet::new();
         let graph = step.map(|_| &c.workflows[&q.workflow].graph);
         let top = flow::entry(c, &self.command).ok().map(|(_, e)| &e.graph);
@@ -1132,7 +1175,16 @@ impl Invocation {
                 .targets
                 .get(&p.integration)
                 .context("missing integration")?;
-            let recipient = effective(p, t, a, &q.phase, &self.model)?;
+            let (recipient, binding) = effective(p, t, a, &q.phase, &self.model)?;
+            if let Some(project) = &project {
+                permissions.push(project.authorize(
+                    &p.integration,
+                    field(&recipient, "model")?,
+                    &binding,
+                    permit.as_mut().context("missing permit")?,
+                    q.phase == "implement",
+                )?);
+            }
             ensure!(
                 !excluded.contains(&model_key(field(&recipient, "model")?)),
                 "select independent comparison model"
@@ -1213,6 +1265,17 @@ impl Invocation {
         } else {
             ws::snapshot(root, &q.files, q.full_snapshot, q.diff, &q.base, None)?
         };
+        if snapshot["diff_includes_all_files"] == true
+            && let Some(permit) = &mut permit
+        {
+            ensure!(
+                permissions
+                    .iter()
+                    .all(|grant| grant["full_snapshot"] == true),
+                "diff includes the entire project. Select files or use a nonempty Git baseline"
+            );
+            permit.full_snapshot = true;
+        }
         let attempt = self
             .attempts
             .values()
@@ -1227,6 +1290,18 @@ impl Invocation {
             "independent":independent,"read_scope":{"files":q.files,"diff":q.diff,"full_snapshot":q.full_snapshot},
             "snapshot":snapshot,"dependencies":dependencies,"compare":q.compare,"inputs":q.inputs
         });
+        if !permissions.is_empty() {
+            info["project_access"] = json!(permissions);
+        }
+        if !q.assignments.is_empty()
+            && snapshot["files"] == 0
+            && snapshot["diff_bytes"] == 0
+            && materials.is_empty()
+        {
+            info["material_notice"] = json!(
+                "Workers will receive only task text. If source inspection is required, obtain approved inputs first. Do not report this as an independent inspection of the code."
+            );
+        }
         if !q.workflow_call_id.is_empty() {
             let call = self.workflow_call(&q.workflow_call_id)?;
             info["workflow_call_id"] = json!(call.workflow_call_id);
@@ -1250,6 +1325,7 @@ impl Invocation {
             request: q,
             rows,
             scope: root.clone(),
+            permit,
             materials,
             timeout: c.timeout_minutes,
             retry,

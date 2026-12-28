@@ -7,6 +7,10 @@ async fn perform(
 ) -> Result<Value> {
     let req = &p.request;
     let run = field(&p.info, "run_id")?;
+    let cmd = field(&p.info, "command_id")?;
+    if let Some(permit) = &p.permit {
+        permit.recheck(&catalog::saved()?, cmd, n)?;
+    }
     let dir = job(run, n)?;
     private(&dir)?;
     let tmp = tempfile::Builder::new().prefix("stage-").tempdir_in(&dir)?;
@@ -26,7 +30,6 @@ async fn perform(
     )?;
     ensure!(p.info["snapshot"] == current, "stale inputs");
     let c = catalog::load()?;
-    let cmd = field(&p.info, "command_id")?;
     ensure!(p.revision == revision(&c, cmd, req)?, "catalog changed");
     let step = c
         .workflows
@@ -89,6 +92,9 @@ async fn perform(
         prompt.push_str("\nFinish with a short text summary of your edits. If you made no changes, explain why.");
     }
     let output = providers::execute(t, dest, &work, &a.paths, &prompt, progress, || {
+        if let Some(permit) = &p.permit {
+            permit.recheck(&catalog::saved()?, cmd, n)?;
+        }
         ensure!(
             Db::open()?.state(run, n)? == "running" && tokio::time::Instant::now() < deadline,
             "assignment expired"

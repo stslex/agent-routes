@@ -19,6 +19,8 @@ struct Preferences: View {
                         subtitle: p.t("Timeout and sync", "Таймаут и обновление"), symbol: "terminal", tint: SlexInk.teal),
             LibraryItem(id: "clients", title: p.t("MCP clients", "Клиенты MCP"),
                         subtitle: p.t("Connections", "Подключения"), symbol: "cable.connector", tint: SlexInk.review),
+            LibraryItem(id: "access", title: p.t("Project access", "Доступ к проектам"),
+                        subtitle: p.t("Saved permissions", "Разрешения"), symbol: "checkmark.shield", tint: SlexInk.review),
             LibraryItem(id: "updates", title: p.t("Updates", "Обновления"),
                         subtitle: AppProfile.name, symbol: "arrow.triangle.2.circlepath")
         ]
@@ -41,6 +43,7 @@ struct Preferences: View {
                     case "appearance": appearance
                     case "commands": commands
                     case "clients": clients
+                    case "access": ProjectAccess()
                     default: releases
                     }
                     #if DEBUG && AGENT_ROUTES_DEMO

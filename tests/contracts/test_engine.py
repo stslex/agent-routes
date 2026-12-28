@@ -201,7 +201,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
     @staticmethod
     def before_dispatch(current):
         return (
-            current[: current.index("Before your own detailed analysis")]
+            current[: current.index("Check project_access first.")]
             + current[current.index("Use routes_preview for each step.") :]
         )
 
@@ -1790,6 +1790,354 @@ fi""",
         self.file.write_text(json.dumps(doc))
         return member
 
+    def access_request(self, **overrides):
+        return {
+            "path": str(self.root.parent),
+            "team": "work",
+            "key": "test",
+            "models": ["offline-test"],
+            "full_snapshot": False,
+            "diff": False,
+            "patch": False,
+            **overrides,
+        }
+
+    def grant(self, **overrides):
+        request = self.access_request(**overrides)
+        preview = self.panel("project_access_preview", **request)["value"]
+        return self.panel("project_access_grant", token=preview["token"], **request)["value"]
+
+    def test_project_permission_confirmation_and_revoke(self):
+        request = self.access_request(models=["offline-test", "another-model"])
+        self.assertIn("error", self.panel("project_access_preview", **request))
+        self.team_workflows()
+        for change in (
+            {"team": "*"},
+            {"models": ["*"]},
+            {"models": ["a", "a"]},
+            {"models": []},
+            {"path": self.env["HOME"]},
+            {"path": "relative"},
+            {"key": "unknown"},
+        ):
+            self.assertIn("error", self.panel("project_access_preview", **dict(request, **change)))
+        preview = self.panel("project_access_preview", **request)["value"]
+        self.assertEqual(self.panel("project_access_list")["value"], [])
+        self.assertEqual(len(preview["entries"]), 2)
+        self.assertNotIn("synthetic", json.dumps(preview))
+        for change in (
+            {"team": "personal"},
+            {"diff": True},
+            {"full_snapshot": True},
+            {"patch": True},
+            {"models": ["other"]},
+            {"path": str(self.root)},
+        ):
+            self.assertIn(
+                "error", self.panel("project_access_grant", token=preview["token"], **dict(request, **change))
+            )
+        rows = self.grant(**request)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(self.panel("project_access_list")["value"], rows)
+        self.assertIn("error", self.panel("project_access_grant", token=preview["token"], **request))
+        db = self.file.parent / "project-permissions-v2.json"
+        self.assertEqual(db.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("synthetic", db.read_text())
+        updated = self.grant(diff=True)
+        self.assertEqual(len(updated), 2)
+        self.assertTrue(updated[-1]["diff"])
+        self.assertIn("error", self.panel("project_access_revoke", grant_id=rows[0]["id"]))
+        self.assertEqual(self.panel("project_access_revoke", grant_id=updated[-1]["id"])["value"], rows[1:])
+
+    def access_route(self):
+        member = self.review_workflows()
+        doc = json.loads(self.file.read_text())
+        doc["targets"]["other"] = doc["targets"]["test"]
+        route = doc["routes"]["team"]
+        first = route["participants"][0]
+        route["participants"] += [
+            dict(first, id="a" * 32, integration="other"),
+            dict(first, id="b" * 32, model="second"),
+        ]
+        doc["routes"]["work-test"] = doc["routes"].pop("team")
+        # Workflows retain a separate route with distinct participant IDs.
+        doc["routes"]["team"] = dict(route, participants=[dict(first, id="c" * 32)])
+        self.file.write_text(json.dumps(doc))
+        return member
+
+    def test_saved_project_permissions_bind_recipient_material_and_directory(self):
+        member = self.access_route()
+        rows = self.grant()
+        peer = Peer(self, False)
+
+        def opened(cmd):
+            return peer.call("open", command_id=cmd, goal="test", lead_model="other")
+
+        access = opened("work")["project_access"]
+        scope = access[0]["scope_id"]
+        self.assertNotIn("id", access[0])
+        self.assertEqual(access[0]["account"], rows[0]["account"])
+        self.assertEqual(opened("work-review")["project_access"], access)
+        for cmd in ["personal", "personal-review", "team"]:
+            self.assertNotIn("project_access", opened(cmd))
+        inv = opened("work-test")["invocation_id"]
+        first = {"participant_id": member, "goal": "local test"}
+        req = {
+            "invocation_id": inv,
+            "phase": "investigate",
+            "scope_id": scope,
+            "files": ["private"],
+            "assignments": [first],
+        }
+        preview = peer.call("preview", **req)
+        self.assertEqual(preview["snapshot"]["files"], 1)
+        self.assertEqual(preview["workspace"], str(self.root.parent))
+        self.assertNotIn("PRIVATE", json.dumps(preview))
+        self.assertEqual(preview["project_access"][0]["account"], rows[0]["account"])
+        for change in [
+            {"full_snapshot": True, "files": []},
+            {"diff": True},
+            {"phase": "implement", "assignments": [dict(first, paths=["private"])]},
+            {"assignments": [first, dict(first, participant_id="a" * 32)]},
+            {"assignments": [dict(first, participant_id="b" * 32)]},
+            {"files": ["nested/.env"]},
+            {"scope_id": "here"},
+        ]:
+            peer.call("preview", error=True, **dict(req, **change))
+        text = peer.call("preview", **dict(req, scope_id="here", files=[]))
+        self.assertIn("material_notice", text)
+        auth = Path(self.env["HOME"]) / ".codex/auth.json"
+        auth.write_text('{"tokens":{"account_id":"synthetic","access_token":"refreshed"}}')
+        peer.call("preview", **req)
+        auth.write_text('{"tokens":{"account_id":"changed","access_token":"refreshed"}}')
+        peer.call("preview", error=True, **req)
+        auth.write_text('{"tokens":{"account_id":"synthetic","access_token":"synthetic"}}')
+        self.grant(patch=True)
+        peer.call("preview", **dict(req, phase="implement", assignments=[dict(first, paths=["private"])]))
+        peer.call(
+            "start", invocation_id=inv, preview_id=preview["preview_id"], request_id="stale", error=True
+        )
+        current = peer.call("preview", **req)
+        grant_id = self.panel("project_access_list")["value"][0]["id"]
+        self.panel("project_access_revoke", grant_id=grant_id)
+        peer.call(
+            "start", invocation_id=inv, preview_id=current["preview_id"], request_id="revoked", error=True
+        )
+        self.assertNotIn("project_access", opened("work"))
+        self.grant()
+        self.root.parent.rename(self.root.parent.with_name("old"))
+        self.root.mkdir(parents=True)
+        self.assertNotIn("project_access", Peer(self).call("open", command_id="work", goal="test"))
+        self.assertEqual(peer.prompts, [])
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_project_permission_reused_from_subfolder_for_both_teams(self):
+        member = self.review_workflows()
+        for args in [
+            ("init", "--quiet", "--template="),
+            ("add", "private", "nested/file"),
+            ("commit", "--quiet", "-m", "baseline"),
+        ]:
+            subprocess.check_call(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=t@example.test",
+                    "-c",
+                    "commit.gpgSign=false",
+                    *args,
+                ],
+                env=self.env,
+                cwd=self.root.parent,
+            )
+        (self.root.parent / "private").write_text("new content\n")
+        fake = Path(self.env["HOME"]) / "codex"
+        fake.write_text(
+            fake.read_text().replace(
+                "set -eu",
+                r"""set -eu
+[[ "$(<private)" == "new content" && -e nested/file && ! -e nested/.env && ! -e .git ]] || exit 2
+[[ "$(<.agent-routes.diff)" == *"+new content"* ]] || exit 3""",
+            )
+        )
+        for team in ("work", "personal"):
+            self.grant(team=team, full_snapshot=True, diff=True)
+            for _ in range(2):
+                peer = Peer(self, False)
+                opened = peer.call("open", command_id=team, goal="test", lead_model="other")
+                (scope,) = opened["project_access"]
+                self.assertEqual(scope["team"], team)
+                call = self.workflow_call(peer, opened["invocation_id"], team + "-review")
+                req = dict(
+                    call,
+                    phase="review",
+                    step="review",
+                    scope_id=scope["scope_id"],
+                    full_snapshot=True,
+                    diff=True,
+                    assignments=[{"participant_id": member, "goal": "local test"}],
+                )
+                run = self.dispatch(peer, req, "approved")
+                self.assertEqual(
+                    self.wait_done(peer, run)["workers"][0]["state"],
+                    "completed",
+                    peer.call("events", run_id=run),
+                )
+                self.assertEqual(peer.prompts, [])
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_project_permission_rechecked_in_queue_and_on_forwarding(self):
+        member = self.access_route()
+        rows = self.grant(models=["offline-test", "second"])
+        peer = Peer(self, False)
+        inv = peer.call("open", command_id="work-test", goal="test", lead_model="other")
+        first = {"participant_id": member, "goal": "local test wait"}
+        second = {"participant_id": "b" * 32, "goal": "local test"}
+        req = {
+            "invocation_id": inv["invocation_id"],
+            "phase": "investigate",
+            "scope_id": inv["project_access"][0]["scope_id"],
+            "files": ["private"],
+            "assignments": [first, second],
+        }
+        run = self.dispatch(peer, req, "queue")
+        for _ in range(100):
+            workers = peer.call("status", run_id=run)["workers"]
+            if workers[0]["state"] == "running":
+                break
+            time.sleep(0.01)
+        self.assertEqual(workers[1]["state"], "queued")
+        self.assertEqual(len(self.panel("project_access_revoke", grant_id=rows[1]["id"])["value"]), 1)
+        done = self.wait_done(peer, run)
+        self.assertEqual([w["state"] for w in done["workers"]], ["completed", "failed"], done)
+        forward = dict(
+            req, files=[], assignments=[first], inputs=[{"run_id": run, "worker": 1, "source": "report"}]
+        )
+        peer.call("preview", **forward)
+        peer.call("preview", **dict(forward, assignments=[second]), error=True)
+        peer.call("preview", **dict(forward, scope_id="here"), error=True)
+        peer.call("retry_preview", run_id=run, worker=2, error=True)
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_project_permission_provider_bindings(self):
+        member = self.access_route()
+        home = Path(self.env["HOME"])
+        shebang = (home / "codex").read_text().splitlines()[0]
+        for kind in ("hermes", "opencode", "agy"):
+            client = home / kind
+            client.write_text(
+                shebang
+                + """
+[[ "$*" == "login --status" ]] || exit 1
+echo 'Signed in as test@example.test'
+"""
+            )
+            client.chmod(0o700)
+        self.env.update(GEMINI_API_KEY="synthetic", ZAI_API_KEY="synthetic")
+        profile = home / ".hermes/profiles/lab"
+        profile.mkdir(parents=True)
+        (profile / ".env").write_text("LAB_KEY=synthetic")
+        provider = {"base_url": "https://lab.invalid/v1", "key_env": "LAB_KEY", "models": {"second": {}}}
+        config = profile / "config.yaml"
+        config.write_text(
+            json.dumps(
+                {
+                    "model": {"provider": "custom:lab", "default": "offline-test"},
+                    "providers": {"lab": provider},
+                }
+            )
+        )
+        office = {
+            "package": "@opencode/ai/providers/openai-compatible",
+            "models": {"test": {}},
+            "settings": {"baseURL": "https://office.invalid/v1", "apiKey": "synthetic"},
+        }
+        (home / "opencode.json").write_text(json.dumps({"providers": {"office": office}}))
+        self.env["OPENCODE_CONFIG"] = str(home / "opencode.json")
+        doc = json.loads(self.file.read_text())
+        for kind, models, provider_name in [
+            ("agy", ["neon", "second"], "Gemini" if os.uname().sysname == "Darwin" else "Google"),
+            ("opencode", ["office/test"], "office.invalid"),
+            ("zai", ["zai/test"], "api.z.ai"),
+            ("hermes", ["offline-test", "second"], "lab.invalid"),
+        ]:
+            doc["targets"]["test"] = {"kind": kind, "profile": "lab" if kind == "hermes" else ""}
+            first = doc["routes"]["work-test"]["participants"][0]
+            first.update(model=models[0], effort="default" if kind == "zai" else "high")
+            self.file.write_text(json.dumps(doc))
+            rows = self.grant(models=models)
+            self.assertEqual(rows[-1]["provider"], provider_name)
+            self.assertNotIn("synthetic", json.dumps(rows))
+            peer = Peer(self, False)
+            opened = peer.call("open", command_id="work-test", goal="test", lead_model="other")
+            assignments = [{"participant_id": member, "goal": "local test"}]
+            if len(models) > 1:
+                assignments.append({"participant_id": "b" * 32, "goal": "local test"})
+            req = {
+                "invocation_id": opened["invocation_id"],
+                "phase": "investigate",
+                "scope_id": opened["project_access"][0]["scope_id"],
+                "files": ["private"],
+                "assignments": assignments,
+            }
+            preview = peer.call("preview", **req)
+            self.assertEqual([g["model"] for g in preview["project_access"]], models)
+        original = config.read_text()
+        config.write_text(original.replace("/v1", "/other"))
+        peer.call("preview", **req, error=True)
+        config.write_text(original)
+        (profile / ".env").write_text("LAB_KEY=rotated")
+        peer.call("preview", **req, error=True)
+
+    def test_project_permission_empty_baseline_and_unreadable_store(self):
+        member = self.access_route()
+        self.grant(diff=True)
+        peer = Peer(self, False)
+        opened = peer.call("open", command_id="work-test", goal="test", lead_model="other")
+        req = {
+            "invocation_id": opened["invocation_id"],
+            "phase": "investigate",
+            "scope_id": opened["project_access"][0]["scope_id"],
+            "diff": True,
+            "assignments": [{"participant_id": member, "goal": "local test"}],
+        }
+        peer.call("preview", **req, error=True)
+        subprocess.check_call(["git", "init", "--quiet", "--template="], cwd=self.root.parent, env=self.env)
+        peer.call("preview", **req, error=True)
+        peer.call("preview", **req, files=["private"])
+        self.grant(diff=True, full_snapshot=True)
+        self.assertTrue(peer.call("preview", **req)["snapshot"]["diff_includes_all_files"])
+        # A real baseline still exists if every tracked file was renamed.
+        self.grant(diff=True)
+        for args in [
+            ("add", "private", "nested/file"),
+            ("commit", "--quiet", "-m", "baseline"),
+            ("mv", "private", "renamed"),
+            ("mv", "nested/file", "nested/renamed"),
+        ]:
+            subprocess.check_call(
+                ["git", "-c", "user.name=Test", "-c", "user.email=t@example.test",
+                 "-c", "commit.gpgSign=false", *args], env=self.env, cwd=self.root.parent
+            )
+        self.assertNotIn("diff_includes_all_files", peer.call("preview", **req)["snapshot"])
+        db = self.file.parent / "project-permissions-v2.json"
+        db.write_text("[")
+        peer.call("preview", **req, error=True)
+        fresh = peer.call("open", command_id="work-test", goal="test", lead_model="other")
+        self.assertIn("project_access_warning", fresh)
+        self.assertNotIn("project_access", fresh)
+        peer.call(
+            "preview",
+            invocation_id=fresh["invocation_id"],
+            phase="investigate",
+            assignments=req["assignments"],
+            files=["renamed"],
+        )
+        self.assertIn("error", self.panel("project_access_list"))
+        self.assertEqual(db.read_text(), "[")
+
     def test_dispatch_first_follows_the_selected_pass_and_dependencies(self):
         self.review_workflows()
         doc = json.loads(self.file.read_text())
@@ -2449,6 +2797,13 @@ fi""",
         self.assertIn("workflow_call_id", current)
         self.assertIn("full_snapshot=true with diff=true", current)
         self.assertIn("skip_reason", current)
+        previous_dispatch = (
+            current[: current.index("Check project_access first.")]
+            + current[current.index("Before your own detailed analysis") :]
+        )
+        command.write_text(previous_dispatch)
+        Peer(self)
+        self.assertEqual(command.read_text(), current)
         before_dispatch = self.before_dispatch(current)
         before_delegation = (
             before_dispatch[: before_dispatch.index("Use the returned node flags")]

@@ -6,13 +6,14 @@ Item {
     id: view
     required property var app
     property bool writing: false
-    readonly property bool pending: writing || save.running
+    readonly property bool pending: writing || save.running || access.writing
     readonly property bool ready: app.loaded && !writing
     property string section: "appearance"
     readonly property var items: [
         {key: "appearance", title: app.t("Appearance","Оформление"), subtitle: app.t("Theme and language","Тема и язык"), symbol: "appearance"},
         {key: "commands", title: app.t("Commands","Команды"), subtitle: app.t("Timeout and sync","Таймаут и обновление"), symbol: "terminal"},
         {key: "clients", title: app.t("MCP clients","Клиенты MCP"), subtitle: app.t("Connections","Подключения"), symbol: "clients"},
+        {key: "access", title: app.t("Project access", "Доступ к проектам"), subtitle: app.t("Saved permissions", "Разрешения"), symbol: "review"},
         {key: "updates", title: app.t("Updates","Обновления"), subtitle: "Agent Routes", symbol: "refresh"}
     ]
     readonly property var current: items.find(i => i.key === section)
@@ -204,6 +205,11 @@ Item {
                         onClicked: native.copy("agent-routes mcp")
                     }
                 }
+            }
+            ProjectAccess {
+                id: access
+                app: view.app
+                visible: view.section === "access"
             }
             FormGroup {
                 visible: view.section === "updates"

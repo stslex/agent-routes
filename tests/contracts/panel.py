@@ -43,6 +43,12 @@ with tempfile.TemporaryDirectory() as home:
     fake = Path(home).resolve() / "agy"
     fake.write_text("#!/bin/sh\nexit 1\n")
     fake.chmod(0o700)
+    # Exercise account-bound project access without any live account or worker.
+    (Path(home) / "code").mkdir()
+    (fake.parent / "codex").symlink_to(fake)
+    (cache.parent / "auth.json").write_text(json.dumps({
+        "tokens": {"account_id": "synthetic", "access_token": "synthetic"}
+    }))
     env["PATH"] = str(fake.parent) + os.pathsep + env["PATH"]
     scope = json.dumps([str(fake), "", False, None, None], separators=(",", ":"))
     key = hashlib.sha256(scope.encode()).hexdigest()

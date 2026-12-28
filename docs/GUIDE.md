@@ -126,7 +126,17 @@ For a fixed order, `routes_workflow` still accepts `sequence:["research","review
 
 The command authorizes normal steps. Choose eligible replacements inside the selected command. A failed or interrupted recipient does not count as its own replacement for the same step, pass and prerequisites. A successful retry restores eligibility. Call limits still apply. A last-resort takeover requires `routes_authorize` with `invocation_id`, `purpose`, `phase` and applicable workflow, `workflow_call_id` and step. Explicit lead nodes already have a designated executor.
 
-For an additional folder give `routes_authorize` its absolute `folder` and `purpose`. Set `patch: true` only when asking for a separate patch there. The engine asks the client to show the resolved path, purpose and access level directly to the user. An accepted answer returns an opaque `scope_id` for this invocation. Use it on a separate preview. Read-only permission blocks implementation. Without trusted form elicitation the request fails closed. A model's assertion of consent has no effect.
+### Project access
+
+On Linux and macOS open **Settings → Project access → Add permission**. Enter the absolute project directory, select **work** or **personal** and a saved integration. Check the exact model IDs, separated by commas. The form suggests IDs from saved participants. Remove any you do not want to authorize.
+
+The default allows selected files and folders. You can independently allow the full filtered project, Git diff and proposed edits. Proposed edits stay in a separate workspace. Choose **Review access**, check the resolved path, provider, account fingerprint, models and permissions, then **Save permission**. Saving replaces matching entries. Use **Revoke** for an individual model. Revocation affects future launches including queued workers. It cannot recall data already sent.
+
+For a compatible command started in this directory or a subdirectory, `routes_open` and `routes_workflow` list the nearest saved project in `project_access`. Pass its `scope_id` and project-relative paths to `routes_preview`. Every recipient must match. A change of directory identity, integration, model, provider account or API key may require new consent. A matching grant avoids another Agent Routes folder prompt. Host approval policies, provider limits and workflow restrictions still apply.
+
+With an empty Git baseline, an unrestricted diff includes the entire filtered project. This requires both permissions. Select specific paths to limit the diff instead. If the preview shows `material_notice`, the worker has no source files, diff content or prior inputs to inspect.
+
+Saved access adds an explicit scope. The original invocation folder (`here`) retains its own behavior. For an additional folder without a matching permission, give `routes_authorize` its absolute `folder` and `purpose`. Set `patch: true` only when asking for a separate patch there. The engine asks the client to show the resolved path, purpose and access level directly to the user. An accepted answer returns an opaque `scope_id` for this invocation. Use it on a separate preview. Read-only permission blocks implementation. Without trusted form elicitation the request fails closed. A model's assertion of consent has no effect.
 
 The launch directory and client roots determine the original boundary. For nested roots the narrower directory wins. Ambiguous roots require a user-selected folder. Traversal, links, private paths and generated files are filtered. A full snapshot can still include sensitive information in ordinary source files. Choose focused inputs when possible.
 

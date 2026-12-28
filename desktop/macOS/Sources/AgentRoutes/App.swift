@@ -11,6 +11,7 @@ import SlexUi
     var revision = Doc.null
     var migrationPending = false
     private(set) var writingPreferences = false
+    private(set) var writingAccess = false
     var rows: [Doc] = []
     var usageRuns = 0
     var hosts: [Doc] = []
@@ -34,7 +35,7 @@ import SlexUi
     var keepsRunningInMenuBar: Bool { catalog["tray"].yes }
     var hasDraft: Bool { editors.contains { $0.dirty || $0.busy } }
     var canWritePreferences: Bool { revision != .null && !writingPreferences }
-    var canRestart: Bool { !writingPreferences && !hasDraft && active == 0 && error.isEmpty && revision != .null }
+    var canRestart: Bool { !writingPreferences && !writingAccess && !hasDraft && active == 0 && error.isEmpty && revision != .null }
     @ObservationIgnored private var reloadPending = false
     init(engine: PanelPipe = PanelPipe()) {
         self.engine = engine
@@ -58,8 +59,19 @@ import SlexUi
     var locale: Locale { language == "system" ? .current : Locale(identifier: language) }
     func call(_ action: String, _ args: [String: Doc] = [:], onSuccess: ((Doc) -> Void)? = nil) async {
         if action == "activity" && reloadPending { await call("load") }
+        let access = action.hasPrefix("project_access_")
+        let changingAccess = action == "project_access_grant" || action == "project_access_revoke"
+        if changingAccess {
+            guard !writingAccess else { return }
+            writingAccess = true
+        }
+        defer { if changingAccess { writingAccess = false } }
         do {
-            let result = try await engine.send(action == "journal" ? "events" : action, args)
+            // Account probes can reach the normal pipe timeout. Keep permission
+            // requests ordered on the provider pipe, independently of activity.
+            let pipe = access ? modelReader : engine
+            let result = try await pipe.send(action == "journal" ? "events" : action, args,
+                                             deadlineAfter: access ? 60_000_000_000 : nil)
             switch action {
             case "load", "save", "preferences", "sync":
                 reloadPending = false
