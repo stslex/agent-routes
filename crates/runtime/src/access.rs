@@ -12,6 +12,48 @@ enum Audience {
     Team,
 }
 
+// Public names can change or be reused after deletion. Bind the rule to
+// the catalog entry, including when a workflow has a public alias.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CommandRef {
+    Route(String),
+    Workflow(String),
+}
+
+impl CommandRef {
+    fn resolve(c: &Catalog, id: &str) -> Option<Self> {
+        let command = if let Some(route) = c.routes.get(id) {
+            Self::Route(route.identity())
+        } else {
+            let (_, entry) = flow::entry(c, id).ok()?;
+            Self::Workflow(entry.key.clone())
+        };
+        (command.public_id(c) == Some(id)).then_some(command)
+    }
+
+    fn public_id<'a>(&self, c: &'a Catalog) -> Option<&'a str> {
+        match self {
+            Self::Route(key) => c
+                .routes
+                .iter()
+                .find(|(_, r)| r.enabled && r.identity() == *key)
+                .map(|(name, _)| name.as_str()),
+            Self::Workflow(key) => {
+                let mut matches = c.workflows.iter().filter(|(_, e)| &e.key == key);
+                let (name, entry) = matches.next()?;
+                if matches.next().is_some()
+                    || !entry.variants.is_empty()
+                    || flow::check(c, &entry.graph).is_err()
+                {
+                    return None;
+                }
+                Some(entry.conflict_name.as_ref().unwrap_or(name))
+            }
+        }
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Grant {
@@ -22,6 +64,8 @@ struct Grant {
     #[serde(default)]
     audience: Audience,
     team: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command: Option<CommandRef>,
     key: String,
     model: String,
     client: String,
@@ -60,7 +104,12 @@ impl Grant {
     }
 
     fn same_slot(&self, other: &Self) -> bool {
-        self.team == other.team
+        let same_command = match (&self.command, &other.command) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => self.team == other.team,
+            _ => false,
+        };
+        same_command
             && self.audience == other.audience
             && self.key == other.key
             && self.model == other.model
@@ -93,8 +142,9 @@ fn load() -> Result<Vec<Grant>> {
     Ok(serde_json::from_value(read(&path)?)?)
 }
 
-// Include direct participants as well as integrations shared via routes.
-fn roster(c: &Catalog, team: &str) -> Map<BTreeSet<String>> {
+// Follow only the selected command's declared participants and references.
+// Invoking a child on its own does not invoke its enclosing set.
+fn roster(c: &Catalog, g: &Grant) -> Map<BTreeSet<String>> {
     let mut keys = Map::<BTreeSet<String>>::new();
     let mut add = |p: &Participant| {
         let models = keys.entry(p.integration.clone()).or_default();
@@ -102,18 +152,35 @@ fn roster(c: &Catalog, team: &str) -> Map<BTreeSet<String>> {
             models.insert(model.clone());
         }
     };
-    for name in [team, &format!("{team}-team")] {
+    let team = match &g.command {
+        Some(command) => {
+            let Some(id) = command.public_id(c) else {
+                return keys;
+            };
+            id
+        }
+        None => g.team.as_str(),
+    };
+    let mut route = |name: &str| {
         if let Some(r) = c.routes.get(name).filter(|r| r.enabled) {
             r.participants.iter().for_each(&mut add);
         }
-    }
-    for (key, entry) in &c.workflows {
-        if entry.variants.is_empty() && member_workflow(c, team, key) {
-            for step in &entry.graph.nodes {
-                step.participants.iter().for_each(&mut add);
-                for name in &step.routes {
-                    if let Some(r) = c.routes.get(name).filter(|r| r.enabled) {
-                        r.participants.iter().for_each(&mut add);
+    };
+    route(team);
+    let root = if g.command.is_none() {
+        route(&format!("{team}-team"));
+        Some(team)
+    } else {
+        flow::entry(c, team).ok().map(|(key, _)| key)
+    };
+    if let Some(root) = root {
+        for (key, entry) in &c.workflows {
+            if entry.variants.is_empty() && member_workflow(c, root, key) {
+                for step in &entry.graph.nodes {
+                    if let Ok(participants) = flow::team(c, None, Some(step)) {
+                        for (p, _) in participants {
+                            add(p);
+                        }
                     }
                 }
             }
@@ -129,28 +196,34 @@ fn member_workflow(c: &Catalog, team: &str, key: &str) -> bool {
             .is_some_and(|e| e.graph.workflows.iter().any(|k| k == key))
 }
 
-fn members(c: &Catalog, team: &str) -> Value {
-    Value::Array(roster(c,team).into_iter().filter_map(|(key,models)| {
+fn members(c: &Catalog, g: &Grant) -> Value {
+    Value::Array(roster(c,g).into_iter().filter_map(|(key,models)| {
         let t=c.targets.get(&key)?;
         Some(json!({"key":key,"name":t.name,"client":t.kind,"profile":t.profile,"models":models}))
     }).collect())
 }
 
 fn entries(grants: &[Grant]) -> Value {
-    let c = grants
-        .iter()
-        .any(|g| g.audience == Audience::Team)
-        .then(catalog::saved)
-        .and_then(Result::ok);
+    let c = catalog::saved().ok();
     Value::Array(
         grants
             .iter()
             .map(|g| {
                 let mut v = g.view();
-                if g.audience == Audience::Team
-                    && let Some(c) = &c
-                {
-                    v["members"] = members(c, &g.team);
+                if g.command.is_none() {
+                    v["legacy_team"] = json!(true);
+                }
+                if let Some(c) = &c {
+                    if let Some(command) = &g.command {
+                        if let Some(id) = command.public_id(c) {
+                            v["team"] = json!(id);
+                        } else {
+                            v["unavailable"] = json!(true);
+                        }
+                    }
+                    if g.audience == Audience::Team && v["unavailable"] != true {
+                        v["members"] = members(c, g);
+                    }
                 }
                 if !g.id.is_empty() {
                     v["id"] = json!(g.id);
@@ -162,14 +235,18 @@ fn entries(grants: &[Grant]) -> Value {
 }
 
 fn candidates(req: &Value) -> Result<Vec<Grant>> {
-    let team = field(req, "team")?;
-    ensure!(
-        matches!(team, "work" | "personal"),
-        "choose work or personal"
-    );
+    let c = catalog::saved()?;
+    // Older panels sent only the family name. The current picker sends the
+    // exact public command ID, including any disambiguating workflow alias.
+    let old_panel = req.get("command_id").is_none();
+    let team = field(req, if old_panel { "team" } else { "command_id" })?;
+    let command = if old_panel && legacy_team(&c, team) == Some(team) {
+        None
+    } else {
+        Some(CommandRef::resolve(&c, team).context("choose an available command")?)
+    };
     let audience: Audience =
         serde_json::from_value(req.get("audience").cloned().unwrap_or(json!("model")))?;
-    let c = catalog::saved()?;
     let all_projects = req["all_projects"] == true;
     let root = if all_projects {
         ensure!(
@@ -189,6 +266,7 @@ fn candidates(req: &Value) -> Result<Vec<Grant>> {
     let grant = || Grant {
         root: root.clone(),
         team: team.into(),
+        command: command.clone(),
         audience,
         all_projects,
         full_snapshot: req["full_snapshot"] == true,
@@ -201,8 +279,9 @@ fn candidates(req: &Value) -> Result<Vec<Grant>> {
             req["key"].as_str().unwrap_or_default().is_empty(),
             "unexpected integration"
         );
-        ensure!(!roster(&c, team).is_empty(), "no members in this team");
-        return Ok(vec![grant()]);
+        let entry = grant();
+        ensure!(!roster(&c, &entry).is_empty(), "no members in this team");
+        return Ok(vec![entry]);
     }
     let key = field(req, "key")?;
     let t = c.targets.get(key).context("unknown integration")?;
@@ -339,9 +418,9 @@ pub fn panel(req: &Value) -> Result<Value> {
     Ok(entries(&grants))
 }
 
-// A public alias does not move a workflow between teams. A direct launch
-// shared by both sets needs an explicit choice of the enclosing set.
-fn team(c: &Catalog, command: &str) -> Option<&'static str> {
+// Compatibility only for unbound v2 grants written by older panels.
+// No custom command or new rule is matched by a name prefix.
+fn legacy_team(c: &Catalog, command: &str) -> Option<&'static str> {
     let key = flow::entry(c, command).map_or(command, |(k, _)| k);
     let mut found = None;
     for name in ["work", "personal"] {
@@ -367,17 +446,29 @@ pub(super) struct Project {
 }
 
 pub(super) fn project(c: &Catalog, command: &str, here: &Value) -> Result<Option<Project>> {
-    let Some(team) = team(c, command) else {
+    let mut grants = load()?;
+    if grants.is_empty() {
+        return Ok(None);
+    }
+    let Some(current) = CommandRef::resolve(c, command) else {
         return Ok(None);
     };
-    let mut grants = load()?;
-    // Dynamic grants require an explicit team command, its declared workflow
-    // or its roster route. A similar-looking public name grants no membership.
-    let managed = (command == team || command == format!("{team}-team"))
-        && c.routes.contains_key(command)
-        || flow::entry(c, command).is_ok_and(|(key, _)| member_workflow(c, team, key));
-    grants.retain(|g| {
-        g.team == team && (managed || !g.all_projects && g.audience == Audience::Model)
+    let legacy = legacy_team(c, command);
+    grants.retain_mut(|g| {
+        if let Some(bound) = &g.command {
+            if bound != &current {
+                return false;
+            }
+            g.team = command.into();
+            return true;
+        }
+        let Some(team) = legacy.filter(|&team| team == g.team) else {
+            return false;
+        };
+        let managed = (command == team || command == format!("{team}-team"))
+            && c.routes.contains_key(command)
+            || flow::entry(c, command).is_ok_and(|(key, _)| member_workflow(c, team, key));
+        managed || !g.all_projects && g.audience == Audience::Model
     });
     if grants.is_empty() {
         return Ok(None);
@@ -420,9 +511,14 @@ pub(super) fn project(c: &Catalog, command: &str, here: &Value) -> Result<Option
     }
     // A project rule takes precedence over a global one. Within a project,
     // a specific model or integration can restrict a team-wide permission.
-    grants.sort_by_key(|g| (g.all_projects, g.audience));
+    grants.sort_by_key(|g| (g.all_projects, g.audience, g.command.is_none()));
+    let scope = if grants.iter().any(|g| g.command.is_some()) {
+        digest((&current, &root))
+    } else {
+        digest((&grants[0].team, &root))
+    };
     Ok(Some(Project {
-        scope_id: format!("project-{}", digest((team, &root))),
+        scope_id: format!("project-{scope}"),
         root,
         grants,
     }))
@@ -438,7 +534,7 @@ impl Project {
                     v["scope_id"] = json!(self.scope_id);
                     v["path"] = self.root["path"].clone();
                     if g.audience == Audience::Team {
-                        v["members"] = members(c, &g.team);
+                        v["members"] = members(c, g);
                     }
                     v
                 })

@@ -128,7 +128,11 @@ The command authorizes normal steps. Choose eligible replacements inside the sel
 
 ### Project access
 
-On Linux and macOS open **Settings → Project access → Add permission**. Select **work** or **personal**. Click **Choose folder…** to select the project root or enter an absolute path. A folder rule applies from that folder and its subfolders. Alternatively, **All projects** uses the current Git checkout for each explicit team invocation. A linked worktree uses its own root. Outside a validated checkout this option adds no access.
+On Linux and macOS open **Settings → Project access → Add permission**. Select a command from your catalog. Enabled routes, valid workflows and workflow sets appear with their names and public command IDs. Click **Choose folder…** to select the project root or enter an absolute path. A folder rule applies from that folder and its subfolders. Alternatively, **All projects** uses the current Git checkout for each explicit team invocation. A linked worktree uses its own root. Outside a validated checkout this option adds no access.
+
+A rule applies to the command you invoke. A workflow set covers all its steps, including linked routes and workflows. A direct invocation of a child command is separate. Renaming a command keeps its permissions. A new command with a deleted command's name gets no such permissions. If a command becomes unavailable, use **Edit** to select another one or **Revoke** to remove the rule.
+
+Rules marked **Legacy group** keep their previous scope. When editing one, select a command. Saving applies the rule only to that command.
 
 Choose who inherits the permission.
 

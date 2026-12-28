@@ -75,6 +75,7 @@ ApplicationWindow {
             workflows: {},
             tray: true
         })
+    property var commands: []
     property var teamPolicies: ({})
     property var runs: []
     property string lastRuns: "[]"
@@ -125,7 +126,7 @@ ApplicationWindow {
             "restore linked entries first": "Сначала восстановите связанные интеграции, маршруты и сценарии.",
             "project access preview changed": "Данные разрешения изменились. Проверьте доступ ещё раз.",
             "choose distinct model IDs": "Укажите ID моделей без повторов.",
-            "choose work or personal": "Выберите команду work или personal.",
+            "choose an available command": "Выберите доступную команду из каталога.",
             "unknown project permission": "Разрешение не найдено. Загрузите список заново.",
             "project permission already exists": "Такое разрешение уже существует. Измените его в списке.",
             "no members in this team": "В этой команде нет участников.",
@@ -294,6 +295,7 @@ ApplicationWindow {
                 const wasPending = win.migrationPending;
                 win.migrationPending = data.migration_pending === true;
                 win.cfg = data.catalog;
+                win.commands = data.commands || [];
                 win.teamPolicies = data.team_policies || {};
                 win.loaded = true;
                 let notices = (win.cfg.notices || []).join("\n");

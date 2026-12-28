@@ -32,6 +32,8 @@ import Testing
     let panel = session()
     await panel.call("load")
     try #require(panel.error.isEmpty, "\(panel.error)")
+    #expect(Set(panel.accessCommandIDs) == Set(["team", "inspect", "bundle"]))
+    #expect(panel.accessCommandTitle("inspect") == "Inspect · $inspect")
     let original = panel.catalog
     for (editor, key) in [(panel.workflows, "bundle"), (panel.workflows, "inspect"),
                           (panel.routes, "team"), (panel.integrations, "local")] {
@@ -42,6 +44,7 @@ import Testing
         await editor.save(panel, remove: true)
         try #require(panel.error.isEmpty, "\(panel.error)")
         #expect(panel.catalog[editor.group][key] == .null)
+        #expect(!panel.accessCommandIDs.contains(key))
     }
 
     let reopened = session()

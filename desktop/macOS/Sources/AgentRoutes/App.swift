@@ -7,6 +7,7 @@ import SlexUi
 
 @MainActor @Observable final class Panel {
     var catalog: Doc = .null
+    var accessCommands: [Doc] = []
     var teamPolicies: Doc = .null
     var revision = Doc.null
     var migrationPending = false
@@ -77,6 +78,7 @@ import SlexUi
                 reloadPending = false
                 revision = result["revision"]
                 catalog = result["catalog"]
+                accessCommands = result["commands"].list.filter { $0["ready"] != .bool(false) }
                 teamPolicies = result["team_policies"]
                 let notices = catalog["notices"].list.map { notice($0.str) }.joined(separator:"\n")
                 let wasPending = migrationPending

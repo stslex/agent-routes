@@ -94,12 +94,19 @@ fn apply_edit(
         target.insert(k.into(), req["value"].clone());
     }
     let original = c.workflows.get(old);
+    let original_route = c.routes.get(old);
     let mut c: Catalog = serde_json::from_value(doc)?;
+    // Keep permission identities across renames and roster edits. A new
+    // command must never inherit a key copied from another editor draft.
+    if group == "routes" && !remove {
+        c.routes.get_mut(k).unwrap().key = Some(original_route.map_or_else(uid, Route::identity));
+    }
     if group == "workflows" && !remove && k != old {
         c.workflows.get_mut(k).unwrap().conflict_name = None;
     }
     if group == "workflows" && !remove {
         let entry = c.workflows.get_mut(k).unwrap();
+        entry.key = original.map_or_else(uid, |e| e.key.clone());
         ensure!(
             entry.variants.is_empty()
                 || original.is_some_and(|e| digest(&e.variants) == digest(&entry.variants)),

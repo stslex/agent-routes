@@ -17,6 +17,14 @@ ColumnLayout {
     property bool editing: false
     property string editId: ""
     property string team: ""
+    readonly property var commands: app.commands.filter(cmd => cmd.ready !== false)
+    readonly property var commandIds: commands.map(cmd => cmd.id)
+    function commandTitle(id, unavailable = false) {
+        const cmd = commands.find(cmd => cmd.id === id);
+        if (!cmd || unavailable)
+            return "$" + id + " · " + app.t("Unavailable", "Недоступна");
+        return cmd.name && cmd.name !== id ? cmd.name + " · $" + id : "$" + id;
+    }
     property string integration: ""
     property string modelChoice: ""
     readonly property var keys: Object.keys(app.cfg.targets).sort()
@@ -67,7 +75,7 @@ ColumnLayout {
     }
     function edit(row) {
         editId = row.id;
-        team = row.team;
+        team = !row.legacy_team && !row.unavailable && commandIds.includes(row.team) ? row.team : "";
         allProjects.checked = !!row.all_projects;
         project.text = row.path || "";
         integration = row.audience === "team" ? "" : row.key;
@@ -101,7 +109,8 @@ ColumnLayout {
         return app.t("Only this model and account.", "Только эта модель и аккаунт.");
     }
     function recipient(row) {
-        const parts = [row.team];
+        const parts = [row.legacy_team ? app.t("Legacy group", "Прежняя группа") + " · " + row.team
+                                       : commandTitle(row.team, row.unavailable)];
         if (row.audience === "team") parts.push(app.t("Whole team", "Вся команда"));
         else parts.push(row.key, row.audience === "integration" ? app.t("All models", "Все модели") : row.model);
         return parts.join(" · ");
@@ -160,7 +169,7 @@ ColumnLayout {
     ActionButton {
         objectName: "addAccess"
         visible: !access.editing && access.grants !== null
-        enabled: !access.pending && access.keys.length > 0
+        enabled: !access.pending && access.keys.length > 0 && access.commands.length > 0
         text: access.app.t("Add permission", "Добавить разрешение")
         symbol: "plus"
         onClicked: access.editing = true
@@ -232,12 +241,22 @@ ColumnLayout {
                                  "Действует для этой папки и её подпапок.")
         }
         RowLayout {
-            Label { text: access.app.t("Team", "Команда"); Layout.fillWidth: true }
+            Label { text: access.app.t("Command", "Команда") }
             Choice {
-                model: [access.app.t("Choose…", "Выберите…"), "work", "personal"]
-                selectedIndex: ["", "work", "personal"].indexOf(access.team)
-                onActivated: access.team = ["", "work", "personal"][currentIndex]
+                objectName: "accessCommand"
+                Layout.fillWidth: true
+                model: [access.app.t("Choose…", "Выберите…")].concat(access.commandIds.map(id => access.commandTitle(id)))
+                selectedIndex: access.commandIds.indexOf(access.team) + 1
+                onActivated: index => access.team = access.commandIds[index - 1] || ""
             }
+        }
+        Label {
+            visible: !!access.editId && !!access.grants?.some(row => row.id === access.editId && row.legacy_team)
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: access.app.quiet
+            text: access.app.t("Saving replaces the old group rule with a rule for the selected command only.",
+                               "После сохранения правило прежней группы будет действовать только для выбранной команды.")
         }
         RowLayout {
             Label { text: access.app.t("Recipient", "Получатель") }
@@ -288,12 +307,12 @@ ColumnLayout {
                 objectName: "previewAccess"
                 text: access.app.t("Review access", "Проверить доступ")
                 symbol: "review"
-                enabled: (allProjects.checked || project.text.startsWith("/")) && !!access.team &&
+                enabled: (allProjects.checked || project.text.startsWith("/")) && access.commandIds.includes(access.team) &&
                          (!access.integration || access.keys.includes(access.integration)) &&
                          (access.audience !== "model" || !!access.modelId)
                 onClicked: {
                     access.draft = {path: allProjects.checked ? "" : project.text, all_projects: allProjects.checked,
-                                    team: access.team, key: access.integration, audience: access.audience,
+                                    command_id: access.team, key: access.integration, audience: access.audience,
                                     edit_id: access.editId, models: access.audience === "model" ? [access.modelId] : [],
                                     full_snapshot: snapshot.checked,
                                     diff: diff.checked, patch: patch.checked};
@@ -410,12 +429,14 @@ ColumnLayout {
         }
     }
     Label {
-        visible: !access.editing && access.grants !== null && (!access.keys.length || !access.grants.length)
+        visible: !access.editing && access.grants !== null && (!access.keys.length || !access.commands.length || !access.grants.length)
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         color: access.app.quiet
         text: !access.keys.length
               ? access.app.t("Save an integration first.", "Сначала сохраните интеграцию.")
+              : !access.commands.length
+              ? access.app.t("Enable a route or save a valid workflow first.", "Сначала включите маршрут или сохраните рабочий сценарий.")
               : access.app.t("No saved permissions.", "Сохранённых разрешений нет.")
     }
     ActionButton {

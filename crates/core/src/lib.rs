@@ -220,6 +220,8 @@ pub struct Participant {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Route {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     pub name: String,
     pub participants: Vec<Participant>,
     #[serde(default = "yes")]
@@ -228,6 +230,17 @@ pub struct Route {
     pub limit: Option<u32>,
     pub calls: Option<u32>,
     pub groups: Map<u32>,
+}
+impl Route {
+    pub fn identity(&self) -> String {
+        // Existing catalogs have globally unique participant IDs but no
+        // route keys. Derive a repeatable key until the first desktop edit.
+        self.key.clone().unwrap_or_else(|| {
+            let mut ids: Vec<_> = self.participants.iter().map(|p| p.id.0.as_str()).collect();
+            ids.sort_unstable();
+            stable(&format!("route/{}", ids.join("/")))
+        })
+    }
 }
 fn yes() -> bool {
     true

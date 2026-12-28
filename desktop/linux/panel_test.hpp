@@ -354,12 +354,18 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
                     !control.pending && !control.preview && !control.grants.length
             )JS", access)
             || !check("return !control.enabled", item("previewAccess"))
-            || !check("control.team = 'work'; return true", access)
+            || !check(R"JS(
+                if (!control.textAt(1).includes("$other-team")) return false
+                for (let i = 1; i < control.count; ++i)
+                    if (/\$(work|personal|sibling)$/.test(control.textAt(i))) return false
+                control.activated(1)
+                return control.currentIndex === 1
+            )JS", item("accessCommand"))
             || !press("previewAccess") || !settled()
             || !check(R"JS(
                 const row = control.preview.entries[0]
                 return !control.grants.length && !!control.preview.token && control.preview.entries.length === 1
-                    && row.team === "work" && row.audience === "integration" && row.key === "new-test"
+                    && row.team === "other-team" && row.audience === "integration" && row.key === "new-test"
                     && !row.all_projects && !row.full_snapshot && !row.diff && !row.patch
                     && !control.draft.models.length && row.members.length > 0
             )JS", access)
@@ -371,7 +377,7 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         window->grabWindow().save("project-access.png");
         if (!press("changeAccess") || item("accessPath")->property("text") != selected
             || !check(R"JS(
-                return control.editId === control.grants[0].id && control.team === "work" &&
+                return control.editId === control.grants[0].id && control.team === "other-team" &&
                     control.integration === "new-test" && control.audience === "integration"
             )JS", access)
             || !press("allProjects") || item("accessPath") || item("chooseProjectFolder")
@@ -386,7 +392,7 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
             return false;
         // Back must not silently reselect an excluded provider account.
         if (!press("addAccess") || !replaceText("accessPath", typed)
-            || !check("control.team = 'work'; control.chooseIntegration('zz-zai'); return true", access)
+            || !check("control.team = 'other-team'; control.chooseIntegration('zz-zai'); return true", access)
             || !press("previewAccess") || !settled() || !press("accessAccount0")
             || !press("editAccess") || !press("allProjects") || !press("previewAccess") || !settled()
             || !check("return !control.checked", item("accessAccount0"))

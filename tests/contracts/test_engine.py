@@ -909,7 +909,9 @@ fi""",
         replacement = {**team, "name": "Replacement"}
         state = save("routes", "team", value=replacement, new=True)["value"]
         self.assertIn("ID already exists", save("routes", "team", restore=first["id"])["error"])
-        self.assertEqual(self.panel("load")["value"]["catalog"]["routes"]["team"], replacement)
+        new_route = self.panel("load")["value"]["catalog"]["routes"]["team"]
+        self.assertNotEqual(new_route.pop("key"), team.get("key"))
+        self.assertEqual(new_route, replacement)
         state = save("routes", "team", delete=True)["value"]
         second, previous = archive("routes")
         self.assertNotEqual(second["id"], first["id"])
@@ -1791,9 +1793,10 @@ fi""",
         return member
 
     def access_request(self, **overrides):
+        if "command_id" not in overrides:
+            overrides.setdefault("team", "work")
         return {
             "path": str(self.root.parent),
-            "team": "work",
             "key": "test",
             "models": ["offline-test"],
             "full_snapshot": False,
@@ -2083,6 +2086,151 @@ fi""",
         (team,) = self.grant(edit_id=saved["id"], audience="team", key="", models=[])
         self.assertEqual({m["key"] for m in team["members"]}, {"test", "other"})
         preview_for("b" * 32)
+        self.assertEqual(peer.prompts, [])
+
+    def custom_access_catalog(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        route = doc["routes"]["mobile"] = doc["routes"].pop("team")
+        member = route["participants"][0]
+        doc["targets"]["other"] = doc["targets"]["test"]
+        doc["routes"]["mobile-team"] = dict(
+            route, participants=[dict(member, integration="other", id="a" * 32)]
+        )
+        doc["routes"]["disabled"] = dict(route, enabled=False, participants=[dict(member, id="b" * 32)])
+        step = dict(id="read", phase="investigate", outcome="Inspect", acceptance="Report", routes=["mobile"])
+        doc["workflows"] = {
+            "inspect": dict(name="Inspect", key="c" * 32, graph=dict(kind="workflow", nodes=[step])),
+            "mobile": dict(
+                name="Мобильная разработка",
+                conflict_name="workflow-mobile",
+                key="d" * 32,
+                graph=dict(kind="multi", workflows=["inspect"]),
+            ),
+            "draft": dict(key="e" * 32, graph=dict(kind="workflow", nodes=[])),
+        }
+        self.file.write_text(json.dumps(doc))
+        return doc, member["id"]
+
+    def test_project_permission_custom_catalog(self):
+        doc, _ = self.custom_access_catalog()
+        active = {cmd["id"] for cmd in self.panel("load")["value"]["commands"] if cmd.get("ready", True)}
+        self.assertEqual(active, {"mobile", "mobile-team", "inspect", "workflow-mobile"})
+        rule = dict(audience="team", models=[], key="")
+        for missing in ("work", "personal", "disabled", "draft", "*"):
+            invalid = self.access_request(**rule, command_id=missing)
+            self.assertIn("error", self.panel("project_access_preview", **invalid))
+        request = self.access_request(**rule, command_id="workflow-mobile")
+        preview = self.panel("project_access_preview", **request)["value"]
+        self.assertEqual([m["key"] for m in preview["entries"][0]["members"]], ["test"])
+        (saved,) = self.panel("project_access_grant", token=preview["token"], **request)["value"]
+        peer = Peer(self, False)
+
+        def opened(cmd):
+            return peer.call("open", command_id=cmd, goal="test", lead_model="other")
+
+        for cmd in ("inspect", "mobile", "mobile-team"):
+            self.assertNotIn("project_access", opened(cmd))
+        scope = opened("workflow-mobile")["project_access"][0]["scope_id"]
+        # The alias and its route must not be conflated. A rename follows the workflow entry.
+        bundle = doc["workflows"]["studio"] = doc["workflows"].pop("mobile")
+        del bundle["conflict_name"]
+        self.file.write_text(json.dumps(doc))
+        self.assertEqual(opened("studio")["project_access"][0]["scope_id"], scope)
+        (renamed,) = self.panel("project_access_list")["value"]
+        self.assertEqual(renamed["team"], "studio")
+        self.assertEqual(renamed["members"], saved["members"])
+        # A new workflow under the previous public ID does not inherit rights.
+        bundle["key"] = "f" * 32
+        self.file.write_text(json.dumps(doc))
+        self.assertNotIn("project_access", opened("studio"))
+        self.assertTrue(self.panel("project_access_list")["value"][0]["unavailable"])
+        (moved,) = self.grant(command_id="mobile", edit_id=saved["id"], audience="integration", models=[])
+        self.assertEqual(moved["team"], "mobile")
+        self.assertNotIn("project_access", opened("mobile-team"))
+        self.assertNotEqual(opened("mobile")["project_access"][0]["scope_id"], scope)
+        self.assertEqual(peer.prompts, [])
+
+    def test_project_permission_command_identity(self):
+        self.custom_access_catalog()
+        peer = Peer(self, False)
+
+        def opened(cmd):
+            return peer.call("open", command_id=cmd, goal="test", lead_model="other")
+
+        def save(group, key, **args):
+            return self.panel("save", group=group, key=key, revision=state["revision"], **args)["value"]
+
+        for group, original, name in (("routes", "mobile-team", "crew"), ("workflows", "mobile", "studio")):
+            cmd = original if group == "routes" else "workflow-mobile"
+            self.grant(command_id=cmd, audience="team", models=[], key="")
+            scope = opened(cmd)["project_access"][0]["scope_id"]
+            state = self.panel("load")["value"]
+            value = state["catalog"][group][original]
+            if group == "routes":
+                member = value["participants"][0]
+                value["participants"].append(dict(member, id="f" * 32, integration="test"))
+            state = save(group, name, original=original, value=value)
+            renamed = opened(name)["project_access"][0]
+            self.assertEqual(renamed["scope_id"], scope)
+            if group == "routes":
+                self.assertEqual({m["key"] for m in renamed["members"]}, {"test", "other"})
+            value = state["catalog"][group][name]
+            state = save(group, name, delete=True)
+            archive = self.panel("archive", group=group)["value"][0]
+            # Even copying the entire old editor draft cannot rebind the grant.
+            state = save(group, name, new=True, value=value)
+            self.assertNotEqual(state["catalog"][group][name]["key"], value["key"])
+            self.assertNotIn("project_access", opened(name))
+            self.assertTrue(self.panel("project_access_list")["value"][-1]["unavailable"])
+            state = save(group, name, delete=True)
+            state = save(group, name, restore=archive["id"])
+            self.assertEqual(opened(name)["project_access"][0]["scope_id"], scope)
+
+    def test_project_permission_legacy_and_exact(self):
+        self.access_route()
+        (legacy,) = self.grant()
+        self.assertTrue(legacy["legacy_team"])
+        peer = Peer(self, False)
+
+        def opened(cmd):
+            return peer.call("open", command_id=cmd, goal="test", lead_model="other")
+
+        old_access = opened("work-review")["project_access"]
+        saved, exact = self.grant(command_id="work", diff=True)
+        self.assertEqual(saved, legacy)
+        self.assertNotIn("legacy_team", exact)
+        self.assertTrue(opened("work")["project_access"][0]["diff"])
+        self.assertEqual(opened("work-review")["project_access"], old_access)
+        # A legacy per-model grant can cover standalone work-* routes without a parent.
+        doc = json.loads(self.file.read_text())
+        doc["workflows"].clear()
+        self.file.write_text(json.dumps(doc))
+        self.assertEqual(opened("work-test")["project_access"], old_access)
+        # Older panels may still edit the family grant without an exact command.
+        _, legacy = self.grant(edit_id=legacy["id"], patch=True)
+        self.assertTrue(opened("work-test")["project_access"][0]["patch"])
+        updated = self.grant(command_id="team", edit_id=legacy["id"])
+        self.assertEqual(len(updated), 2)
+        self.assertNotIn("project_access", opened("work-test"))
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_project_permission_custom_dispatch(self):
+        _, member = self.custom_access_catalog()
+        self.grant(command_id="workflow-mobile", audience="team", models=[], key="")
+        peer = Peer(self, False)
+        opened = peer.call("open", command_id="workflow-mobile", goal="test", lead_model="other")
+        call = self.workflow_call(peer, opened["invocation_id"], "inspect")
+        req = dict(
+            call,
+            phase="investigate",
+            step="read",
+            files=["private"],
+            scope_id=opened["project_access"][0]["scope_id"],
+            assignments=[{"participant_id": member, "goal": "local test"}],
+        )
+        run = self.dispatch(peer, req, "custom-access")
+        self.assertEqual(self.wait_done(peer, run)["workers"][0]["state"], "completed")
         self.assertEqual(peer.prompts, [])
 
     def test_saved_project_permissions_bind_recipient_material_and_directory(self):

@@ -2,6 +2,17 @@ import SwiftUI
 import UniformTypeIdentifiers
 import SlexUi
 
+extension Panel {
+    var accessCommandIDs: [String] { accessCommands.map { $0["id"].str } }
+    func accessCommandTitle(_ id: String, unavailable: Bool = false) -> String {
+        guard !unavailable, let command = accessCommands.first(where: { $0["id"].str == id }) else {
+            return "$" + id + " · " + t("Unavailable", "Недоступна")
+        }
+        let name = command["name"].str
+        return name.isEmpty || name == id ? "$" + id : name + " · $" + id
+    }
+}
+
 struct ProjectAccess: View {
     @Environment(Panel.self) private var p
     @State private var grants: [Doc]?
@@ -32,7 +43,7 @@ struct ProjectAccess: View {
         }
         var arguments: [String: Doc] {
             ["edit_id": .string(editID), "all_projects": .bool(allProjects), "path": .string(allProjects ? "" : path),
-             "team": .string(team), "key": .string(key), "audience": .string(audience),
+             "command_id": .string(team), "key": .string(key), "audience": .string(audience),
              "models": .array(audience == "model" ? [.string(modelID)] : []),
              "full_snapshot": .bool(fullSnapshot), "diff": .bool(diff), "patch": .bool(patch)]
         }
@@ -93,7 +104,9 @@ struct ProjectAccess: View {
         next.editID = row["id"].str
         next.allProjects = row["all_projects"].yes
         next.path = row["path"].str
-        next.team = row["team"].str
+        if !row["legacy_team"].yes && !row["unavailable"].yes && p.accessCommandIDs.contains(row["team"].str) {
+            next.team = row["team"].str
+        }
         next.key = row["audience"].str == "team" ? "" : row["key"].str
         if row["audience"].str == "model" || row["audience"].str.isEmpty {
             let id = row["model"].str
@@ -158,6 +171,8 @@ struct ProjectAccess: View {
         }
         if keys.isEmpty {
             Text(p.t("Save an integration first.", "Сначала сохраните интеграцию."))
+        } else if p.accessCommands.isEmpty {
+            Text(p.t("Enable a route or save a valid workflow first.", "Сначала включите маршрут или сохраните рабочий сценарий."))
         } else {
             Button(p.t("Add permission", "Добавить разрешение"), systemImage: "plus") {
                 editing = true
@@ -205,10 +220,19 @@ struct ProjectAccess: View {
              ? p.t("Each run is limited to its current Git repository.", "При каждом запуске доступ ограничен текущим Git-репозиторием.")
              : p.t("Applies to this folder and its subfolders.", "Действует для этой папки и её подпапок."))
             .font(SlexType.detail).foregroundStyle(SlexInk.secondary)
-        Picker(p.t("Team", "Команда"), selection: $draft.team) {
+        Picker(p.t("Command", "Команда"), selection: $draft.team) {
             Text(p.t("Choose…", "Выберите…")).tag("")
-            Text("work").tag("work")
-            Text("personal").tag("personal")
+            if !draft.team.isEmpty && !p.accessCommandIDs.contains(draft.team) {
+                Text(verbatim: p.accessCommandTitle(draft.team)).tag(draft.team).disabled(true)
+            }
+            ForEach(p.accessCommandIDs, id: \.self) { id in
+                Text(verbatim: p.accessCommandTitle(id)).tag(id)
+            }
+        }
+        if !draft.editID.isEmpty, grants?.contains(where: { $0["id"].str == draft.editID && $0["legacy_team"].yes }) == true {
+            Text(p.t("Saving replaces the old group rule with a rule for the selected command only.",
+                     "После сохранения правило прежней группы будет действовать только для выбранной команды."))
+                .font(SlexType.detail).foregroundStyle(SlexInk.secondary)
         }
         Picker(p.t("Recipient", "Получатель"), selection: Binding(get: { draft.key }, set: { chooseIntegration($0) })) {
             Text(p.t("Whole team", "Вся команда")).tag("")
@@ -245,7 +269,7 @@ struct ProjectAccess: View {
             Button(p.t("Review access", "Проверить доступ"), systemImage: "checkmark.shield") {
                 send("project_access_preview", draft.arguments)
             }.buttonStyle(SlexActionStyle())
-                .disabled((!draft.allProjects && !draft.path.hasPrefix("/")) || draft.team.isEmpty ||
+                .disabled((!draft.allProjects && !draft.path.hasPrefix("/")) || !p.accessCommandIDs.contains(draft.team) ||
                           (!draft.key.isEmpty && !keys.contains(draft.key)) ||
                           (draft.audience == "model" && draft.modelID.isEmpty))
         }
@@ -294,8 +318,11 @@ struct ProjectAccess: View {
         let recipient = mode == "team" ? p.t("Whole team", "Вся команда") : row["key"].str + " · " + model
         let members = row["members"].list
         let accounts = (members.isEmpty ? [row] : members).map { account($0) }.joined(separator: "\n")
+        let title = row["legacy_team"].yes
+            ? p.t("Legacy group", "Прежняя группа") + " · " + row["team"].str
+            : p.accessCommandTitle(row["team"].str, unavailable: row["unavailable"].yes)
         return VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: row["team"].str + " · " + recipient).font(SlexType.rowTitle)
+            Text(verbatim: title + " · " + recipient).font(SlexType.rowTitle)
             Text(verbatim: row["all_projects"].yes
                  ? p.t("All projects · current Git repository only", "Все проекты · только текущий Git-репозиторий")
                  : row["path"].str)

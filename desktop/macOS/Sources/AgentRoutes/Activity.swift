@@ -30,7 +30,7 @@ extension Panel {
             "restore linked entries first": "Сначала восстановите связанные интеграции, маршруты и сценарии и проверьте, что они включены.",
             "project access preview changed": "Данные разрешения изменились. Проверьте доступ ещё раз.",
             "choose distinct model IDs": "Укажите ID моделей без повторов.",
-            "choose work or personal": "Выберите команду work или personal.",
+            "choose an available command": "Выберите доступную команду из каталога.",
             "unknown project permission": "Разрешение не найдено. Загрузите список заново.",
             "project permission already exists": "Такое разрешение уже существует. Измените его в списке.",
             "no members in this team": "В этой команде нет участников.",

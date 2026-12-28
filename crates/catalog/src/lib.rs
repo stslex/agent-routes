@@ -442,10 +442,13 @@ pub fn validate(c: &Catalog) -> Result<()> {
             "invalid connection {k}"
         );
     }
+    let mut route_keys = BTreeSet::new();
     for (k, r) in &c.routes {
         ensure!(
             slug(k)
                 && names.insert(k)
+                && r.key.as_deref().is_none_or(id)
+                && route_keys.insert(r.identity())
                 && !r.participants.is_empty()
                 && r.participants
                     .iter()
