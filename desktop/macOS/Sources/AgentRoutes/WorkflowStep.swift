@@ -219,9 +219,20 @@ struct NodeFields: View {
     private var assignments: some View {
         let routes = p.catalog["routes"]
         let selected = node["routes"].list.map(\.str)
+        let policy = p.teamPolicies[editor.original.isEmpty ? editor.key : editor.original]
+        let delegated = policy != .null && (!selected.isEmpty || !node["participants"].list.isEmpty)
         let choices = Set(selected).union(routes.fields.keys).sorted()
         return Section(p.t("Lead and routes", "Ведущий и маршруты")) {
-            Toggle(p.t("Lead in chat", "Ведущий в чате"), isOn: $node["lead"].toggle)
+            if delegated {
+                Text(p.t("Assign this step to the team. The lead needs your approval to take over.",
+                         "Шаг выполняет команда. Перехват ведущим требует вашего согласия."))
+                    .font(SlexType.detail).foregroundStyle(SlexInk.secondary)
+                if node["phase"].str != "review" && policy.list.contains(node["id"]) {
+                    Toggle(p.t("Allow skipping with a reason", "Разрешить пропуск с объяснением"), isOn: $node["lead"].toggle)
+                }
+            } else {
+                Toggle(p.t("Lead in chat", "Ведущий в чате"), isOn: $node["lead"].toggle)
+            }
             ForEach(choices, id: \.self) { id in
                 let route = routes[id]
                 let unavailable = route == .null || route["enabled"] == .bool(false)

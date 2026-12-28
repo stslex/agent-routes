@@ -4,6 +4,7 @@ import json
 import os
 import select
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -1594,6 +1595,345 @@ fi""",
         )
         self.dispatch(a, dict(req, step="c"), "c")
 
+    def test_lead_lifetime_follows_decision_and_connection(self):
+        peer, inv, _, _ = self.dynamic_catalog()
+        call = self.workflow_call(peer, inv, "build")
+        spec = dict(call, phase="investigate", step="spec", lead=True)
+
+        def age(run):
+            db = Path(self.env["XDG_STATE_HOME"]) / "agent-routes/v2/history.sqlite3"
+            with sqlite3.connect(db) as connection:
+                connection.execute("UPDATE jobs SET updated=0 WHERE run=?", (run,))
+            connection.close()
+
+        for action in ["accepted", "failed", "rejected", "cancelled"]:
+            run = self.dispatch(peer, spec, action)
+            age(run)
+            status = peer.call("status", run_id=run)
+            self.assertFalse(status["finished"])
+            self.assertEqual(status["workers"][0]["state"], "running")
+            self.assertEqual(self.panel("activity")["value"][0]["state"], "running")
+            self.assertEqual(self.cli("bar")["running"], 1)
+            peer.call("preview", **spec, error=True)
+            peer.call("result", run_id=run, worker=1, error=True)
+            peer.call("decide", run_id=run, action="accepted", report=" ", error=True)
+            self.assertFalse(peer.call("status", run_id=run)["finished"])
+            peer.call("decide", run_id=run, action=action)
+            status = peer.call("status", run_id=run)
+            self.assertTrue(status["finished"])
+            self.assertEqual(status["decision"], action)
+            terminal = "completed" if action == "accepted" else action
+            self.assertEqual(status["workers"][0]["state"], terminal)
+            events = peer.call("events", run_id=run)["events"]
+            self.assertEqual([e["data"]["state"] for e in events], ["running", terminal])
+            self.assertEqual(self.cli("bar")["running"], 0)
+            peer.call("decide", run_id=run, action="accepted", error=True)
+
+        for external in [False, True]:
+            run = self.dispatch(peer, spec, f"stop-{external}")
+            if external:
+                self.cli("cancel", run)
+            else:
+                peer.call("cancel", run_id=run, worker=1)
+            self.assertEqual(peer.call("status", run_id=run)["workers"][0]["state"], "cancelled")
+            peer.call("decide", run_id=run, action="accepted", report="late", error=True)
+        run = self.dispatch(peer, spec, "abandoned")
+        peer.close()
+        self.assertEqual(self.cli("status", run)["workers"][0]["state"], "interrupted")
+        tail = self.panel("events", run_id=run)["value"]["events"][-1]
+        self.assertEqual(tail["data"]["state"], "interrupted")
+
+    def team_workflows(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        member = doc["routes"]["team"]["participants"][0]
+        node = dict(phase="investigate", lead=True, outcome="Do", acceptance="Check")
+        for i, name in enumerate(["work", "personal"]):
+            flow = name + "-develop"
+            graph = [
+                dict(node, id="scope"),
+                dict(
+                    node,
+                    id="code",
+                    phase="implement",
+                    requires=["scope"],
+                    routes=["team"],
+                    writes=["file"],
+                ),
+                dict(
+                    node,
+                    id="tests",
+                    phase="implement",
+                    requires=["scope"],
+                    participants=[dict(member, id=str(i + 1) * 32)],
+                    writes=["test"],
+                ),
+                dict(node, id="verify", requires=["code", "tests"]),
+            ]
+            doc["workflows"][flow] = dict(
+                key=str(i + 3) * 32, graph=dict(kind="workflow", nodes=graph, calls=1)
+            )
+            doc["workflows"][name] = dict(
+                key=str(i + 5) * 32, graph=dict(kind="multi", workflows=[flow])
+            )
+        self.file.write_text(json.dumps(doc))
+        return member["id"]
+
+    def test_managed_team_steps_require_delegation_or_approved_takeover(self):
+        self.team_workflows()
+        policies = self.panel("load")["value"]["team_policies"]
+        self.assertIn("module", policies["work-develop"])
+        self.assertEqual(policies["personal-develop"], ["tests"])
+        for name in ["work", "personal"]:
+            peer = Peer(self, False)
+            flow = name + "-develop"
+            inv = peer.call("open", command_id=name, goal="test", lead_model="offline-test")[
+                "invocation_id"
+            ]
+            call = self.workflow_call(peer, inv, flow)
+            graph = peer.call("workflow", invocation_id=inv)["graphs"][flow]
+            self.assertEqual(
+                [(n["lead"], n["skippable"]) for n in graph["nodes"]],
+                [(True, False), (False, False), (False, True), (True, False)],
+            )
+            spec = dict(call, phase="investigate", step="scope", lead=True)
+            code = dict(call, phase="implement", step="code")
+            tests = dict(code, step="tests")
+            verify = dict(spec, step="verify")
+            peer.call("preview", **tests, skip_reason="not ready", error=True)
+            scope = self.dispatch(peer, spec, "scope")
+            peer.call("decide", run_id=scope, action="accepted")
+            for step in [tests, code]:
+                peer.call("preview", **step, lead=True, error=True)
+            peer.call("preview", **code, skip_reason="no work", error=True)
+            peer.call("authorize", **code, purpose="no replacement", error=True)
+            peer.call("preview", **code, lead=True, error=True)
+            peer.allow = True
+            peer.call("authorize", **code, purpose="no replacement")
+            peer.call("preview", **tests, lead=True, error=True)
+            self.assertIn(flow, peer.prompts[-1])
+            primary = self.dispatch(peer, dict(code, lead=True), "approved")
+            peer.call("decide", run_id=primary, action="accepted")
+            peer.call("preview", **code, lead=True, error=True)
+            peer.call("preview", **verify, error=True)
+            for extra in [
+                dict(skip_reason=" "),
+                dict(skip_reason="x" * 513),
+                dict(lead=True),
+                dict(diff=True),
+                dict(files=["file"]),
+                dict(assignments=[dict(participant_id="bad", goal="test")]),
+            ]:
+                peer.call("preview", **(dict(tests, skip_reason="no tests") | extra), error=True)
+            reason = "The change only touches prose."
+            plan = peer.call("preview", **tests, skip_reason=reason)
+            self.assertEqual(plan["workers"], [])
+            start = dict(invocation_id=inv, preview_id=plan["preview_id"], request_id="skip")
+            row = peer.call("start", **start)
+            self.assertEqual(peer.call("start", **start), row)
+            self.assertEqual(row["decision"], "skipped")
+            self.assertEqual(row["skip_reason"], reason)
+            self.assertTrue(row["finished"])
+            skipped = row["run_id"]
+            peer.call("decide", run_id=skipped, action="accepted", error=True)
+            peer.call("result", run_id=skipped, worker=1, error=True)
+            peer.call(
+                "preview",
+                **verify,
+                inputs=[dict(run_id=skipped, worker=1, source="report")],
+                error=True,
+            )
+            history = peer.call("workflow", invocation_id=inv)
+            self.assertEqual(history["calls_used"], 0)
+            self.assertEqual(history["workflow_calls"][0]["skipped"], {"tests": skipped})
+            self.assertNotIn("tests", history["workflow_calls"][0]["accepted"])
+            activity = next(r for r in self.panel("activity")["value"] if r["run_id"] == skipped)
+            self.assertEqual((activity["state"], activity["skip_reason"]), ("skipped", reason))
+            join = self.dispatch(peer, verify, "verify")
+            peer.call("decide", run_id=join, action="accepted")
+            # Replacing a prerequisite also invalidates the skip and its consumers.
+            revised = self.dispatch(peer, spec, "again")
+            self.assertEqual(peer.call("workflow", invocation_id=inv)["skipped"], {})
+            peer.call("preview", **verify, error=True)
+            peer.call("decide", run_id=revised, action="accepted")
+            peer.call("preview", **tests, skip_reason=reason)
+            peer.call("authorize", **tests, purpose="no replacement")
+            attempted = self.dispatch(peer, dict(tests, lead=True), "attempted")
+            peer.call("decide", run_id=attempted, action="failed")
+            revised = self.dispatch(peer, spec, "another-scope")
+            peer.call("decide", run_id=revised, action="accepted")
+            peer.call("preview", **tests, skip_reason=reason, error=True)
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_managed_direct_and_fixed_pass_use_a_real_worker(self):
+        member = self.team_workflows()
+        for name in ["work", "personal"]:
+            peer = Peer(self, True)
+            flow = name + "-develop"
+            command = flow if name == "work" else name
+            inv = peer.call("open", command_id=command, goal="test", lead_model="other")[
+                "invocation_id"
+            ]
+            if command != flow:
+                peer.call("workflow", invocation_id=inv, sequence=[flow])
+            call = dict(invocation_id=inv, workflow=flow)
+            scope = self.dispatch(
+                peer, dict(call, step="scope", phase="investigate", lead=True), "scope"
+            )
+            peer.call("decide", run_id=scope, action="accepted")
+            code = dict(call, phase="implement", step="code")
+            peer.call("preview", **code, lead=True, error=True)
+            peer.call("authorize", **code, purpose="skip a working participant", error=True)
+            self.assertEqual(peer.prompts, [])
+            assignment = dict(participant_id=member, goal="local test implement", paths=["file"])
+            run = self.dispatch(
+                peer, dict(code, assignments=[assignment], files=["file"]), "worker"
+            )
+            worker = self.wait_done(peer, run)["workers"][0]
+            self.assertEqual(worker["state"], "completed")
+            self.assertEqual(worker["participant_id"], member)
+            self.assertFalse(worker.get("lead"))
+            peer.call("decide", run_id=run, action="rejected")
+            peer.call("preview", **code, assignments=[assignment], files=["file"], error=True)
+            peer.call("preview", **code, lead=True, error=True)
+            peer.call("authorize", **code, purpose="no calls left")
+            self.assertEqual(len(peer.prompts), 1)
+            takeover = self.dispatch(peer, dict(code, lead=True), "approved")
+            peer.call("decide", run_id=takeover, action="accepted")
+
+    def test_conditional_investigation_is_optional_but_review_is_required(self):
+        self.team_workflows()
+        doc = json.loads(self.file.read_text())
+        for i, (name, task, step) in enumerate(
+            [
+                ("personal", "research", "design"),
+                ("work", "debug", "trace"),
+            ]
+        ):
+            flow = f"{name}-{task}"
+            node = dict(phase="investigate", outcome="Inspect", acceptance="Check", lead=True)
+            graph = [
+                dict(node, id=step, routes=["team"]),
+                dict(node, id="synthesis", requires=[step]),
+                dict(node, id="review", phase="review", routes=["team"]),
+            ]
+            doc["workflows"][flow] = dict(
+                key=str(i + 7) * 32, graph=dict(kind="workflow", nodes=graph)
+            )
+            doc["workflows"][name]["graph"]["workflows"].append(flow)
+            self.file.write_text(json.dumps(doc))
+            peer = Peer(self)
+            inv = peer.call("open", command_id=name, goal="test", lead_model="other")[
+                "invocation_id"
+            ]
+            call = self.workflow_call(peer, inv, flow)
+            review = dict(call, step="review", phase="review")
+            peer.call("preview", **review, lead=True, error=True)
+            peer.call("preview", **review, skip_reason="not applicable", error=True)
+            self.dispatch(
+                peer,
+                dict(
+                    call,
+                    step=step,
+                    phase="investigate",
+                    skip_reason="No additional investigation needed",
+                ),
+                "skip",
+            )
+            peer.call("preview", **call, step="synthesis", phase="investigate", lead=True)
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_failed_worker_is_not_its_own_replacement(self):
+        first = self.team_workflows()
+        doc = json.loads(self.file.read_text())
+        doc["workflows"]["work-develop"]["graph"]["calls"] = 6
+        members = doc["routes"]["team"]["participants"]
+        second = "a" * 32
+        members.append(dict(members[0], id=second, model="other-worker"))
+        self.file.write_text(json.dumps(doc))
+        peer = Peer(self, True)
+        inv = peer.call("open", command_id="work", goal="test", lead_model="other")["invocation_id"]
+        call = self.workflow_call(peer, inv, "work-develop")
+        spec = dict(call, phase="investigate", step="scope", lead=True)
+        scope = self.dispatch(peer, spec, "scope")
+        peer.call("decide", run_id=scope, action="accepted")
+        code = dict(call, phase="implement", step="code")
+        for participant in (first, second):
+            peer.call("authorize", **code, purpose="untried worker", error=True)
+            self.assertEqual(peer.prompts, [])
+            # The offline provider deliberately exits unless its goal contains "local test".
+            assignment = dict(participant_id=participant, goal="fail", paths=["file"])
+            run = self.dispatch(
+                peer, dict(code, assignments=[assignment], files=["file"]), participant
+            )
+            self.assertEqual(self.wait_done(peer, run)["workers"][0]["state"], "failed")
+        peer.call("preview", **code, lead=True, error=True)
+        peer.call("authorize", **code, purpose="all candidates failed")
+        peer.call("preview", **code, lead=True)
+        self.assertEqual(len(peer.prompts), 1)
+        scope = self.dispatch(peer, spec, "replacement scope")
+        peer.call("decide", run_id=scope, action="accepted")
+        peer.call("preview", **code, lead=True, error=True)
+        peer.call("authorize", **code, purpose="new inputs", error=True)
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_comparison_takeover_precedes_winner_and_survives_retry_selection(self):
+        _, base = self.replica(1)
+        doc = json.loads(self.file.read_text())
+        doc["routes"]["team"]["participants"][2]["model"] = "arbiter"
+        node = dict(routes=["team"], outcome="Review", acceptance="Check")
+        nodes = [
+            dict(node, id="variants", phase="implement", host_paths=True),
+            dict(
+                node,
+                id="judge",
+                phase="review",
+                lead=True,
+                requires=["variants"],
+                reviews="variants",
+            ),
+        ]
+        flow = "work-variants"
+        doc["workflows"][flow] = dict(key="a" * 32, graph=dict(kind="workflow", nodes=nodes))
+        doc["workflows"]["work"] = dict(key="b" * 32, graph=dict(kind="multi", workflows=[flow]))
+        self.file.write_text(json.dumps(doc))
+        peer = Peer(self, True)
+        inv = peer.call("open", command_id="work", goal="test", lead_model="other")["invocation_id"]
+        call = self.workflow_call(peer, inv, flow)
+        authors = [dict(x, goal="local test wait", paths=["file"]) for x in base["assignments"][:2]]
+        variants = dict(
+            call,
+            phase="implement",
+            step="variants",
+            competing=True,
+            files=["file"],
+            assignments=authors,
+        )
+        run = self.dispatch(peer, variants, "variants")
+        peer.call("cancel", run_id=run, worker=2)
+        self.wait_done(peer, run)
+        retry = peer.call("retry_preview", run_id=run, worker=2)
+        child = peer.call(
+            "retry", invocation_id=inv, preview_id=retry["preview_id"], request_id="retry"
+        )["run_id"]
+        self.wait_done(peer, child)
+        judge = dict(call, step="judge", phase="review")
+        peer.call("authorize", **judge, purpose="untried reviewer", error=True)
+        inputs = [dict(run_id=r, worker=1, source="patch") for r in [run, child]]
+        reviewer = dict(base["assignments"][2], goal="fail")
+        compare = self.dispatch(
+            peer, dict(judge, inputs=inputs, compare=True, assignments=[reviewer]), "judge"
+        )
+        self.assertEqual(self.wait_done(peer, compare)["workers"][0]["state"], "failed")
+        peer.call("authorize", **judge, purpose="reviewer failed")
+        self.assertEqual(len(peer.prompts), 1)
+        peer.call("preview", **judge, lead=True, error=True)
+        (self.root / "file").write_text("after\n")
+        peer.call("decide", run_id=child, worker=1, action="accepted")
+        fallback = self.dispatch(peer, dict(judge, lead=True), "approved")
+        peer.call("decide", run_id=fallback, action="accepted")
+        peer.call("preview", **judge, lead=True, error=True)
+
     def dynamic_catalog(self, **set_options):
         self.cli("init")
         doc = json.loads(self.file.read_text())
@@ -1884,6 +2224,14 @@ fi""",
         current = command.read_text()
         self.assertIn("workflow_call_id", current)
         self.assertIn("full_snapshot=true with diff=true", current)
+        self.assertIn("skip_reason", current)
+        before_delegation = (
+            current[: current.index("Use the returned node flags")]
+            + current[current.index("For extra folders") :]
+        )
+        command.write_text(before_delegation)
+        self.cli("sync")
+        self.assertEqual(command.read_text(), current)
         previous = current[: current.index("For an authorized project-wide")] + current[current.index("Inspect recipients, accounts and scope.") :]
         command.write_text(previous)
         self.cli("sync")

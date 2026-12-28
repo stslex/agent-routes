@@ -66,22 +66,33 @@ impl Db {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let run = info["run_id"].as_str().context("run ID")?;
+        let skipped = info["skip_reason"].is_string();
+        ensure!(workers.is_empty() == skipped, "invalid worker selection");
         tx.execute(
-            "INSERT INTO runs(id,owner,request,fingerprint,info,created) VALUES(?,?,?,?,?,?)",
-            params![run, owner, req, fp, info.to_string(), now()],
+            "INSERT INTO runs(id,owner,request,fingerprint,info,created,decision) VALUES(?,?,?,?,?,?,?)",
+            params![run, owner, req, fp, info.to_string(), now(), skipped.then_some("skipped")],
         )?;
         for (i, w) in workers.iter().enumerate() {
+            let lead = w["lead"] == true;
             tx.execute(
                 "INSERT INTO jobs VALUES(?,?,?,?,?,?)",
                 params![
                     run,
                     i + 1,
                     w["attempt_id"].as_str(),
-                    "queued",
+                    if lead { "running" } else { "queued" },
                     w.to_string(),
                     now()
                 ],
             )?;
+            if lead {
+                Self::event(
+                    &tx,
+                    run,
+                    i + 1,
+                    json!({"state":"running","message":"lead in current session"}),
+                )?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -193,7 +204,25 @@ impl Db {
         result
     }
     pub fn cancel(&self, owner: Option<&str>, run: &str, n: Option<usize>) -> Result<Value> {
-        self.status(owner, run)?;
+        let status = self.status(owner, run)?;
+        if status["workers"][0]["lead"] == true {
+            // A lead has no supervisor to acknowledge a cancellation.
+            let tx = self.0.unchecked_transaction()?;
+            let count = tx.execute(
+                "UPDATE jobs SET state='cancelled',updated=? WHERE run=? AND (? IS NULL OR worker=?) AND state='running'",
+                params![now(),run,n,n],
+            )?;
+            if count == 1 {
+                Self::event(
+                    &tx,
+                    run,
+                    1,
+                    json!({"state":"cancelled","message":"stopped"}),
+                )?;
+            }
+            tx.commit()?;
+            return Ok(json!({"cancelled":count}));
+        }
         let count=self.0.execute("UPDATE jobs SET state=CASE state WHEN 'queued' THEN 'cancelled' ELSE 'cancelling' END,updated=? WHERE run=? AND (? IS NULL OR worker=?) AND state IN ('queued','running')",params![now(),run,n,n])?;
         Ok(json!({"cancelled":count}))
     }
@@ -278,10 +307,31 @@ impl Db {
         tx.commit()?;
         Ok(true)
     }
-    pub fn decide(&mut self, run: &str, batch: &str, action: &str, winner: &Value) -> Result<()> {
+    pub fn decide(
+        &mut self,
+        run: &str,
+        batch: &str,
+        action: &str,
+        winner: &Value,
+        lead: bool,
+    ) -> Result<()> {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Make the lead's terminal event and decision visible together. A
+        // competing cancellation or reconciliation must win if it arrived first.
+        if lead {
+            let state = if action == "accepted" {
+                "completed"
+            } else {
+                action
+            };
+            ensure!(tx.execute(
+                "UPDATE jobs SET state=?,updated=? WHERE run=? AND worker=1 AND state='running' AND json_extract(meta,'$.lead')=1",
+                params![state, now(), run],
+            )? == 1, "lead step is no longer running");
+            Self::event(&tx, run, 1, json!({"state":state}))?;
+        }
         ensure!(tx.execute("UPDATE runs SET decision=?
             WHERE id=? AND decision IS NULL AND json_extract(info,'$.accepted_run') IS NULL
             AND NOT EXISTS(SELECT 1 FROM jobs WHERE run=? AND state IN ('queued','running','cancelling'))",
@@ -321,7 +371,12 @@ impl Db {
         Ok(out)
     }
     pub fn reconcile(&self) -> Result<()> {
-        let mut st=self.0.prepare("SELECT DISTINCT run FROM jobs WHERE state IN ('queued','running','cancelling') AND updated<?")?;
+        // A lead locks the run before registration. Only spawned supervisors
+        // need the grace period between registration and taking the lock.
+        let mut st = self.0.prepare(
+            "SELECT DISTINCT run FROM jobs WHERE state IN ('queued','running','cancelling')
+            AND (updated<? OR json_extract(meta,'$.lead')=1)",
+        )?;
         let ids = st
             .query_map([now() - 10000], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -333,7 +388,14 @@ impl Db {
             if file.try_lock().is_err() {
                 continue;
             }
-            self.0.execute("UPDATE jobs SET state='interrupted',updated=? WHERE run=? AND state IN ('queued','running','cancelling')",params![now(),run])?;
+            let tx = self.0.unchecked_transaction()?;
+            let workers = tx.prepare("UPDATE jobs SET state='interrupted',updated=? WHERE run=? AND state IN ('queued','running','cancelling') RETURNING worker")?
+                .query_map(params![now(),run], |r| r.get::<_,usize>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for worker in workers {
+                Self::event(&tx, &run, worker, json!({"state":"interrupted"}))?;
+            }
+            tx.commit()?;
         }
         Ok(())
     }

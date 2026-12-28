@@ -90,7 +90,7 @@ extension Panel {
     }
 
     func label(_ state:String)->String {
-        let translations = ["running":"В работе","queued":"В очереди","completed":"Готово","accepted":"Принято","failed":"Ошибка","cancelled":"Отменено","interrupted":"Прервано","cancelling":"Отмена","rejected":"Отклонено","implement":"Реализация","investigate":"Исследование","review":"Проверка"]
+        let translations = ["running":"В работе","queued":"В очереди","completed":"Готово","accepted":"Принято","failed":"Ошибка","cancelled":"Отменено","interrupted":"Прервано","skipped":"Пропущено","cancelling":"Отмена","rejected":"Отклонено","implement":"Реализация","investigate":"Исследование","review":"Проверка"]
         return t(state,translations[state] ?? state)
     }
     func progressLabel(_ progress: Doc) -> String {
@@ -366,20 +366,25 @@ private struct InvocationDetails: View {
                         demoControls(row)
                     }
                     #endif
-                    if !run["legacy"].yes && !run["simulation"].yes {
+                    if !run["legacy"].yes && !run["simulation"].yes && run["skip_reason"].str.isEmpty {
                         Button { journalID = run.runID } label: {
                             Label(p.t("Log","Журнал"), systemImage: "list.bullet.rectangle")
                         }.buttonStyle(SlexActionStyle()).controlSize(.small)
                     }
                 }.frame(minHeight: SlexMetrics.control)
                 reason(for: run)
-                AgentMap(run: run, active: animating, reservedSlots: group.lazy.map { $0["workers"].list.count }.max() ?? 0,
-                         compact: diagram != nil)
+                if run["skip_reason"].str.isEmpty {
+                    AgentMap(run: run, active: animating, reservedSlots: group.lazy.map { $0["workers"].list.count }.max() ?? 0,
+                             compact: diagram != nil)
+                } else {
+                    Text(p.t("Reason for skipping", "Причина пропуска") + " · " + run["skip_reason"].str)
+                        .textSelection(.enabled)
+                }
                 if run["read_scope"] != .null {
                     Text(p.t("Read", "Чтение") + " · " + run.readScope(p))
                         .font(SlexType.detail).textSelection(.enabled)
                 }
-                if !run["legacy"].yes && !run["simulation"].yes {
+                if !run["legacy"].yes && !run["simulation"].yes && run["skip_reason"].str.isEmpty {
                     RunEvents(run: run, active: active).id(run.runID)
                 }
             }.padding(22)
@@ -579,7 +584,7 @@ extension Doc {
     }
     var reviewLocked: Bool { self["independent"].yes && !self["finished"].yes }
     func matchesActivity(_ query: String) -> Bool {
-        let fields = ["command_id","title","workspace","host","lead_model","workflow","workflow_reason","step","phase","state","run_id"]
+        let fields = ["command_id","title","workspace","host","lead_model","workflow","workflow_reason","skip_reason","step","phase","state","run_id"]
         if fields.contains(where: { self[$0].str.localizedCaseInsensitiveContains(query) }) { return true }
         return self["workers"].list.contains { row in
             ["name","participant_id","integration","specialization","state"].contains {

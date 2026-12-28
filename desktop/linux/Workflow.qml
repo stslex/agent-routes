@@ -18,6 +18,8 @@ Item {
     onNodesChanged: if (current >= nodes.length) current = -1
     onCurrentChanged: if (inspector.contentItem) inspector.contentItem.contentY = 0
     readonly property var node: nodes[current] || ({})
+    readonly property var policy: app.teamPolicies[editor.original || editor.key]
+    readonly property bool delegated: Array.isArray(policy) && (!!node.routes?.length || !!node.participants?.length)
     readonly property var indices: Graph.uniqueIndices(nodes)
     readonly property var stepTitles: nodes.map((n, i) => indices.has(n.id) ? n.id
         : (i + 1) + " · " + (n.id || app.t("Missing ID", "Нет ID")))
@@ -528,8 +530,17 @@ Item {
                         color: app.caution
                         text: app.t("Legacy native step · assign an executor", "Старый шаг native · назначьте исполнителя")
                     }
+                    Label {
+                        visible: flow.delegated
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: app.t("Assign this step to the team. The lead needs your approval to take over.",
+                                    "Шаг выполняет команда. Перехват ведущим требует вашего согласия.")
+                    }
                     Toggle {
-                        text: app.t("Lead in chat","Ведущий в чате")
+                        visible: !flow.delegated || (flow.node.phase !== "review" && flow.policy.includes(flow.node.id))
+                        text: flow.delegated ? app.t("Allow skipping with a reason", "Разрешить пропуск с объяснением")
+                                             : app.t("Lead in chat","Ведущий в чате")
                         checked: !!flow.node.lead
                         onClicked: flow.update("lead", checked)
                     }

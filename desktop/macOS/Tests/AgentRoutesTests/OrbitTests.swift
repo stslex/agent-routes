@@ -25,10 +25,13 @@ import Testing
     let queued = Doc.object(["state": .string("queued")])
     #expect(run.canStop(worker: queued))
     #expect(run.canStop(worker: run))
-    for state in ["completed", "accepted", "failed", "interrupted", "cancelled", "cancelling"] {
+    let lead = Doc.object(["state": .string("running"), "lead": .bool(true)])
+    #expect(run.canStop(worker: lead))
+    for state in ["completed", "accepted", "failed", "interrupted", "cancelled", "cancelling", "skipped"] {
         let terminal = Doc.object(["state": .string(state)])
         #expect(!run.canStop(worker: terminal))
         #expect(!terminal.canStop(worker: queued))
+        #expect(!terminal.canStop(worker: lead))
     }
     for key in ["simulation", "legacy", "finished"] {
         run[key] = .bool(true)

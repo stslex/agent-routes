@@ -167,7 +167,15 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
                     workflow_graph:{graph:{nodes:[{id:"renamed",phase:"investigate",requires:[]}]}}})
                 win.runs = [renamed, retry].concat(rows)
                 if (!page.diagram || control.runs.get("code").run_id !== rows[0].run_id) return false
-                page.selectedRun = renamed.run_id
+                const skip = Object.assign({}, rows[0], {run_id:"skip", invocation_index:6, step:"tests",
+                    state:"skipped", decision:"skipped", skip_reason:"Only prose changed", workers:[]})
+                win.runs = [skip].concat(win.runs)
+                page.selectedRun = skip.run_id
+                return control.runs.get("tests").state === "skipped"
+            )JS", item("activityGraph"))
+            || !check("return control.visible && control.text.includes('Only prose changed')", item("skipReason"))
+            || !check(R"JS(
+                page.selectedRun = "new"
                 if (control.nodes.length !== 1 || control.nodes[0].id !== "renamed") return false
                 page.selectedRun = ""
                 page.selected = ""
@@ -202,8 +210,10 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
             rows[1].state = "running"
             rows[1].finished = false
             rows[1].workers[0].state = "running"
+            rows[1].workers[0].lead = true
             win.runs = [rows[1],rows[0]]
             return control.pressed && control.pressedJob !== control.currentJob
+                && control.visible && control.text === win.t("Cancel step", "Отменить шаг")
         )JS", stop)) return false;
         QTest::keyRelease(window, Qt::Key_Space);
         // A fresh click must reach the engine, but the stale one must not.

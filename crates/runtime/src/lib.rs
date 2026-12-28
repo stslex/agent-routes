@@ -45,6 +45,8 @@ pub struct Request {
     pub step: String,
     pub assignments: Vec<Assignment>,
     pub lead: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<String>,
     pub scope_id: String,
     pub files: Vec<String>,
     pub full_snapshot: bool,
@@ -83,6 +85,9 @@ pub struct Invocation {
     accepted: Map<String>,
     attempts: Map<Plan>,
     previews: Map<Plan>,
+    // Same lifetime signal as a supervisor. Losing the MCP connection
+    // releases the locks even if the lead never sent a decision.
+    lead_locks: Map<fs::File>,
     takeovers: Vec<String>,
     spent: u32,
 }
@@ -249,6 +254,7 @@ impl Session {
             accepted: Map::new(),
             attempts: Map::new(),
             previews: Map::new(),
+            lead_locks: Map::new(),
             takeovers: vec![],
             spent: 0,
         };
@@ -289,7 +295,7 @@ impl Session {
                 }
                 "routes_result" => return result(&status, index(&v)?),
                 "routes_cancel" => {
-                    return db.cancel(
+                    let result = db.cancel(
                         who,
                         run,
                         if !v["worker"].is_null() {
@@ -297,7 +303,11 @@ impl Session {
                         } else {
                             None
                         },
-                    );
+                    )?;
+                    if result["cancelled"] == 1 && status["workers"][0]["lead"] == true {
+                        self.invocation(&status)?.lead_locks.remove(run);
+                    }
+                    return Ok(result);
                 }
                 "routes_decide" => return self.invocation(&status)?.decide(&mut db, &status, &v),
                 "routes_delivery" => return ar_insights::delivery(&db, run),
@@ -361,6 +371,13 @@ impl Session {
                 if let Some(run) = db.receipt(&owner, req, &fp)? {
                     return db.status(who, &run);
                 }
+                // A desktop cancellation can close a lead step independently
+                // of MCP. Release its file descriptor before starting more work.
+                for invocation in self.invocations.values_mut() {
+                    invocation.lead_locks.retain(|run, _| {
+                        !matches!(db.state(run, 1), Ok(state) if !ar_storage::active(&state))
+                    });
+                }
                 let inv = self.invocation(&v)?;
                 ensure!(!inv.preview_only, "preview-only");
                 let cached = inv.previews.get(ticket).context("unknown preview")?.clone();
@@ -373,7 +390,7 @@ impl Session {
                     digest(&p) == digest(&cached),
                     "stale preview, preview again"
                 );
-                if !p.request.lead {
+                if !p.request.assignments.is_empty() {
                     let memory_home = cfg!(target_os = "linux")
                         && p.rows.iter().any(|w| w["recipient"]["client"] == "codex");
                     ar_sandbox::probe_worker(memory_home)?;
@@ -412,10 +429,20 @@ impl Session {
                     w["attempt_id"] = json!(AttemptId::default())
                 }
                 let dir = folder(&run)?;
-                private(&dir)?;
-                let spec = dir.join("plan.json");
-                save(&spec, &p)?;
+                let guard = if p.request.lead {
+                    Some(lock(&dir.join("running"))?)
+                } else {
+                    if !p.request.assignments.is_empty() {
+                        save(&dir.join("plan.json"), &p)?;
+                    }
+                    None
+                };
                 db.register(&owner, req, &fp, &p.info, &p.rows)?;
+                if let Some(guard) = guard {
+                    inv.lead_locks.insert(run.clone(), guard);
+                    let used = inv.approval_key(&c, &p.request);
+                    inv.takeovers.retain(|k| k != &used);
+                }
                 inv.spent += p.request.assignments.len() as u32;
                 inv.previews.remove(ticket);
                 if !p.request.step.is_empty() && p.retry.is_none() {
@@ -424,12 +451,7 @@ impl Session {
                         .insert(p.request.key(&p.request.step), run.clone());
                 }
                 inv.attempts.insert(run.clone(), p.clone());
-                if p.request.lead {
-                    let used = inv.approval_key(&c, &p.request);
-                    inv.takeovers.retain(|k| k != &used);
-                    db.finish(&run, 1, "completed", "lead in current session")?;
-                    fs::remove_file(spec)?;
-                } else {
+                if !p.request.assignments.is_empty() {
                     let child = Command::new(std::env::current_exe()?)
                         .args(["_worker", &run, &digest(&p)])
                         .stdin(Stdio::null())
@@ -472,6 +494,18 @@ pub fn result(status: &Value, n: usize) -> Result<Value> {
 impl Invocation {
     fn view(&self, c: &Catalog) -> Result<Value> {
         let mut out = json!({"invocation_id":self.id,"command_id":self.command,"lead_model":self.model,"preview_only":self.preview_only,"sequence":self.sequence,"workspace":self.scopes["here"].0["path"],"accepted":self.accepted,"calls_used":self.spent});
+        let skipped: Map<_> = self
+            .current
+            .iter()
+            .filter_map(|(id, run)| {
+                self.attempts[run]
+                    .request
+                    .skip_reason
+                    .as_ref()
+                    .map(|_| (id.clone(), run))
+            })
+            .collect();
+        out["skipped"] = json!(skipped);
         if self.command_key.is_none() {
             out["kind"] = json!("route");
             out["participants"] = json!(listing(
@@ -481,6 +515,11 @@ impl Invocation {
             ));
         } else {
             let e = self.workflow_entry(c)?;
+            if flow::team_policy(c, flow::entry(c, &self.command)?.0).is_some() {
+                out["execution_policy"] = json!(
+                    "Delegate team work. The returned lead and skippable flags override older workflow descriptions. A takeover requires one-time approval via routes_authorize. A skip needs a reason and supplies no result. Close every in-chat step with routes_decide."
+                );
+            }
             out["kind"] = json!(e.graph.kind);
             out["workflows"] = json!(e.graph.workflows.iter()
                 .filter(|k| self.allowed.get(*k) == Some(&c.workflows[*k].key))
@@ -505,6 +544,9 @@ impl Invocation {
                 let graph = &c.workflows.get(k).context("workflow removed")?.graph;
                 let mut value = json!(graph);
                 for (i, node) in graph.nodes.iter().enumerate() {
+                    let execution = flow::execution(c, k, node);
+                    value["nodes"][i]["lead"] = json!(execution.lead);
+                    value["nodes"][i]["skippable"] = json!(execution.skippable);
                     value["nodes"][i]["available"] =
                         json!(listing(c, flow::team(c, None, Some(node))?, &self.model));
                 }
@@ -574,10 +616,20 @@ impl Invocation {
         }
     }
 
+    // A skip unlocks a join but never supplies a report, patch or acceptance.
+    fn resolved(&self, id: &str) -> Option<&String> {
+        self.accepted.get(id).or_else(|| {
+            self.current
+                .get(id)
+                .filter(|run| self.attempts[*run].request.skip_reason.is_some())
+        })
+    }
+
     fn selection<'a>(
         &self,
         c: &'a Catalog,
         q: &Request,
+        authorizing: bool,
     ) -> Result<(Option<&'a Step>, Map<String>)> {
         let mut deps = Map::new();
         if self.command_key.is_none() {
@@ -613,7 +665,7 @@ impl Invocation {
             self.check_allowed(c, &e.graph, prev)?;
             for n in &c.workflows[prev].graph.nodes {
                 let id = key(prev, &n.id);
-                if let Some(run) = self.accepted.get(&id) {
+                if let Some(run) = self.resolved(&id) {
                     deps.insert(id, run.clone());
                 } else {
                     ensure!(n.legacy_optional, "previous workflow incomplete");
@@ -629,6 +681,27 @@ impl Invocation {
         ensure!(n.phase == q.phase, "phase mismatch");
         for d in &n.requires {
             let id = q.key(d);
+            // Ask before the lead compares alternatives by hand. This is
+            // permission only: a normal lead preview still needs a winner.
+            if authorizing
+                && n.reviews.as_ref() == Some(d)
+                && let Some(origin) = self.current.get(&id)
+                && self.attempts[origin].request.competing
+            {
+                let db = Db::open()?;
+                for (run, _) in self
+                    .attempts
+                    .iter()
+                    .filter(|(_, p)| p.info["batch_id"] == *origin)
+                {
+                    ensure!(
+                        db.status(None, run)?["finished"] == true,
+                        "alternatives still running"
+                    );
+                }
+                deps.insert(id, origin.clone());
+                continue;
+            }
             // A comparison reviews the isolated alternatives before one of
             // them is integrated. It never unlocks unrelated dependencies.
             if q.compare
@@ -648,8 +721,7 @@ impl Invocation {
             }
             deps.insert(
                 id.clone(),
-                self.accepted
-                    .get(&id)
+                self.resolved(&id)
                     .context("dependencies incomplete")?
                     .clone(),
             );
@@ -658,23 +730,132 @@ impl Invocation {
         Ok((Some(n), deps))
     }
     fn approval_key(&self, c: &Catalog, q: &Request) -> String {
+        // Bind consent to prerequisite batches, including the original batch
+        // when a retry becomes the selected comparison winner.
+        let prerequisites: Vec<_> = c
+            .workflows
+            .get(&q.workflow)
+            .and_then(|e| e.graph.nodes.iter().find(|n| n.id == q.step))
+            .into_iter()
+            .flat_map(|node| &node.requires)
+            .map(|id| self.current.get(&q.key(id)))
+            .collect();
         digest((
             &self.sequence,
             &q.phase,
             &q.workflow,
             &q.workflow_call_id,
             &q.step,
+            prerequisites,
+            self.attempts
+                .values()
+                .filter(|p| p.request.same_step(q))
+                .count(),
             c,
         ))
     }
+    fn workflow_calls_used(&self, workflow: &str) -> usize {
+        self.attempts
+            .values()
+            .filter(|p| p.request.workflow == workflow)
+            .map(|p| p.request.assignments.len())
+            .sum()
+    }
+    fn route_calls_used(&self, route: &str) -> usize {
+        self.attempts
+            .values()
+            .flat_map(|p| &p.rows)
+            .filter(|row| row["route"] == route)
+            .count()
+    }
+
+    // Local discovery may still succeed after a provider failed to produce a
+    // result. Only the latest attempt per participant, account and model in
+    // this pass counts. A successful retry or changed prerequisite resets it.
+    fn failed_recipients(
+        &self,
+        q: &Request,
+        dependencies: &Map<String>,
+    ) -> Result<BTreeSet<String>> {
+        let mut failed = BTreeSet::new();
+        if q.step.is_empty() {
+            return Ok(failed);
+        }
+        let mut attempts: Vec<_> = self
+            .attempts
+            .iter()
+            .filter(|(_, plan)| {
+                plan.request.same_step(q)
+                    && plan.request.phase == q.phase
+                    && dependencies
+                        .iter()
+                        .all(|(k, run)| plan.info["dependencies"][k] == *run)
+            })
+            .collect();
+        attempts.sort_unstable_by_key(|(_, plan)| plan.info["invocation_index"].as_u64());
+        let db = Db::open()?;
+        for (run, plan) in attempts {
+            let status = db.status(None, run)?;
+            ensure!(status["finished"] == true, "step already in progress");
+            if plan.request.lead {
+                continue;
+            }
+            for worker in status["workers"].as_array().into_iter().flatten() {
+                let key = digest((
+                    &worker["participant_id"],
+                    &worker["recipient"]["identity"],
+                    &worker["recipient"]["model"],
+                ));
+                if matches!(worker["state"].as_str(), Some("failed" | "interrupted")) {
+                    failed.insert(key);
+                } else {
+                    failed.remove(&key);
+                }
+            }
+        }
+        Ok(failed)
+    }
+
     pub fn takeover_stamp(&self, c: &Catalog, q: &Request) -> Result<String> {
-        let (node, _) = self.selection(c, q)?;
+        let (node, dependencies) = self.selection(c, q, true)?;
         ensure!(
             phase(&q.phase) && !self.preview_only && !model_key(&self.model).is_empty(),
             "lead identity required"
         );
+        let failed = self.failed_recipients(q, &dependencies)?;
+        let authors: BTreeSet<_> = node
+            .and_then(|n| n.reviews.as_ref())
+            .and_then(|id| self.current.get(&q.key(id)))
+            .map(|run| &self.attempts[run])
+            .filter(|plan| plan.request.competing)
+            .into_iter()
+            .flat_map(|plan| &plan.rows)
+            .map(|row| model_key(row["recipient"]["model"].as_str().unwrap_or_default()))
+            .collect();
+        // A locally discoverable model is no replacement if this invocation
+        // has no calls left. The user must still approve the takeover.
+        if node.is_some()
+            && (self
+                .workflow_entry(c)?
+                .graph
+                .calls
+                .is_some_and(|n| self.spent >= n)
+                || c.workflows[&q.workflow]
+                    .graph
+                    .calls
+                    .is_some_and(|n| self.workflow_calls_used(&q.workflow) >= n as usize))
+        {
+            return Ok(self.approval_key(c, q));
+        }
         let rows = flow::team(c, node.is_none().then_some(self.command.as_str()), node)?;
-        for (p, _) in rows {
+        for (p, route) in rows {
+            if let Some(route) = route
+                && c.routes[route]
+                    .calls
+                    .is_some_and(|n| self.route_calls_used(route) >= n as usize)
+            {
+                continue;
+            }
             let Some(t) = c.targets.get(&p.integration) else {
                 continue;
             };
@@ -704,13 +885,18 @@ impl Invocation {
                 );
             }
             for model in models {
+                if authors.contains(&model_key(model)) {
+                    continue;
+                }
                 for effort in opts["levels"].as_array().into_iter().flatten() {
                     let choice = Assignment {
                         model: Some(model.to_owned()),
                         effort: effort.as_str().map(String::from),
                         ..Default::default()
                     };
-                    if effective(p, t, &choice, &q.phase, &self.model).is_ok() {
+                    if let Ok(recipient) = effective(p, t, &choice, &q.phase, &self.model)
+                        && !failed.contains(&digest((&p.id, &recipient["identity"], model)))
+                    {
                         bail!("eligible replacement available")
                     }
                 }
@@ -728,11 +914,47 @@ impl Invocation {
         host: &str,
         retry: Option<(String, usize)>,
     ) -> Result<Plan> {
+        let skipping = q.skip_reason.is_some();
         ensure!(
-            phase(&q.phase) && q.lead == q.assignments.is_empty() && q.parallelism != Some(0),
-            "choose the lead or participants"
+            phase(&q.phase) && q.parallelism != Some(0),
+            "invalid phase or parallelism"
         );
-        let (step, dependencies) = self.selection(c, &q)?;
+        let (step, dependencies) = self.selection(c, &q, false)?;
+        let execution = step.map(|s| flow::execution(c, &q.workflow, s));
+        if let Some(reason) = &q.skip_reason {
+            ensure!(
+                !self.current.contains_key(&q.key(&q.step))
+                    && !self.attempts.values().any(
+                        |plan| plan.request.same_step(&q) && plan.request.skip_reason.is_none()
+                    ),
+                "cannot skip work already started in this pass"
+            );
+            ensure!(
+                execution.as_ref().is_some_and(|e| e.skippable)
+                    && !reason.trim().is_empty()
+                    && reason.chars().count() <= 512,
+                "only skippable steps accept a nonempty skip_reason of up to 512 characters"
+            );
+            ensure!(
+                !q.lead
+                    && q.assignments.is_empty()
+                    && q.inputs.is_empty()
+                    && q.files.is_empty()
+                    && !q.diff
+                    && !q.full_snapshot
+                    && matches!(q.scope_id.as_str(), "" | "here")
+                    && matches!(q.base.as_str(), "" | "HEAD")
+                    && !q.competing
+                    && !q.compare
+                    && q.parallelism.is_none(),
+                "a skip cannot assign work or select material"
+            );
+        } else {
+            ensure!(
+                q.lead == q.assignments.is_empty(),
+                "choose the lead or participants"
+            );
+        }
         ensure!(
             q.workflow_reason.is_empty()
                 || (!q.workflow_call_id.is_empty()
@@ -769,11 +991,13 @@ impl Invocation {
                 }
             }
         }
-        if q.lead && !step.is_some_and(|s| s.lead) {
+        if q.lead && !execution.is_some_and(|e| e.lead) {
             ensure!(
-                self.takeovers.contains(&self.takeover_stamp(c, &q)?),
-                "explicit takeover approval required"
+                self.takeovers.contains(&self.approval_key(c, &q)),
+                "delegation required. Choose assignments or request last-resort takeover approval with routes_authorize"
             );
+            // A replacement may have become available since the approval.
+            self.takeover_stamp(c, &q)?;
         }
         if q.scope_id.is_empty() {
             q.scope_id = "here".into()
@@ -784,7 +1008,9 @@ impl Invocation {
             q.base = "HEAD".into()
         }
         let independent = q.phase == "review" && step.is_none_or(|n| n.independent);
-        if let Some(n) = step {
+        if let Some(n) = step
+            && !skipping
+        {
             // Never silently widen a partial selection. A workflow can require
             // this scope, but the caller must explicitly preview both inputs.
             if n.project_with_diff && !q.lead {
@@ -873,12 +1099,7 @@ impl Invocation {
             "command call limit"
         );
         if let Some(limit) = graph.and_then(|g| g.calls) {
-            let used: usize = self
-                .attempts
-                .values()
-                .filter(|p| p.request.workflow == q.workflow)
-                .map(|p| p.request.assignments.len())
-                .sum();
+            let used = self.workflow_calls_used(&q.workflow);
             ensure!(
                 used + q.assignments.len() <= limit as usize,
                 "workflow call limit"
@@ -941,13 +1162,9 @@ impl Invocation {
                     );
                 }
                 if let Some(max) = route.calls {
-                    let used = route_usage.entry(k.to_string()).or_insert_with(|| {
-                        self.attempts
-                            .values()
-                            .flat_map(|p| &p.rows)
-                            .filter(|row| row["route"] == *k)
-                            .count()
-                    });
+                    let used = route_usage
+                        .entry(k.to_string())
+                        .or_insert_with(|| self.route_calls_used(k));
                     *used += 1;
                     ensure!(*used <= max as usize, "route call limit")
                 }
@@ -982,7 +1199,7 @@ impl Invocation {
         if q.lead {
             rows.push(json!({"lead":true,"name":host,"model":self.model}))
         }
-        let snapshot = if q.lead {
+        let snapshot = if q.assignments.is_empty() {
             Value::Null
         } else {
             ws::snapshot(root, &q.files, q.full_snapshot, q.diff, &q.base, None)?
@@ -1011,7 +1228,11 @@ impl Invocation {
                 json!(q.workflow_reason)
             };
         }
-        if q.phase == "implement" && !q.lead {
+        if let Some(reason) = &q.skip_reason {
+            info["skip_reason"] = json!(reason);
+            info["read_scope"] = Value::Null;
+        }
+        if q.phase == "implement" && !q.assignments.is_empty() {
             info["write_predecessors"] = self.write_predecessors(&rows, &retry)?;
         }
         Ok(Plan {
@@ -1034,15 +1255,21 @@ impl Invocation {
         );
         let p = self.attempts.get(run).context("unknown run")?;
         ensure!(
-            status["accepted_run"].is_null(),
-            "selection already accepted"
+            status["decision"].is_null() && status["accepted_run"].is_null(),
+            "selection already decided"
         );
+        if p.request.lead {
+            ensure!(
+                status["workers"][0]["state"] == "running",
+                "lead step is no longer running"
+            );
+        }
         let k = p.request.key(&p.request.step);
         let mut winner = Value::Null;
         if action == "accepted" {
             ensure!(self.current_batch(run)?, "superseded attempt");
             if !p.request.step.is_empty() {
-                let (_, dependencies) = self.selection(&catalog::load()?, &p.request)?;
+                let (_, dependencies) = self.selection(&catalog::load()?, &p.request, false)?;
                 ensure!(
                     p.info["dependencies"] == json!(dependencies),
                     "step inputs changed"
@@ -1052,7 +1279,10 @@ impl Invocation {
             // remain required, including any that have separate retry chains.
             let origin = self.origin(run)?;
             let initial = &self.attempts[origin];
-            let selected = if initial.request.competing {
+            let selected = if initial.request.lead {
+                // This decision itself finishes the in-chat work.
+                vec![]
+            } else if initial.request.competing {
                 if p.retry.is_some() {
                     ensure!(
                         v["worker"].is_null() || index(v)? == 1,
@@ -1119,7 +1349,8 @@ impl Invocation {
                 json!({"lead":true,"report":report,"attempt_id":p.rows[0]["attempt_id"]}),
             )?;
         }
-        db.decide(run, self.origin(run)?, action, &winner)?;
+        db.decide(run, self.origin(run)?, action, &winner, p.request.lead)?;
+        self.lead_locks.remove(run);
         if action == "accepted" {
             self.accepted.insert(k, run.into());
         }

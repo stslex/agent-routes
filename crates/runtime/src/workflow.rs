@@ -73,6 +73,7 @@ impl Invocation {
         for (index, call) in self.workflow_calls.iter().enumerate() {
             positions.insert(call.workflow_call_id.clone(), index);
             calls[index]["accepted"] = json!({});
+            calls[index]["skipped"] = json!({});
             calls[index]["runs"] = json!([]);
         }
         let mut ordered: Vec<_> = self.attempts.iter().collect();
@@ -86,8 +87,12 @@ impl Invocation {
             if self.accepted.get(&q.key(&q.step)) == Some(id) {
                 item["accepted"][&q.step] = json!(id);
             }
+            if q.skip_reason.is_some() && self.current.get(&q.key(&q.step)) == Some(id) {
+                item["skipped"][&q.step] = json!(id);
+            }
             item["runs"].as_array_mut().unwrap().push(json!({
                 "run_id":id, "step":q.step, "attempt":p.info["attempt"], "retry":p.retry,
+                "skip_reason":q.skip_reason,
                 "invocation_index":p.info["invocation_index"], "workflow_reason":p.info["workflow_reason"],
                 "current_batch":self.current.get(&q.key(&q.step)).is_some_and(|origin| p.info["batch_id"] == *origin)
             }));

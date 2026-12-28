@@ -1,6 +1,51 @@
 use anyhow::{Context, Result, ensure};
 use ar_core::*;
 use std::collections::BTreeSet;
+
+/// Effective choices for a step, shared by discovery and dispatch. Installed
+/// work/personal graphs historically selected both the lead and the team on
+/// every branch, including the primary implementation and independent review.
+pub struct Execution {
+    pub lead: bool,
+    pub skippable: bool,
+}
+
+/// For a managed workflow list the side branches where the user can enable
+/// a reasoned skip. An empty list means all team assignments are required.
+pub fn team_policy(c: &Catalog, workflow: &str) -> Option<&'static [&'static str]> {
+    // Include direct launches of a member workflow and renamed public commands.
+    // Unrelated custom graphs retain their configured choice of executors.
+    let managed = ["work", "personal"].iter().any(|&set| {
+        workflow == set
+            || c.workflows
+                .get(set)
+                .is_some_and(|entry| entry.graph.workflows.iter().any(|id| id == workflow))
+    });
+    if !managed {
+        return None;
+    }
+    Some(match workflow {
+        "work-develop" => &["integration", "module", "tests"],
+        "personal-develop" => &["tests"],
+        "work-debug" => &["trace", "conditions", "cause", "regression"],
+        "personal-debug" => &["cause", "regression"],
+        "work-research" => &["dependencies", "hypotheses"],
+        "personal-research" => &["design"],
+        _ => &[],
+    })
+}
+
+pub fn execution(c: &Catalog, workflow: &str, step: &Step) -> Execution {
+    let policy = team_policy(c, workflow)
+        .filter(|_| !step.routes.is_empty() || !step.participants.is_empty());
+    Execution {
+        lead: step.lead && policy.is_none(),
+        skippable: step.lead
+            && step.phase != "review"
+            && policy.is_some_and(|ids| ids.contains(&step.id.as_str())),
+    }
+}
+
 pub fn entry<'a>(c: &'a Catalog, command: &str) -> Result<(&'a str, &'a Entry)> {
     c.workflows
         .iter()

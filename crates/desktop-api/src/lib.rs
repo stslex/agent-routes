@@ -7,7 +7,12 @@ use ar_runtime::field;
 use ar_storage::Db;
 use std::io::{BufRead, Write};
 fn view(c: &Catalog) -> Value {
-    json!({"catalog":c,"revision":digest(c),"commands":ar_workflows::list(c)})
+    let policies: Map<_> = c
+        .workflows
+        .keys()
+        .filter_map(|id| ar_workflows::team_policy(c, id).map(|optional| (id.clone(), optional)))
+        .collect();
+    json!({"catalog":c,"revision":digest(c),"commands":ar_workflows::list(c),"team_policies":policies})
 }
 
 // Drafts have not passed catalog validation yet. Restrict profile paths and

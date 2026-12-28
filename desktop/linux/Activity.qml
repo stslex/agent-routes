@@ -43,7 +43,7 @@ Item {
     }
     function matches(r, query) {
         const fields = [title(r), r.workspace, lead(r), r.lead_model, r.workflow, r.workflow_reason,
-            r.step, r.phase, r.state, app.label(r.state), r.run_id];
+            r.step, r.skip_reason, r.phase, r.state, app.label(r.state), r.run_id];
         for (const w of r.workers || []) {
             const d = w.recipient || {};
             fields.push(w.name, w.participant_id, w.integration, w.specialization, w.state,
@@ -422,7 +422,7 @@ Item {
                 ActionButton {
                     objectName: "openLog"
                     property string pressedRun
-                    visible: !view.run.legacy
+                    visible: !view.run.legacy && !view.run.skip_reason
                     symbol: "log"
                     compact: true
                     text: app.t("Log", "Журнал")
@@ -438,7 +438,15 @@ Item {
                 textFormat: Text.PlainText
                 text: view.run.workflow_reason || ""
             }
-            AgentMap { id: agents; Layout.fillWidth: true; app: view.app; run: view.run; compact: !!view.diagram }
+            Label {
+                objectName: "skipReason"
+                visible: !!view.run.skip_reason
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: app.t("Reason for skipping", "Причина пропуска") + " · " + (view.run.skip_reason || "")
+            }
+            AgentMap { id: agents; visible: !view.run.skip_reason; Layout.fillWidth: true; app: view.app; run: view.run; compact: !!view.diagram }
             Label {
                 readonly property var scope: view.run.read_scope || ({})
                 readonly property var paths: (scope.files || []).concat(scope.full_snapshot ? [app.t("Filtered snapshot", "Отфильтрованный снимок")] : [], scope.diff ? ["diff"] : [])

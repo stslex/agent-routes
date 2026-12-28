@@ -45,7 +45,7 @@ ApplicationWindow {
             review: ["Review", "Проверка"], accepted: ["Accepted", "Принято"], rejected: ["Rejected", "Отклонено"],
             completed: ["Completed", "Готово"], running: ["Running", "В работе"], failed: ["Failed", "Ошибка"],
             queued: ["Queued", "В очереди"], cancelled: ["Cancelled", "Отменено"], cancelling: ["Cancelling", "Отмена"],
-            interrupted: ["Interrupted", "Прервано"]
+            interrupted: ["Interrupted", "Прервано"], skipped: ["Skipped", "Пропущено"]
         };
         return labels[value]?.[ru ? 1 : 0] || value || "";
     }
@@ -75,6 +75,7 @@ ApplicationWindow {
             workflows: {},
             tray: true
         })
+    property var teamPolicies: ({})
     property var runs: []
     property string lastRuns: "[]"
     function updateRuns(data) {
@@ -277,6 +278,7 @@ ApplicationWindow {
                 const wasPending = win.migrationPending;
                 win.migrationPending = data.migration_pending === true;
                 win.cfg = data.catalog;
+                win.teamPolicies = data.team_policies || {};
                 win.loaded = true;
                 let notices = (win.cfg.notices || []).join("\n");
                 if (win.migrationPending && !wasPending) {

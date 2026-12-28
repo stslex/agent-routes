@@ -16,7 +16,7 @@ ColumnLayout {
     readonly property int number: job.worker || selected + 1
     readonly property var destination: job.recipient || ({})
     readonly property var cancellable: ["queued", "running"]
-    readonly property bool canStop: !run.legacy && !run.finished && !run.decision && !job.lead
+    readonly property bool canStop: !run.legacy && !run.finished && !run.decision
         && cancellable.includes(run.state) && cancellable.includes(job.state)
     function name(w, i) {
         return w.lead ? app.t("Lead", "Ведущий") : w.name || w.integration || "#" + (i + 1);
@@ -271,7 +271,15 @@ ColumnLayout {
             visible: map.canStop
             symbol: "stop"
             destructive: true
-            text: app.t("Stop", "Стоп")
+            text: map.job.lead ? app.t("Cancel step", "Отменить шаг") : app.t("Stop", "Стоп")
+        }
+        Label {
+            visible: map.canStop && !!map.job.lead
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: app.quiet
+            text: app.t("Cancelling closes the step in Agent Routes. To stop the reply, use the chat.",
+                        "Отмена закроет шаг в Agent Routes. Чтобы остановить ответ ведущего, используйте чат.")
         }
         JobAction {
             requestTag: "inspect"

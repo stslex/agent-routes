@@ -48,6 +48,7 @@ pub fn activity(limit: usize) -> Result<Value> {
             "workflow_call_id",
             "workflow_pass",
             "workflow_reason",
+            "skip_reason",
             "invocation_index",
             "inputs",
             "step",

@@ -13,6 +13,7 @@ struct AgentState {
         case "cancelling": "stop.circle"
         case "cancelled": "xmark.circle"
         case "interrupted": "pause.circle"
+        case "skipped": "minus.circle"
         default: "circle.dotted"
         }
     }
@@ -48,7 +49,7 @@ extension Doc {
         let cancellable = ["queued", "running"]
         return !self["simulation"].yes && !self["legacy"].yes && !self["finished"].yes
             && self["decision"] == .null && cancellable.contains(self["state"].str)
-            && !worker["lead"].yes && cancellable.contains(worker["state"].str)
+            && cancellable.contains(worker["state"].str)
     }
 }
 
@@ -222,8 +223,13 @@ struct AgentMap: View {
             if !run["simulation"].yes {
                 if run.canStop(worker: job) {
                     Button(role: .destructive) { p.send("stop",args) } label: {
-                        Label(p.t("Stop","Стоп"), systemImage: "stop.fill")
+                        Label(job["lead"].yes ? p.t("Cancel step", "Отменить шаг") : p.t("Stop","Стоп"), systemImage: "stop.fill")
                     }.buttonStyle(SlexActionStyle(.destructive))
+                    if job["lead"].yes {
+                        Text(p.t("Cancelling closes the step in Agent Routes. To stop the reply, use the chat.",
+                                 "Отмена закроет шаг в Agent Routes. Чтобы остановить ответ ведущего, используйте чат."))
+                            .font(SlexType.detail).foregroundStyle(SlexInk.secondary)
+                    }
                 }
                 if !job["lead"].yes && state.key == "completed" {
                     Button { p.send("inspect",args) } label: {

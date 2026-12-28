@@ -78,6 +78,7 @@ Canvas {
         case "failed": case "rejected": path(12,2,23,21,1,21,12,2); path(12,9,12,13); ring(12,17,0.5); break;
         case "queued": ring(12,12,9); path(12,6,12,12,16,14); break;
         case "interrupted": ring(12,12,9); path(10,9,10,15); path(14,9,14,15); break;
+        case "skipped": ring(12,12,9); path(8,12,16,12); break;
         case "cancelling": case "stop": c.fillRect(5,5,14,14); break;
         case "plus": path(4,12,20,12); path(12,4,12,20); break;
         case "minus": path(4,12,20,12); break;

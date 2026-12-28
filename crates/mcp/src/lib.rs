@@ -73,12 +73,12 @@ fn tools() -> Vec<Tool> {
     );
     add(
         "routes_preview",
-        "Prepare one step locally. For a dynamic pass include workflow and workflow_call_id. Select accepted inputs explicitly. For authorized project-wide review or planning use full_snapshot=true and diff=true together, omit files, and optionally set base (default HEAD). Returns scope, recipients, counts and hashes. No worker starts or receives project data until routes_start.",
-        "invocation_id phase assignments? lead? workflow? workflow_call_id? workflow_reason? step? scope_id? files? diff? base? full_snapshot? inputs? competing? compare? parallelism?",
+        "Prepare one step locally. Use assignments for team steps. Use lead=true only on an explicit lead node or with one-time takeover approval. Only for a skippable branch with no applicable work, send skip_reason alone with the step identifiers. For a dynamic pass include workflow and workflow_call_id. Select accepted inputs explicitly. For authorized project-wide review or planning use full_snapshot=true and diff=true together, omit files, and optionally set base (default HEAD). No worker receives data until routes_start.",
+        "invocation_id phase assignments? lead? skip_reason? workflow? workflow_call_id? workflow_reason? step? scope_id? files? diff? base? full_snapshot? inputs? competing? compare? parallelism?",
     );
     add(
         "routes_start",
-        "Start the exact preview. Delegated workers can send the selected files, diff and inputs to their model providers. Verify the destination and authorized scope first. Reuse request_id only for the identical call.",
+        "Start the exact preview. Delegated workers can send the selected files, diff and inputs to their model providers. Verify the destination and authorized scope first. Lead steps run until routes_decide. A skip is final at start. Reuse request_id only for the identical call.",
         "invocation_id preview_id request_id",
     );
     add(
@@ -103,7 +103,7 @@ fn tools() -> Vec<Tool> {
     );
     add(
         "routes_decide",
-        "Record lead decision after integration. Pick a worker for competing patches.",
+        "Finish in-chat lead work or record a decision after integration. Pick a worker for competing patches.",
         "run_id action worker? report?",
     );
     add(
