@@ -139,6 +139,17 @@ impl Invocation {
         Ok(inputs)
     }
 
+    pub(super) fn ready_after_decision(&self, call: Option<&str>) -> Result<Vec<Value>> {
+        if self.local_only || self.command_key.is_none() {
+            return Ok(vec![]);
+        }
+        let c = catalog::load()?;
+        if flow::team_policy(&c, flow::entry(&c, &self.command)?.0).is_none() {
+            return Ok(vec![]);
+        }
+        self.dispatch_first(&c, &self.workflow_entry(&c)?.graph, call)
+    }
+
     // Priorities for the selected pass only. Use the same prerequisite checks
     // as preview. Never resolve credentials, reserve calls or start a worker here.
     pub(super) fn dispatch_first(
@@ -149,6 +160,7 @@ impl Invocation {
     ) -> Result<Vec<Value>> {
         let mut steps = vec![];
         if self.preview_only
+            || self.local_only
             || model_key(&self.model).is_empty()
             || command.calls.is_some_and(|n| self.spent >= n)
         {

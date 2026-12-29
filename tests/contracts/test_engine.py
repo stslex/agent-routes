@@ -221,9 +221,13 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         for name in account_checks | {"routes_open"}:
             self.assertFalse(tools[name]["annotations"]["destructiveHint"])
         self.assertTrue(tools["routes_cancel"]["annotations"]["destructiveHint"])
-        for name in ("routes_open", "routes_workflow"):
+        for name in ("routes_open", "routes_workflow", "routes_start_lead"):
             self.assertIn("local", tools[name]["description"])
             self.assertIn("No worker starts", tools[name]["description"])
+        lead_tool = tools["routes_start_lead"]
+        self.assertFalse(lead_tool["annotations"]["readOnlyHint"])
+        self.assertEqual(set(lead_tool["inputSchema"]["properties"]),
+                         {"invocation_id", "preview_id", "request_id"})
 
         # Discovery needs no job database or running provider. Keep a marker
         # outside the checkout to detect accidental client execution.
@@ -247,13 +251,31 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
             assignments=[{"participant_id": member, "goal": "local test"}],
         )
         self.assertEqual(preview["snapshot"]["files"], 1)
+        self.assertFalse(preview["lead"])
+        self.assertTrue(preview["sends_to_provider"])
+        self.assertEqual(preview["start_tool"], "routes_start")
+        self.assertEqual(len(preview["workers"]), 1)
+        peer.call("start_lead", invocation_id=opened["invocation_id"],
+                  preview_id=preview["preview_id"], request_id="reject-delegate", error=True)
         self.assertNotIn("before\\n", json.dumps(preview))
         self.assertFalse(marker.exists())
         self.assertEqual(peer.call("status")["runs"], [])
         self.assertEqual(peer.prompts, [])
 
     @staticmethod
-    def before_dispatch(current):
+    def before_local_only(current):
+        return (
+            current[: current.index("When the task must stay local")]
+            + current[current.index("Open routes_open with command_id=") :]
+        ).replace("start approved workers promptly", "call routes_start promptly").replace(
+            "review exactly.", "review exactly. Request required access immediately."
+        ).replace(
+            "Use the preview's start_tool with preview_id",
+            "For normal steps use routes_start with preview_id",
+        )
+
+    def before_dispatch(self, current):
+        current = self.before_local_only(current)
         return (
             current[: current.index("Keep the goal brief.")]
             + current[current.index("Use routes_preview for each step.") :]
@@ -290,7 +312,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
                 current[: current.index("Use the returned node flags")]
                 + current[current.index("For extra folders") :]
             )
-            for text in [old + "My notes\n", custom]:
+            # Removing only the restriction block is an edit, not an earlier release.
+            partial = self.before_local_only(current).replace(" Request required access immediately.", "")
+            for text in [old + "My notes\n", custom, partial]:
                 command.write_text(text)
                 edited = contents(command)
                 start()
@@ -1759,7 +1783,7 @@ fi""",
     def dispatch(self, peer, request, key):
         plan = peer.call("preview", **request)
         return peer.call(
-            "start",
+            plan["start_tool"].removeprefix("routes_"),
             invocation_id=request["invocation_id"],
             preview_id=plan["preview_id"],
             request_id=key,
@@ -2745,6 +2769,149 @@ echo 'Signed in as test@example.test'
         self.assertIn("error", self.panel("project_access_list"))
         self.assertEqual(db.read_text(), "[")
 
+    def test_local_only_keeps_team_steps_blocked_without_account_or_folder_checks(self):
+        member = self.review_workflows()
+        doc = json.loads(self.file.read_text())
+        doc["targets"]["test"] = {"kind": "opencode"}
+        doc["routes"]["team"]["participants"][0].update(
+            model="office/demo", effort="default", phase_effort={}
+        )
+        self.file.write_text(json.dumps(doc))
+        fake = self.fake_opencode_profile()
+        fake.chmod(0o700)
+        marker = fake.with_name("account-checked")
+        # The synthetic provider must run its local account helper for a grant.
+        self.grant(models=["office/demo"])
+        self.assertTrue(marker.exists())
+        marker.unlink()
+        peer = Peer(self, False)
+        args = {"command_id": "work", "goal": "test", "lead_model": "other"}
+        peer.call("open", **args, local_only="true", error=True)
+        opened = peer.call("open", **args, local_only=True)
+        inv = opened["invocation_id"]
+        self.assertTrue(opened["local_only"])
+        self.assertNotIn("project_access", opened)
+        self.assertIn("Do not call routes_authorize", opened["execution_policy"])
+        call = self.workflow_call(peer, inv, "work-develop")
+        scope = dict(call, phase="investigate", step="scope", lead=True)
+        plan = peer.call("preview", **scope, files=["file"])
+        self.assertTrue(plan["local_lead"])
+        self.assertTrue(plan["lead"])
+        self.assertEqual(plan["workers"], [])
+        self.assertFalse(plan["sends_to_provider"])
+        self.assertEqual(plan["start_tool"], "routes_start_lead")
+        self.assertIsNone(plan["snapshot"])
+        self.assertEqual(plan["read_scope"]["files"], ["file"])
+        start = {"invocation_id": inv, "preview_id": plan["preview_id"], "request_id": "scope"}
+        peer.call("start", **start, error=True)
+        peer.call("start_lead", **start, assignments=[], error=True)
+        self.assertEqual(peer.call("status")["runs"], [])
+        record = peer.call("start_lead", **start)
+        self.assertEqual(peer.call("start_lead", **start), record)
+        peer.call("start_lead", **dict(start, request_id="again"), error=True)
+        run = record["run_id"]
+        self.assertTrue(record["local_only"])
+        self.assertEqual(len(record["workers"]), 1)
+        self.assertTrue(record["workers"][0]["lead"])
+        self.assertFalse((Path(self.env["XDG_STATE_HOME"]) / "agent-routes/v2" / run / "plan.json").exists())
+        self.assertEqual(peer.call("decide", run_id=run, action="accepted")["dispatch_first"], [])
+        ready = peer.call("workflow", invocation_id=inv, workflow_call_id=call["workflow_call_id"])
+        self.assertTrue(ready["local_only"])
+        self.assertEqual(ready["dispatch_first"], [])
+        nodes = ready["graphs"]["work-develop"]["nodes"]
+        self.assertEqual([n["lead"] for n in nodes], [True, False, False, True])
+        self.assertFalse(any(n["available"] or n["skippable"] for n in nodes))
+        code = dict(call, phase="implement", step="code")
+        worker = {"participant_id": member, "goal": "test", "paths": ["file"]}
+        for request in (
+            dict(code, assignments=[worker]),
+            dict(code, lead=True),
+            dict(code, step="tests", skip_reason="local only"),
+            dict(scope, scope_id="project-other"),
+            dict(scope, files=["../private"]),
+            dict(scope, files=["src/../../private"]),
+            dict(scope, files=[str(self.root.parent / "private")]),
+        ):
+            error = peer.call("preview", **request, error=True)["error"]
+            self.assertIn("local_only", error)
+        for request in (code, {"invocation_id": inv, "folder": str(self.root.parent)}):
+            error = peer.call("authorize", **request, purpose="test", error=True)["error"]
+            self.assertIn("local_only", error)
+        peer.call("preview", **dict(scope, step="verify"), error=True)
+        self.assertEqual(len(peer.call("status")["runs"]), 1)
+        self.assertEqual(peer.prompts, [])
+        self.assertFalse(marker.exists())
+        # A preview-only session still sees the saved grant and checks the account.
+        normal = peer.call("open", **args, preview_only=True)
+        self.assertIn("project_access", normal)
+        review = self.workflow_call(peer, normal["invocation_id"], "work-review")
+        peer.call(
+            "preview", **review, phase="review", step="review", full_snapshot=True, diff=True,
+            assignments=[{"participant_id": member, "goal": "test"}],
+        )
+        self.assertTrue(marker.exists())
+
+        # A local record operation must reject a delegated ticket before
+        # even revalidating its account in a session that permits workers.
+        mixed = peer.call("open", **args)
+        review = self.workflow_call(peer, mixed["invocation_id"], "work-review")
+        worker_plan = peer.call(
+            "preview", **review, phase="review", step="review", full_snapshot=True, diff=True,
+            assignments=[{"participant_id": member, "goal": "test"}],
+        )
+        marker.unlink()
+        peer.call("start_lead", invocation_id=mixed["invocation_id"],
+                  preview_id=worker_plan["preview_id"], request_id="reject-worker", error=True)
+        self.assertFalse(marker.exists())
+        self.assertEqual(len(peer.call("status")["runs"]), 1)
+
+    def test_local_only_does_not_pass_legacy_optional_team_work_in_a_sequence(self):
+        self.review_workflows()
+        doc = json.loads(self.file.read_text())
+        first = doc["workflows"]["work-develop"]["graph"]
+        first["nodes"] = [dict(first["nodes"][1], requires=[], legacy_optional=True)]
+        self.file.write_text(json.dumps(doc))
+        peer = Peer(self)
+        for local in (True, False):
+            inv = peer.call(
+                "open", command_id="work", goal="test", lead_model="other", local_only=local
+            )["invocation_id"]
+            peer.call("workflow", invocation_id=inv, sequence=["work-develop", "work-review"])
+            result = peer.call(
+                "preview", invocation_id=inv, workflow="work-review", step="lead", phase="review",
+                lead=True, error=local,
+            )
+            if local:
+                self.assertIn("previous workflow incomplete", result["error"])
+            else:
+                self.assertIn("preview_id", result)
+
+    def test_local_only_also_covers_direct_commands_and_preview_only(self):
+        member = self.review_workflows()
+        peer = Peer(self)
+        args = {"goal": "test", "lead_model": "other", "local_only": True}
+        route = peer.call("open", command_id="team", **args)
+        self.assertEqual(route["participants"], [])
+        delegate = {"participant_id": member, "goal": "test"}
+        for choice in [{"lead": True}, {"assignments": [delegate]}]:
+            error = peer.call(
+                "preview", invocation_id=route["invocation_id"], phase="investigate", **choice, error=True
+            )["error"]
+            self.assertIn("local_only", error)
+        flow = "personal-review"
+        opened = peer.call("open", command_id=flow, preview_only=True, **args)
+        self.assertEqual(opened["dispatch_first"], [])
+        inv = opened["invocation_id"]
+        review = {"invocation_id": inv, "workflow": flow, "phase": "review"}
+        peer.call("preview", **review, step="review", assignments=[delegate], error=True)
+        plan = peer.call("preview", **review, step="lead", lead=True)
+        self.assertTrue(plan["local_only"])
+        self.assertIsNone(plan["snapshot"])
+        self.assertIsNone(plan["start_tool"])
+        peer.call("start_lead", invocation_id=inv, preview_id=plan["preview_id"], request_id="no", error=True)
+        peer.call("start", invocation_id=inv, preview_id=plan["preview_id"], request_id="no", error=True)
+        self.assertEqual(peer.call("status")["runs"], [])
+
     def test_dispatch_first_follows_the_selected_pass_and_dependencies(self):
         self.review_workflows()
         doc = json.loads(self.file.read_text())
@@ -2780,13 +2947,45 @@ echo 'Signed in as test@example.test'
             scope = dict(invocation_id=inv, workflow=build, step="scope", phase="investigate", lead=True)
             run = self.dispatch(peer, scope, name)
             self.assertEqual(peer.call("workflow", invocation_id=inv)["dispatch_first"], [])
-            peer.call("decide", run_id=run, action="accepted")
+            decision = peer.call("decide", run_id=run, action="accepted")
             ready = peer.call("workflow", invocation_id=inv)["dispatch_first"]
+            self.assertEqual(decision["dispatch_first"], ready)
             self.assertEqual(ready, [
                 dict(workflow=build, step=step, phase="implement") for step in ["code", "tests"]
             ])
             resumed = peer.call("workflow", invocation_id=inv, workflow_call_id=pass_id)
             self.assertEqual(resumed["dispatch_first"], dynamic["dispatch_first"])
+
+            # A local step in a mixed session must not suppress team work,
+            # or mix ready tasks from the fixed sequence and other passes.
+            call = self.workflow_call(peer, inv, build)
+            run = self.dispatch(peer, dict(scope, **call), name + "-pass")
+            decision = peer.call("decide", run_id=run, action="accepted")
+            self.assertEqual(decision["dispatch_first"], [
+                dict(step, workflow_call_id=call["workflow_call_id"]) for step in ready
+            ])
+            resumed = peer.call("workflow", invocation_id=inv, workflow_call_id=call["workflow_call_id"])
+            self.assertEqual(resumed["calls_used"], 0)
+            self.assertEqual(resumed["dispatch_first"], decision["dispatch_first"])
+
+    def test_start_lead_rechecks_node_and_rejects_stale_preview(self):
+        self.team_workflows()
+        peer = Peer(self, False)
+        inv = peer.call("open", command_id="work", goal="test", lead_model="other")["invocation_id"]
+        call = self.workflow_call(peer, inv, "work-develop")
+        plan = peer.call("preview", **call, phase="investigate", step="scope", lead=True)
+        self.assertEqual(plan["start_tool"], "routes_start_lead")
+        args = {"invocation_id": inv, "preview_id": plan["preview_id"], "request_id": "stale"}
+        doc = json.loads(self.file.read_text())
+        scope = doc["workflows"]["work-develop"]["graph"]["nodes"][0]
+        scope["outcome"] = "New outcome"
+        self.file.write_text(json.dumps(doc))
+        self.assertIn("stale preview", peer.call("start_lead", **args, error=True)["error"])
+        scope["routes"] = ["team"]
+        self.file.write_text(json.dumps(doc))
+        self.assertIn("explicit lead", peer.call("start_lead", **args, error=True)["error"])
+        self.assertEqual(peer.call("status")["runs"], [])
+        self.assertEqual(peer.prompts, [])
 
     def test_dispatch_first_requires_an_installed_client(self):
         self.review_workflows()
@@ -2864,6 +3063,10 @@ echo 'Signed in as test@example.test'
             peer.call("authorize", **code, purpose="no replacement")
             peer.call("preview", **tests, lead=True, error=True)
             self.assertIn(flow, peer.prompts[-1])
+            takeover = peer.call("preview", **code, lead=True)
+            self.assertEqual(takeover["start_tool"], "routes_start")
+            peer.call("start_lead", invocation_id=inv, preview_id=takeover["preview_id"],
+                      request_id="reject-takeover", error=True)
             primary = self.dispatch(peer, dict(code, lead=True), "approved")
             peer.call("decide", run_id=primary, action="accepted")
             peer.call("preview", **code, lead=True, error=True)
@@ -2880,6 +3083,8 @@ echo 'Signed in as test@example.test'
             reason = "The change only touches prose."
             plan = peer.call("preview", **tests, skip_reason=reason)
             self.assertEqual(plan["workers"], [])
+            peer.call("start_lead", invocation_id=inv, preview_id=plan["preview_id"],
+                      request_id="reject-skip", error=True)
             start = dict(invocation_id=inv, preview_id=plan["preview_id"], request_id="skip")
             row = peer.call("start", **start)
             self.assertEqual(peer.call("start", **start), row)
@@ -3405,16 +3610,27 @@ echo 'Signed in as test@example.test'
         self.assertIn("full_snapshot=true with diff=true", current)
         self.assertIn("skip_reason", current)
         self.assertIn("Only routes_start and routes_retry", " ".join(current.split()))
+        self.assertIn("local_only=true", current)
+        self.assertIn("routes_start_lead", current)
+        self.assertIn("workers=[]", current)
+        self.assertIn("Use the preview's start_tool", current)
+        self.assertNotIn("For normal steps use routes_start", current)
+        self.assertNotIn("call routes_start promptly", current)
+        self.assertNotIn("Request required access immediately.", current)
+        previous_local = self.before_local_only(current)
+        command.write_text(previous_local)
+        Peer(self)
+        self.assertEqual(command.read_text(), current)
         previous_access = (
-            current[: current.index("Keep the goal brief.")]
-            + current[current.index("Check project_access first.") :]
+            previous_local[: previous_local.index("Keep the goal brief.")]
+            + previous_local[previous_local.index("Check project_access first.") :]
         )
         command.write_text(previous_access)
         Peer(self)
         self.assertEqual(command.read_text(), current)
         previous_dispatch = (
-            current[: current.index("Keep the goal brief.")]
-            + current[current.index("Before your own detailed analysis") :]
+            previous_local[: previous_local.index("Keep the goal brief.")]
+            + previous_local[previous_local.index("Before your own detailed analysis") :]
         )
         command.write_text(previous_dispatch)
         Peer(self)
@@ -4617,8 +4833,7 @@ printf '%s\n' '{"type":"text","part":{"text":"[{\"severity\":\"low\",\"path\":\"
                 a.call("preview", **args, lead=True, error=True)
                 self.assertEqual(len(a.prompts), 1)
 
-    def test_active_opencode_profile(self):
-        self.cli("init")
+    def fake_opencode_profile(self):
         home = Path(self.env["HOME"])
         config = home / ".config/opencode/opencode.jsonc"
         config.parent.mkdir()
@@ -4638,10 +4853,16 @@ printf '%s\n' '{"type":"text","part":{"text":"[{\"severity\":\"low\",\"path\":\"
         script = (
             shebang
             + """\n[[ "$*" == "auth export office --standalone" ]] || exit 1
+: >"$HOME/account-checked"
 echo '[{"integrationID":"office","active":true,"value":{"type":"key","key":"synthetic-active"}}]'
 """
         )
         fake.write_text(script)
+        return fake
+
+    def test_active_opencode_profile(self):
+        self.cli("init")
+        fake = self.fake_opencode_profile()
         args = {
             "connection": {"kind": "opencode"},
             "model": "office/demo",
@@ -4652,7 +4873,7 @@ echo '[{"integrationID":"office","active":true,"value":{"type":"key","key":"synt
         good = self.panel("test_connection", **args)
         self.assertNotIn("synthetic", json.dumps(good))
         self.assertEqual(good["value"]["provider"], "office.invalid")
-        fake.write_text(script.replace("true", "false"))
+        fake.write_text(fake.read_text().replace("true", "false"))
         self.assertIn("error", self.panel("test_connection", **args))
 
     @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")

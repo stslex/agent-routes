@@ -50,8 +50,8 @@ fn tools() -> Vec<Tool> {
         for f in fields.split_whitespace() {
             let k = f.trim_end_matches('?');
             let property = match k {
-                "preview_only" | "lead" | "patch" | "diff" | "competing" | "compare"
-                | "full_snapshot" => json!({"type":"boolean"}),
+                "preview_only" | "local_only" | "lead" | "patch" | "diff" | "competing"
+                | "compare" | "full_snapshot" => json!({"type":"boolean"}),
                 "after" | "limit" | "worker" | "parallelism" => {
                     json!({"type":"integer","minimum":if k=="after"{0}else{1},"maximum":i64::MAX})
                 }
@@ -92,8 +92,8 @@ fn tools() -> Vec<Tool> {
     add(
         "routes_open",
         Prepare,
-        "Create a local in-memory session for the selected command. Resolve the invocation folder and read catalog, Git root and saved permissions. No worker starts, no project snapshot is taken and no task or files are sent to a provider. Supply the active lead_model and a short goal. Check project_access and dispatch_first.",
-        "command_id goal lead_model? preview_only?",
+        "Create a local in-memory session for the selected command. No worker starts, no project snapshot is taken and no task or files are sent to a provider. Supply the active lead_model and a short goal. Set local_only=true when the entire session must exclude delegation or account checks. A local lead step alone does not require that restriction. preview_only prevents all starts. Check project_access and dispatch_first against user and host restrictions.",
+        "command_id goal lead_model? preview_only? local_only?",
     );
     add(
         "routes_workflow",
@@ -104,19 +104,25 @@ fn tools() -> Vec<Tool> {
     add(
         "routes_authorize",
         AccountCheck,
-        "Ask the user directly for additional folder access or a last-resort takeover. A takeover can check client accounts over the network. Approval changes this local session only. Does not dispatch a worker.",
+        "Ask the user directly for additional folder access or a last-resort takeover. A takeover can check client accounts over the network. Never call for local_only, to work around a denial, or if it could check an excluded account. Explicit lead steps need no takeover. Approval changes this session only. Does not dispatch a worker.",
         "invocation_id purpose folder? patch? workflow? workflow_call_id? step? phase?",
     );
     add(
         "routes_preview",
         AccountCheck,
-        "Prepare and cache a local preview of selected files, Git diff and prior inputs. Client account checks may use the network. No worker receives data until routes_start. For matching project_access pass scope_id and project-relative paths. Check the verified recipient before starting. Use assignments for team steps. Use lead=true only on an explicit lead node or with one-time takeover approval. Only for a skippable branch with no applicable work, send skip_reason alone with the step identifiers. For a dynamic pass include workflow and workflow_call_id. Select accepted inputs explicitly. For authorized project-wide review or planning use full_snapshot=true and diff=true together, omit files, and optionally set base (default HEAD).",
+        "Prepare and cache a local preview of selected files, Git diff and prior inputs. Client account checks may use the network. The preview lists only external recipients in workers. Check lead, sends_to_provider and start_tool before starting. For matching project_access pass scope_id and project-relative paths. Check the verified recipient before starting. Use assignments for team steps. Use lead=true only on an explicit lead node or with one-time takeover approval. Only for a skippable branch with no applicable work, send skip_reason alone with the step identifiers. For a dynamic pass include workflow and workflow_call_id. Select accepted inputs explicitly. For authorized project-wide review or planning use full_snapshot=true and diff=true together, omit files, and optionally set base (default HEAD).",
         "invocation_id phase assignments? lead? skip_reason? workflow? workflow_call_id? workflow_reason? step? scope_id? files? diff? base? full_snapshot? inputs? competing? compare? parallelism?",
+    );
+    add(
+        "routes_start_lead",
+        Update,
+        "Record an explicit in-chat lead step in local history until routes_decide. Only accepts a cached local_lead preview with zero workers in the invocation folder. Rejects worker, takeover, skip and retry previews before any account checks. No worker starts, no network requests are made and no files or inputs are sent. Use the same request_id for the identical call.",
+        "invocation_id preview_id request_id",
     );
     add(
         "routes_start",
         Dispatch,
-        "Start the exact preview. Delegated workers can send the selected files, diff and inputs to their model providers. Verify the destination and authorized scope first. Lead steps run until routes_decide. A skip is final at start. Reuse request_id only for the identical call.",
+        "Start a preview marked start_tool=routes_start. Delegated workers can send the selected files, diff and inputs to their model providers. Verify the destination and authorized scope first. Use routes_start_lead for local_lead previews. A skip is final at start. Reuse request_id only for the identical call.",
         "invocation_id preview_id request_id",
     );
     // History queries reconcile interrupted jobs and may update the journal.
@@ -147,7 +153,7 @@ fn tools() -> Vec<Tool> {
     add(
         "routes_decide",
         Update,
-        "Finish in-chat lead work or record a decision in local history after integration. Pick a worker for competing patches.",
+        "Finish in-chat lead work or record a decision in local history after integration. Pick a worker for competing patches. Check dispatch_first in the reply for newly ready team steps. No worker starts automatically.",
         "run_id action worker? report?",
     );
     add(
@@ -318,7 +324,12 @@ impl Server {
         if name == "routes_authorize" {
             let purpose = field(&v, "purpose")?;
             // Elicitation can last minutes. Do not block cancellation or status.
-            let command = self.session.lock().await.invocation(&v)?.command.clone();
+            let command = {
+                let mut session = self.session.lock().await;
+                let inv = session.invocation(&v)?;
+                inv.check_authorization()?;
+                inv.command.clone()
+            };
             if let Some(path) = v["folder"].as_str() {
                 let r = ar_workspace::root(Path::new(path))?;
                 let patch = v["patch"] == true;
@@ -372,7 +383,7 @@ impl Server {
 }
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions("Only explicit commands. You are the lead. Open a local session with routes_open and your active model. Workflow selection and previews do not dispatch workers. Only routes_start and routes_retry can send selected task and project material to worker providers. Check recipient, scope and host approval before dispatch. Unless preview_only, launch authorized independent workers before your own detailed analysis and work in parallel. No additional planner. Never delegate to your own model or alias. Use matching project_access scope_id when available. Ask directly for other external folders and last-resort takeover. Respect host policy.")
+        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions("Only explicit commands. You are the lead. Open routes_open with your active model. Set local_only=true if the entire session must exclude delegation or account checks. Use routes_start_lead for local_lead previews even in a mixed workflow. Follow start_tool. Never retry a denied operation through another tool. Check dispatch_first after routes_decide. Never use routes_authorize to resolve a denial or an excluded account. Respect user and host restrictions before previews or takeover, which may check accounts. Only routes_start and routes_retry can send selected material to worker providers. Check recipient, scope and approval. Unless preview_only, launch permitted independent workers before your own detailed analysis and work in parallel. No additional planner. Never delegate to your own model or alias. Use matching project_access scope_id when available.")
     }
     async fn list_tools(
         &self,

@@ -82,6 +82,7 @@ pub struct Invocation {
     pub goal: String,
     pub model: String,
     pub preview_only: bool,
+    local_only: bool,
     pub sequence: Vec<String>,
     allowed: Map<String>,
     workflow_calls: Vec<WorkflowCall>,
@@ -252,6 +253,7 @@ impl Session {
             goal: goal.into(),
             model: model.into(),
             preview_only: v["preview_only"] == true,
+            local_only: v["local_only"] == true,
             sequence,
             allowed,
             workflow_calls: vec![],
@@ -364,7 +366,8 @@ impl Session {
                     req.assignments =
                         vec![req.assignments.get(n - 1).context("not a worker")?.clone()];
                     req.competing = false;
-                    let plan = inv.plan(&catalog::load()?, req, &host, Some((run.into(), n)))?;
+                    let plan =
+                        inv.plan(&catalog::load()?, req, &host, Some((run.into(), n)), false)?;
                     ensure!(
                         plan.info["snapshot"] == p.info["snapshot"]
                             && plan.rows[0]["recipient"] == w["recipient"],
@@ -380,10 +383,10 @@ impl Session {
             "routes_workflow" => self.invocation(&v)?.workflow(&c, &v),
             "routes_preview" => {
                 let inv = self.invocation(&v)?;
-                let plan = inv.plan(&c, serde_json::from_value(v)?, &host, None)?;
+                let plan = inv.plan(&c, serde_json::from_value(v)?, &host, None, false)?;
                 Ok(inv.cache(plan))
             }
-            "routes_start" | "routes_retry" => {
+            "routes_start" | "routes_start_lead" | "routes_retry" => {
                 let req = field(&v, "request_id")?;
                 let ticket = field(&v, "preview_id")?;
                 let fp = digest((name, &v));
@@ -399,12 +402,31 @@ impl Session {
                 }
                 let inv = self.invocation(&v)?;
                 ensure!(!inv.preview_only, "preview-only");
+                let local_start = name == "routes_start_lead";
+                ensure!(
+                    !inv.local_only || local_start,
+                    "local_only requires routes_start_lead"
+                );
                 let cached = inv.previews.get(ticket).context("unknown preview")?.clone();
                 ensure!(
                     (name == "routes_retry") == cached.retry.is_some(),
                     "invalid operation"
                 );
-                let mut p = inv.plan(&c, cached.request.clone(), &host, cached.retry.clone())?;
+                // Reject a worker ticket before replanning can probe any account.
+                // plan also checks the current node before considering a takeover.
+                if local_start {
+                    ensure!(
+                        cached.info["local_lead"] == true,
+                        "expected a local lead preview"
+                    );
+                }
+                let mut p = inv.plan(
+                    &c,
+                    cached.request.clone(),
+                    &host,
+                    cached.retry.clone(),
+                    local_start,
+                )?;
                 ensure!(
                     digest(&p) == digest(&cached),
                     "stale preview, preview again"
@@ -511,6 +533,24 @@ pub fn result(status: &Value, n: usize) -> Result<Value> {
     read(&job(field(status, "run_id")?, n)?.join("result.json"))
 }
 impl Invocation {
+    // Check before resolving a requested folder, probing replacements or
+    // asking the host for approval. A local session can never gain a grant.
+    pub fn check_authorization(&self) -> Result<()> {
+        ensure!(
+            !self.local_only,
+            "local_only disables additional folders and takeover. Leave blocked team steps unresolved"
+        );
+        Ok(())
+    }
+
+    fn participants(&self, c: &Catalog, step: Option<&Step>) -> Result<Value> {
+        if self.local_only {
+            return Ok(json!([]));
+        }
+        let team = flow::team(c, step.is_none().then_some(self.command.as_str()), step)?;
+        Ok(json!(listing(c, team, &self.model)))
+    }
+
     fn view(&self, c: &Catalog, selected_call: Option<&str>) -> Result<Value> {
         let mut out = json!({"invocation_id":self.id,"command_id":self.command,"lead_model":self.model,"preview_only":self.preview_only,"sequence":self.sequence,"workspace":self.scopes["here"].0["path"],"accepted":self.accepted,"calls_used":self.spent});
         let skipped: Map<_> = self
@@ -525,32 +565,24 @@ impl Invocation {
             })
             .collect();
         out["skipped"] = json!(skipped);
-        match access::project(c, &self.command, &self.scopes["here"].0) {
-            Ok(Some(project)) => {
-                out["project_access"] = project.view(c);
-                out["project_access_policy"] = json!(
-                    "Saved by the user in Agent Routes. Use the first matching rule per recipient in listed order. Team covers current participants, integration covers the listed accounts, model covers just that model and account. For permitted material, use the listed scope_id in routes_preview with paths relative to its project root. No additional Agent Routes folder prompt is needed. Preview verifies the current account. Respect host policy and any earlier denial."
-                );
-            }
-            Ok(None) => {}
-            Err(_) => {
-                out["project_access_warning"] = json!(
-                    "Saved project permissions unavailable. Check Project access in Settings."
-                );
-            }
+        if self.local_only {
+            out["local_only"] = json!(true);
+            out["dispatch_first"] = json!([]);
+            out["execution_policy"] = json!(
+                "Local only. Use routes_start_lead for explicit lead=true workflow steps in the invocation folder. Do not call routes_authorize or preview workers. Report unavailable team steps and leave them unresolved. Close each started lead step with routes_decide."
+            );
+        } else {
+            self.describe_project(c, &mut out);
         }
         if self.command_key.is_none() {
             out["kind"] = json!("route");
-            out["participants"] = json!(listing(
-                c,
-                flow::team(c, Some(&self.command), None)?,
-                &self.model
-            ));
+            out["participants"] = self.participants(c, None)?;
         } else {
             let e = self.workflow_entry(c)?;
-            if flow::team_policy(c, flow::entry(c, &self.command)?.0).is_some() {
+            if !self.local_only && flow::team_policy(c, flow::entry(c, &self.command)?.0).is_some()
+            {
                 out["execution_policy"] = json!(
-                    "Delegate team work. Before your own detailed analysis, preview applicable steps in dispatch_first. Check scope, recipient, permissions and budget, then start approved workers immediately unless preview_only. Work in parallel without waiting for their results. The returned lead and skippable flags override older workflow descriptions. A takeover requires one-time approval via routes_authorize. A skip needs a reason and supplies no result. Close every in-chat step with routes_decide."
+                    "Apply user and host restrictions before dispatch_first, account checks or access requests. Never request routes_authorize to resolve a denial or an excluded account. Leave blocked steps unresolved. Before your own detailed analysis, preview permitted team steps in dispatch_first. Check scope, recipient, permissions and budget, then start approved workers immediately unless preview_only. Use routes_start_lead for local_lead previews. Check dispatch_first in every routes_decide reply. Work in parallel. The returned lead and skippable flags override older workflow descriptions. A last-resort takeover requires one-time approval. A skip needs a reason and supplies no result. Close every in-chat step with routes_decide."
                 );
                 out["dispatch_first"] = json!(self.dispatch_first(c, &e.graph, selected_call)?);
             }
@@ -580,14 +612,30 @@ impl Invocation {
                 for (i, node) in graph.nodes.iter().enumerate() {
                     let execution = flow::execution(c, k, node);
                     value["nodes"][i]["lead"] = json!(execution.lead);
-                    value["nodes"][i]["skippable"] = json!(execution.skippable);
-                    value["nodes"][i]["available"] =
-                        json!(listing(c, flow::team(c, None, Some(node))?, &self.model));
+                    value["nodes"][i]["skippable"] = json!(!self.local_only && execution.skippable);
+                    value["nodes"][i]["available"] = self.participants(c, Some(node))?;
                 }
                 out["graphs"][k] = value;
             }
         }
         Ok(out)
+    }
+
+    fn describe_project(&self, c: &Catalog, out: &mut Value) {
+        match access::project(c, &self.command, &self.scopes["here"].0) {
+            Ok(Some(project)) => {
+                out["project_access"] = project.view(c);
+                out["project_access_policy"] = json!(
+                    "Saved by the user in Agent Routes. Use the first matching rule per recipient in listed order. Team covers current participants, integration covers the listed accounts, model covers just that model and account. For permitted material, use the listed scope_id in routes_preview with paths relative to its project root. No additional Agent Routes folder prompt is needed. Preview verifies the current account. Respect host policy and any earlier denial."
+                );
+            }
+            Ok(None) => {}
+            Err(_) => {
+                out["project_access_warning"] = json!(
+                    "Saved project permissions unavailable. Check Project access in Settings."
+                );
+            }
+        }
     }
     pub fn authorize(&mut self, root: Value, patch: bool) -> Value {
         let k = uid();
@@ -598,7 +646,24 @@ impl Invocation {
         let ticket = uid();
         let mut out = p.info.clone();
         out["preview_id"] = json!(ticket);
-        out["workers"] = json!(p.rows);
+        // The journal uses a job row for an in-chat lead. A preview lists
+        // only actual recipients so a local step cannot look like a dispatch.
+        out["lead"] = json!(p.request.lead);
+        out["workers"] = if p.request.lead {
+            json!([])
+        } else {
+            json!(p.rows)
+        };
+        out["sends_to_provider"] = json!(!p.request.assignments.is_empty());
+        out["start_tool"] = if self.preview_only {
+            Value::Null
+        } else if p.info["local_lead"] == true {
+            json!("routes_start_lead")
+        } else if p.retry.is_some() {
+            json!("routes_retry")
+        } else {
+            json!("routes_start")
+        };
         if let Ok(c) = catalog::load() {
             let mut observed = Map::new();
             for w in &p.rows {
@@ -702,7 +767,12 @@ impl Invocation {
                 if let Some(run) = self.resolved(&id) {
                     deps.insert(id, run.clone());
                 } else {
-                    ensure!(n.legacy_optional, "previous workflow incomplete");
+                    // Legacy sequences may omit optional nodes. A local session
+                    // must not use that exception to pass blocked team work.
+                    ensure!(
+                        n.legacy_optional && (!self.local_only || flow::execution(c, prev, n).lead),
+                        "previous workflow incomplete"
+                    );
                 }
             }
         }
@@ -871,6 +941,7 @@ impl Invocation {
     }
 
     pub fn takeover_stamp(&self, c: &Catalog, q: &Request) -> Result<String> {
+        self.check_authorization()?;
         let (node, dependencies) = self.selection(c, q, true)?;
         ensure!(
             phase(&q.phase) && !self.preview_only && !model_key(&self.model).is_empty(),
@@ -952,6 +1023,7 @@ impl Invocation {
         mut q: Request,
         host: &str,
         retry: Option<(String, usize)>,
+        local_start: bool,
     ) -> Result<Plan> {
         let skipping = q.skip_reason.is_some();
         ensure!(
@@ -960,6 +1032,17 @@ impl Invocation {
         );
         let (step, dependencies) = self.selection(c, &q, false)?;
         let execution = step.map(|s| flow::execution(c, &q.workflow, s));
+        let local_lead = q.lead
+            && execution.as_ref().is_some_and(|e| e.lead)
+            && q.assignments.is_empty()
+            && retry.is_none()
+            && !skipping
+            && q.files.iter().all(|p| relative(p))
+            && matches!(q.scope_id.as_str(), "" | "here");
+        ensure!(
+            !(self.local_only || local_start) || local_lead,
+            "local_only and routes_start_lead allow only explicit lead steps in the invocation folder. Leave blocked team steps unresolved"
+        );
         if let Some(reason) = &q.skip_reason {
             ensure!(
                 !self.current.contains_key(&q.key(&q.step))
@@ -1033,7 +1116,7 @@ impl Invocation {
         if q.lead && !execution.is_some_and(|e| e.lead) {
             ensure!(
                 self.takeovers.contains(&self.approval_key(c, &q)),
-                "delegation required. Choose assignments or request last-resort takeover approval with routes_authorize"
+                "delegation required. Use only permitted assignments. If access or account checks are excluded, leave this step unresolved"
             );
             // A replacement may have become available since the approval.
             self.takeover_stamp(c, &q)?;
@@ -1303,6 +1386,12 @@ impl Invocation {
             "independent":independent,"read_scope":{"files":q.files,"diff":q.diff,"full_snapshot":q.full_snapshot},
             "snapshot":snapshot,"dependencies":dependencies,"compare":q.compare,"inputs":q.inputs
         });
+        if self.local_only {
+            info["local_only"] = json!(true);
+        }
+        if local_lead {
+            info["local_lead"] = json!(true);
+        }
         if !permissions.is_empty() {
             info["project_access"] = json!(permissions);
         }
@@ -1457,7 +1546,18 @@ impl Invocation {
         if action == "accepted" {
             self.accepted.insert(k, run.into());
         }
-        Ok(json!({"decision":action,"run_id":run,"winner":winner}))
+        // The decision is durable. A later catalog error must not prompt the
+        // client to replay it, or be mistaken for an empty queue.
+        let mut reply = json!({"decision":action,"run_id":run,"winner":winner});
+        match self.ready_after_decision(status["workflow_call_id"].as_str()) {
+            Ok(steps) => reply["dispatch_first"] = json!(steps),
+            Err(_) => {
+                reply["dispatch_first_warning"] = json!(
+                    "Decision recorded. Recheck the workflow before continuing. Ready steps unavailable."
+                )
+            }
+        }
+        Ok(reply)
     }
 }
 use std::collections::BTreeSet;
