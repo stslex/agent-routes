@@ -236,7 +236,7 @@ async fn main() -> Result<()> {
             let view = s.open(
                 &catalog::load()?,
                 &json!({"command_id":command,"goal":"Preview","preview_only":true}),
-                ar_workspace::root(&std::env::current_dir()?)?,
+                Some(ar_workspace::root(&std::env::current_dir()?)?),
             )?;
             if let Some(args) = json {
                 let mut v: Value = serde_json::from_str(&args)?;

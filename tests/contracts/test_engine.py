@@ -329,6 +329,32 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.cli("migrate", "--restore")
         self.assertFalse(command.exists())
 
+    def test_work_project_guidance_upgrades_only_intact_work_command(self):
+        self.review_workflows()
+        doc = json.loads(self.file.read_text())
+        for key in ("work", "personal", "work-review"):
+            doc["workflows"][key]["installed"] = True
+        self.file.write_text(json.dumps(doc))
+        self.cli("sync")
+        skills = Path(self.env["HOME"]) / ".agents/skills"
+        work = skills / "work/SKILL.md"
+        current = work.read_text()
+        self.assertIn("project_path", current)
+        self.assertIn("rev-parse --show-toplevel", current)
+        for key in ("personal", "work-review"):
+            self.assertNotIn("project_path", (skills / key / "SKILL.md").read_text())
+        old = (
+            current[: current.index("For development or investigation,")]
+            + current[current.index("When the task must stay local") :]
+        )
+        for previous in (old, self.before_local_only(old)):
+            work.write_text(previous)
+            Peer(self)
+            self.assertEqual(work.read_text(), current)
+        work.write_text(old + "My notes\n")
+        Peer(self)
+        self.assertEqual(work.read_text(), old + "My notes\n")
+
     def test_mcp_startup_does_not_install_migrate_or_recover_commands(self):
         before = self.file.read_bytes()
         skills = Path(self.env["HOME"]) / ".agents/skills"
@@ -2043,6 +2069,201 @@ fi""",
         doc["routes"]["work-team"] = doc["routes"].pop("work-test")
         self.file.write_text(json.dumps(doc))
         return member
+
+    def work_checkout(self):
+        member = self.review_workflows()
+        target = self.root.parent / "task project"
+        (target / "module").mkdir(parents=True)
+        (target / "file").write_text("selected project\n")
+        for folder in (self.root, target):
+            subprocess.check_call(["git", "init", "--quiet", "--template="], cwd=folder, env=self.env)
+        return target, member
+
+    def test_work_project_path_selects_task_checkout_and_its_own_grant(self):
+        target, member = self.work_checkout()
+        self.grant(
+            command_id="work", audience="team", key="", models=[], all_projects=True,
+            path="", full_snapshot=True, diff=True,
+        )
+        peer = Peer(self, False, roots=[self.root])
+        args = {"command_id": "work", "goal": "test", "lead_model": "other"}
+        chat = peer.call("open", **args)
+        self.assertEqual(chat["workspace"], str(self.root))
+        old_scope = chat["project_access"][0]["scope_id"]
+        opened = peer.call("open", **args, project_path=str(target / "module"))
+        self.assertEqual(opened["invocation_folder"], str(self.root))
+        self.assertTrue(opened["project_scope_required"])
+        self.assertEqual(opened["workspace"], str(target))
+        (grant,) = opened["project_access"]
+        self.assertEqual(grant["path"], str(target))
+        self.assertNotEqual(grant["scope_id"], old_scope)
+        review = self.workflow_call(peer, opened["invocation_id"], "work-review")
+        request = {
+            **review, "step": "review", "phase": "review",
+            "assignments": [{"participant_id": member, "goal": "local test"}],
+        }
+        # A project hint never relaxes this review's mandatory scope.
+        peer.call("preview", **request, files=["file"], scope_id=grant["scope_id"], error=True)
+        request.update(full_snapshot=True, diff=True)
+        for scope in ("here", old_scope):
+            peer.call("preview", **request, scope_id=scope, error=True)
+        request["scope_id"] = grant["scope_id"]
+        plan = peer.call("preview", **request)
+        self.assertEqual(plan["workspace"], str(target))
+        self.assertEqual(plan["snapshot"]["files"], 1)
+        self.assertGreater(plan["snapshot"]["diff_bytes"], 0)
+        (self.root / "file").write_text("changed chat\n")
+        self.assertEqual(peer.call("preview", **request)["snapshot"], plan["snapshot"])
+        (target / "file").write_text("changed task\n")
+        changed = peer.call("preview", **request)["snapshot"]
+        for key in ("digest", "diff"):
+            self.assertNotEqual(changed[key], plan["snapshot"][key])
+        self.assertEqual(peer.prompts, [])
+
+    def test_work_project_path_preserves_narrower_folder_rule(self):
+        target, member = self.work_checkout()
+        module = target / "module"
+        self.grant(
+            command_id="work", audience="team", key="", models=[], all_projects=True,
+            path="", patch=True, full_snapshot=True, diff=True,
+        )
+        self.grant(command_id="work", path=str(module))
+        # Either the task directory or the client can identify the subfolder.
+        for folder, project in ((self.root, module), (module, target)):
+            self.root = folder
+            peer = Peer(self, False)
+            opened = peer.call(
+                "open", command_id="work", goal="test", lead_model="other", project_path=str(project)
+            )
+            self.assertEqual(opened["workspace"], str(target))
+            (grant,) = opened["project_access"]
+            self.assertEqual(grant["path"], str(module))
+            self.assertFalse(grant["patch"])
+            review = self.workflow_call(peer, opened["invocation_id"], "work-review")
+            error = peer.call(
+                "preview", **review, phase="review", step="review", scope_id=grant["scope_id"],
+                assignments=[{"participant_id": member, "goal": "local test"}],
+                full_snapshot=True, diff=True, error=True,
+            )
+            self.assertIn("excludes full snapshot", error["error"])
+
+    def test_work_project_path_validates_and_pins_local_target(self):
+        target, _ = self.work_checkout()
+        peer = Peer(self, False)
+        args = {"command_id": "work", "goal": "test", "lead_model": "other", "local_only": True}
+        for path in (True, "", "module", str(target.parent), str(target / ".."), self.env["HOME"]):
+            peer.call("open", **args, project_path=path, error=True)
+        for command in ("personal", "work-review", "team"):
+            peer.call("open", **dict(args, command_id=command), project_path=str(target), error=True)
+        opened = peer.call("open", **args, project_path=str(target))
+        self.assertNotIn("project_access", opened)
+        inv = opened["invocation_id"]
+        call = self.workflow_call(peer, inv, "work-develop")
+        plan = peer.call("preview", **call, phase="investigate", step="scope", lead=True)
+        self.assertEqual(plan["workspace"], str(target))
+        self.assertIsNone(plan["snapshot"])
+        self.assertEqual(plan["workers"], [])
+        target.rename(target.with_name("previous"))
+        target.mkdir()
+        subprocess.check_call(["git", "init", "--quiet", "--template="], cwd=target, env=self.env)
+        peer.call("start_lead", invocation_id=inv, preview_id=plan["preview_id"], request_id="s", error=True)
+        peer.call("workflow", invocation_id=inv, error=True)
+        self.assertEqual(peer.call("status")["runs"], [])
+        self.assertEqual(peer.prompts, [])
+
+    def test_work_project_path_checks_effective_reads_and_ambiguous_roots(self):
+        target, member = self.work_checkout()
+        target = target.rename(self.root / "nested-task")
+        doc = json.loads(self.file.read_text())
+        graph = doc["workflows"]["work-develop"]["graph"]
+        for key, reads in (("text", []), ("read", ["file"])):
+            graph["nodes"].append({
+                "id": key, "phase": "investigate", "routes": ["team"],
+                "reads": reads, "outcome": "Inspect", "acceptance": "Check",
+            })
+        self.file.write_text(json.dumps(doc))
+        args = {"command_id": "work", "goal": "test", "lead_model": "other"}
+        # A child checkout can contain files excluded from its parent's snapshot.
+        # Ambiguous roots cannot establish implicit file access either.
+        for roots, origin in (([self.root], str(self.root)), ([self.root, target], None)):
+            peer = Peer(self, roots=roots)
+            opened = peer.call("open", **args, project_path=str(target))
+            self.assertEqual(opened["workspace"], str(target))
+            self.assertEqual(opened["invocation_folder"], origin)
+            self.assertTrue(opened["project_scope_required"])
+            call = self.workflow_call(peer, opened["invocation_id"], "work-develop")
+            task = {
+                **call, "phase": "investigate",
+                "assignments": [{"participant_id": member, "goal": "local test"}],
+            }
+            text = peer.call("preview", **task, step="text")
+            self.assertEqual(text["snapshot"]["files"], 0)
+            self.assertEqual(text["workspace"], str(target))
+            for selection in ({"files": ["file"]}, {"diff": True}, {"full_snapshot": True}):
+                peer.call("preview", **task, step="text", **selection, error=True)
+            peer.call("preview", **task, step="read", error=True)
+            self.assertEqual(peer.prompts, [])
+        self.grant(command_id="work", path=str(target))
+        (grant,) = peer.call("workflow", invocation_id=opened["invocation_id"])["project_access"]
+        plan = peer.call("preview", **task, step="read", scope_id=grant["scope_id"])
+        self.assertEqual(plan["snapshot"]["files"], 1)
+        # With an exact match the original folder still works as before.
+        peer = Peer(self, roots=[target])
+        opened = peer.call("open", **args, project_path=str(target / "module"))
+        self.assertFalse(opened["project_scope_required"])
+        call = self.workflow_call(peer, opened["invocation_id"], "work-develop")
+        plan = peer.call("preview", **dict(task, **call), step="read")
+        self.assertEqual(plan["snapshot"]["files"], 1)
+
+    def test_work_project_path_does_not_transfer_chat_access(self):
+        target, member = self.work_checkout()
+        self.grant(command_id="work", path=str(self.root), patch=True)
+        peer = Peer(self, False)
+        args = {"command_id": "work", "goal": "test", "lead_model": "other"}
+        chat = peer.call("open", **args)
+        opened = peer.call("open", **args, project_path=str(target))
+        self.assertNotIn("project_access", opened)
+        call = self.workflow_call(peer, opened["invocation_id"], "work-develop")
+        lead = self.dispatch(peer, dict(call, phase="investigate", step="scope", lead=True), "scope")
+        peer.call("decide", run_id=lead, action="accepted")
+        edit = {
+            **call, "phase": "implement", "step": "code",
+            "assignments": [{"participant_id": member, "goal": "local test", "paths": ["file"]}],
+        }
+        for scope in ("here", chat["project_access"][0]["scope_id"]):
+            peer.call("preview", **edit, scope_id=scope, error=True)
+        self.grant(command_id="work", path=str(target))
+        (read_only,) = peer.call("workflow", invocation_id=opened["invocation_id"])["project_access"]
+        error = peer.call("preview", **edit, scope_id=read_only["scope_id"], error=True)
+        self.assertIn("excludes patches", error["error"])
+        self.assertEqual(peer.prompts, [])
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_work_project_path_narrows_parent_grant_through_worker_launch(self):
+        target, member = self.work_checkout()
+        self.grant(command_id="work", path=str(target.parent), patch=True)
+        fake = Path(self.env["HOME"]) / "codex"
+        fake.write_text(fake.read_text().replace(
+            "set -eu", 'set -eu\n[[ "$(<file)" == "selected project" ]] || exit 1'
+        ))
+        peer = Peer(self, False)
+        args = {"command_id": "work", "goal": "test", "lead_model": "other"}
+        sibling = peer.call("open", **args, project_path=str(self.root))
+        opened = peer.call("open", **args, project_path=str(target))
+        (scope,) = opened["project_access"]
+        self.assertEqual(scope["path"], str(target))
+        self.assertNotEqual(scope["scope_id"], sibling["project_access"][0]["scope_id"])
+        call = self.workflow_call(peer, opened["invocation_id"], "work-develop")
+        lead = self.dispatch(peer, dict(call, phase="investigate", step="scope", lead=True), "scope")
+        peer.call("decide", run_id=lead, action="accepted")
+        edit = {
+            **call, "phase": "implement", "step": "code", "files": ["file"],
+            "scope_id": scope["scope_id"],
+            "assignments": [{"participant_id": member, "goal": "local test", "paths": ["file"]}],
+        }
+        run = self.dispatch(peer, edit, "code")
+        self.assertEqual(self.wait_done(peer, run)["workers"][0]["state"], "completed")
+        self.assertEqual(peer.prompts, [])
 
     def test_project_permission_team_and_git_roots(self):
         self.access_team()

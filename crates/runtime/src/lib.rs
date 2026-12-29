@@ -86,7 +86,11 @@ pub struct Invocation {
     pub sequence: Vec<String>,
     allowed: Map<String>,
     workflow_calls: Vec<WorkflowCall>,
-    pub scopes: Map<(Value, bool)>,
+    // The pinned worktree selects the task. Only the original folder and
+    // separately approved scopes confer access.
+    invocation_folder: Option<Value>,
+    location: access::Location,
+    scopes: Map<(Value, bool)>,
     // Step -> original run of its current batch, even before a decision.
     current: Map<String>,
     accepted: Map<String>,
@@ -219,7 +223,7 @@ impl Session {
             invocations: Map::new(),
         }
     }
-    pub fn open(&mut self, c: &Catalog, v: &Value, root: Value) -> Result<Value> {
+    pub fn open(&mut self, c: &Catalog, v: &Value, root: Option<Value>) -> Result<Value> {
         let cmd = field(v, "command_id")?;
         let goal = field(v, "goal")?;
         let model = self
@@ -245,6 +249,12 @@ impl Session {
             }
             Some(e.key.clone())
         };
+        let project_path = if v.get("project_path").is_some() {
+            ensure!(cmd == "work", "project_path is only available for $work");
+            Some(field(v, "project_path")?)
+        } else {
+            None
+        };
         let id = InvocationId::default();
         let inv = Invocation {
             id: id.clone(),
@@ -257,7 +267,9 @@ impl Session {
             sequence,
             allowed,
             workflow_calls: vec![],
-            scopes: Map::from([("here".into(), (root, true))]),
+            location: access::Location::select(root.as_ref(), project_path)?,
+            invocation_folder: root,
+            scopes: Map::new(),
             current: Map::new(),
             accepted: Map::new(),
             attempts: Map::new(),
@@ -380,7 +392,11 @@ impl Session {
         }
         let c = catalog::load()?;
         match name {
-            "routes_workflow" => self.invocation(&v)?.workflow(&c, &v),
+            "routes_workflow" => {
+                let inv = self.invocation(&v)?;
+                inv.location.recheck()?;
+                inv.workflow(&c, &v)
+            }
             "routes_preview" => {
                 let inv = self.invocation(&v)?;
                 let plan = inv.plan(&c, serde_json::from_value(v)?, &host, None, false)?;
@@ -540,7 +556,7 @@ impl Invocation {
             !self.local_only,
             "local_only disables additional folders and takeover. Leave blocked team steps unresolved"
         );
-        Ok(())
+        self.location.recheck()
     }
 
     fn participants(&self, c: &Catalog, step: Option<&Step>) -> Result<Value> {
@@ -551,8 +567,18 @@ impl Invocation {
         Ok(json!(listing(c, team, &self.model)))
     }
 
+    fn needs_scope(&self) -> bool {
+        // A nested checkout can include files filtered out of its parent.
+        self.invocation_folder.as_ref() != Some(self.location.workspace())
+    }
+
     fn view(&self, c: &Catalog, selected_call: Option<&str>) -> Result<Value> {
-        let mut out = json!({"invocation_id":self.id,"command_id":self.command,"lead_model":self.model,"preview_only":self.preview_only,"sequence":self.sequence,"workspace":self.scopes["here"].0["path"],"accepted":self.accepted,"calls_used":self.spent});
+        let workspace = self.location.workspace();
+        let mut out = json!({"invocation_id":self.id,"command_id":self.command,"lead_model":self.model,"preview_only":self.preview_only,"sequence":self.sequence,"workspace":workspace["path"],"accepted":self.accepted,"calls_used":self.spent});
+        if self.location.pinned() {
+            out["invocation_folder"] = json!(self.invocation_folder.as_ref().map(|r| &r["path"]));
+            out["project_scope_required"] = json!(self.needs_scope());
+        }
         let skipped: Map<_> = self
             .current
             .iter()
@@ -569,7 +595,7 @@ impl Invocation {
             out["local_only"] = json!(true);
             out["dispatch_first"] = json!([]);
             out["execution_policy"] = json!(
-                "Local only. Use routes_start_lead for explicit lead=true workflow steps in the invocation folder. Do not call routes_authorize or preview workers. Report unavailable team steps and leave them unresolved. Close each started lead step with routes_decide."
+                "Local only. Use routes_start_lead for explicit lead=true workflow steps in the selected workspace. Do not call routes_authorize or preview workers. Report unavailable team steps and leave them unresolved. Close each started lead step with routes_decide."
             );
         } else {
             self.describe_project(c, &mut out);
@@ -622,7 +648,7 @@ impl Invocation {
     }
 
     fn describe_project(&self, c: &Catalog, out: &mut Value) {
-        match access::project(c, &self.command, &self.scopes["here"].0) {
+        match access::project(c, &self.command, &self.location) {
             Ok(Some(project)) => {
                 out["project_access"] = project.view(c);
                 out["project_access_policy"] = json!(
@@ -1041,7 +1067,7 @@ impl Invocation {
             && matches!(q.scope_id.as_str(), "" | "here");
         ensure!(
             !(self.local_only || local_start) || local_lead,
-            "local_only and routes_start_lead allow only explicit lead steps in the invocation folder. Leave blocked team steps unresolved"
+            "local_only and routes_start_lead allow only explicit lead steps in the selected workspace. Leave blocked team steps unresolved"
         );
         if let Some(reason) = &q.skip_reason {
             ensure!(
@@ -1113,6 +1139,7 @@ impl Invocation {
                 }
             }
         }
+        self.location.recheck()?;
         if q.lead && !execution.is_some_and(|e| e.lead) {
             ensure!(
                 self.takeovers.contains(&self.approval_key(c, &q)),
@@ -1124,19 +1151,22 @@ impl Invocation {
         if q.scope_id.is_empty() {
             q.scope_id = "here".into()
         }
-        let here = &self.scopes["here"].0;
         let project = if q.scope_id.starts_with("project-") {
             Some(
-                access::project(c, &self.command, here)?
+                access::project(c, &self.command, &self.location)?
                     .context("unapproved project scope")?
                     .selected(&q)?,
             )
         } else {
             None
         };
-        let mut permit = project.as_ref().map(|_| access::Permit::new(here, &q));
+        let mut permit = project
+            .as_ref()
+            .map(|_| access::Permit::new(&self.location, &q));
         let root = if let Some(scope) = &project {
             &scope.root
+        } else if q.scope_id == "here" {
+            self.location.workspace()
         } else {
             let (root, patch) = self.scopes.get(&q.scope_id).context("unapproved folder")?;
             ensure!(q.phase != "implement" || *patch, "folder is read-only");
@@ -1169,6 +1199,19 @@ impl Invocation {
                     "outside step read scope"
                 )
             }
+        }
+        // Check the effective selection, including any implicit node reads.
+        // Neither recording a lead nor a text-only investigation reads files.
+        if q.scope_id == "here" && !q.assignments.is_empty() && self.needs_scope() {
+            ensure!(
+                q.phase != "implement"
+                    && q.files.is_empty()
+                    && !q.diff
+                    && !q.full_snapshot
+                    && q.inputs.is_empty()
+                    && q.assignments.iter().all(|a| a.paths.is_empty()),
+                "target project differs from the invocation folder. Use a matching project_access scope_id or an approved folder scope"
+            );
         }
         ensure!(
             !q.competing || q.assignments.len() > 1 && q.phase == "implement",

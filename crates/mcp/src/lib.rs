@@ -56,6 +56,9 @@ fn tools() -> Vec<Tool> {
                     json!({"type":"integer","minimum":if k=="after"{0}else{1},"maximum":i64::MAX})
                 }
                 "sequence" | "files" => json!({"type":"array","items":{"type":"string"}}),
+                "project_path" => {
+                    json!({"type":"string","description":"For $work only. Absolute directory in the Git worktree being edited or investigated. Use the task's actual working directory. Selecting a project does not grant file access."})
+                }
                 "graph" => json!({"type":"object"}),
                 "assignments" => {
                     json!({"type":"array","items":{"type":"object","required":["participant_id","goal"],"additionalProperties":false,"properties":{"participant_id":{"type":"string"},"goal":{"type":"string"},"specialization":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}}}}})
@@ -92,8 +95,8 @@ fn tools() -> Vec<Tool> {
     add(
         "routes_open",
         Prepare,
-        "Create a local in-memory session for the selected command. No worker starts, no project snapshot is taken and no task or files are sent to a provider. Supply the active lead_model and a short goal. Set local_only=true when the entire session must exclude delegation or account checks. A local lead step alone does not require that restriction. preview_only prevents all starts. Check project_access and dispatch_first against user and host restrictions.",
-        "command_id goal lead_model? preview_only? local_only?",
+        "Create a local in-memory session for the selected command. No worker starts, no project snapshot is taken and no task or files are sent to a provider. Supply the active lead_model and a short goal. For $work development or investigation pass project_path from the task's Git working directory and check workspace and project_access. Omit it for review-only tasks. Set local_only=true when the entire session must exclude delegation or account checks. A local lead step alone does not require that restriction. preview_only prevents all starts. Respect user and host restrictions before dispatch_first.",
+        "command_id goal lead_model? preview_only? local_only? project_path?",
     );
     add(
         "routes_workflow",
@@ -116,7 +119,7 @@ fn tools() -> Vec<Tool> {
     add(
         "routes_start_lead",
         Update,
-        "Record an explicit in-chat lead step in local history until routes_decide. Only accepts a cached local_lead preview with zero workers in the invocation folder. Rejects worker, takeover, skip and retry previews before any account checks. No worker starts, no network requests are made and no files or inputs are sent. Use the same request_id for the identical call.",
+        "Record an explicit in-chat lead step in local history until routes_decide. Only accepts a cached local_lead preview with zero workers in the selected workspace. Rejects worker, takeover, skip and retry previews before any account checks. No worker starts, no network requests are made and no files or inputs are sent. Use the same request_id for the identical call.",
         "invocation_id preview_id request_id",
     );
     add(
@@ -208,7 +211,7 @@ async fn ask(ctx: &Ctx, message: String, folder: bool) -> Result<Value> {
     ensure!(folder || v["allow"] == true, "declined");
     Ok(v)
 }
-async fn root(ctx: &Ctx, cwd: &Path) -> Result<Value> {
+async fn root(ctx: &Ctx, cwd: &Path, explicit_project: bool) -> Result<Option<Value>> {
     let mut selected = Some(cwd.to_owned());
     if ctx
         .peer
@@ -238,7 +241,12 @@ async fn root(ctx: &Ctx, cwd: &Path) -> Result<Value> {
     if let Some(p) = selected
         && let Ok(root) = ar_workspace::root(&p)
     {
-        return Ok(root);
+        return Ok(Some(root));
+    }
+    if explicit_project {
+        // The task has a location but no trusted invocation folder. An
+        // ambiguous host root must not give the selected checkout access.
+        return Ok(None);
     }
     let reply = ask(
         ctx,
@@ -246,7 +254,7 @@ async fn root(ctx: &Ctx, cwd: &Path) -> Result<Value> {
         true,
     )
     .await?;
-    ar_workspace::root(Path::new(field(&reply, "folder")?))
+    ar_workspace::root(Path::new(field(&reply, "folder")?)).map(Some)
 }
 impl Server {
     async fn execute(&self, ctx: &Ctx, name: &str, mut v: Value) -> Result<Value> {
@@ -306,7 +314,7 @@ impl Server {
         }
         args.retain(|_, x| !x.is_null());
         if name == "routes_open" {
-            let r = root(ctx, &self.cwd).await?;
+            let r = root(ctx, &self.cwd, v.get("project_path").is_some()).await?;
             let mut s = self.session.lock().await;
             if s.host == "MCP"
                 && let Some(info) = ctx.peer.peer_info()

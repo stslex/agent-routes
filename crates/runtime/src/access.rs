@@ -439,13 +439,66 @@ fn legacy_team(c: &Catalog, command: &str) -> Option<&'static str> {
     found
 }
 
+/// Keep the folder used to look up permissions separate from the Git root.
+/// A rule on a subdirectory can be more restrictive than an all-projects rule.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Location {
+    here: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkout: Option<Value>,
+}
+
+impl Location {
+    pub fn select(origin: Option<&Value>, path: Option<&str>) -> Result<Self> {
+        let Some(path) = path else {
+            return Ok(Self {
+                here: origin.context("missing invocation folder")?.clone(),
+                checkout: None,
+            });
+        };
+        let mut here = ws::root(Path::new(path))?;
+        let checkout = ws::git_root(&here)?.context("project_path must be in a Git worktree")?;
+        // A lead resolving the root from the client's subdirectory must not
+        // lose a narrower permission on that folder. Ignore unrelated roots.
+        if let Some(folder) = origin
+            && folder != &here
+            && Path::new(field(folder, "path")?).starts_with(field(&here, "path")?)
+            && ws::git_root(folder)?.as_ref() == Some(&checkout)
+        {
+            here = folder.clone();
+        }
+        Ok(Self {
+            here,
+            checkout: Some(checkout),
+        })
+    }
+
+    pub fn workspace(&self) -> &Value {
+        self.checkout.as_ref().unwrap_or(&self.here)
+    }
+
+    pub fn pinned(&self) -> bool {
+        self.checkout.is_some()
+    }
+
+    pub fn recheck(&self) -> Result<()> {
+        if let Some(checkout) = &self.checkout {
+            ensure!(
+                ws::git_root(&self.here)?.as_ref() == Some(checkout),
+                "target checkout changed, reopen $work"
+            );
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Project {
     pub root: Value,
     scope_id: String,
     grants: Vec<Grant>,
 }
 
-pub(super) fn project(c: &Catalog, command: &str, here: &Value) -> Result<Option<Project>> {
+pub(super) fn project(c: &Catalog, command: &str, location: &Location) -> Result<Option<Project>> {
     let mut grants = load()?;
     if grants.is_empty() {
         return Ok(None);
@@ -473,15 +526,17 @@ pub(super) fn project(c: &Catalog, command: &str, here: &Value) -> Result<Option
     if grants.is_empty() {
         return Ok(None);
     }
-    let dir = ws::physical(here)?;
+    let dir = ws::physical(&location.here)?;
     let explicit = grants
         .iter()
         .filter(|g| !g.all_projects)
         .filter_map(|g| g.root["path"].as_str())
         .filter(|p| dir.starts_with(p))
         .max_by_key(|s| s.len());
-    let git_root = if grants.iter().any(|g| g.all_projects) {
-        ws::git_root(here).ok().flatten()
+    let git_root = if location.pinned() {
+        location.checkout.clone()
+    } else if grants.iter().any(|g| g.all_projects) {
+        ws::git_root(&location.here).ok().flatten()
     } else {
         None
     };
@@ -509,6 +564,17 @@ pub(super) fn project(c: &Catalog, command: &str, here: &Value) -> Result<Option
     if grants.is_empty() || catalog::saved().is_err() {
         return Ok(None);
     }
+    // An explicit grant can cover a parent containing several checkouts.
+    // Preserve its rights and precedence, but scope files and Git operations
+    // to the chosen checkout, with a different ID for each sibling.
+    let root = match &location.checkout {
+        Some(checkout)
+            if Path::new(field(checkout, "path")?).starts_with(field(&root, "path")?) =>
+        {
+            checkout.clone()
+        }
+        _ => root,
+    };
     // A project rule takes precedence over a global one. Within a project,
     // a specific model or integration can restrict a team-wide permission.
     grants.sort_by_key(|g| (g.all_projects, g.audience, g.command.is_none()));
@@ -602,7 +668,8 @@ impl Project {
 /// inputs. The hashes bind the exact grant versions for each queued worker.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Permit {
-    here: Value,
+    #[serde(flatten)]
+    location: Location,
     scope_id: String,
     pub full_snapshot: bool,
     diff: bool,
@@ -610,9 +677,9 @@ pub(super) struct Permit {
 }
 
 impl Permit {
-    pub fn new(here: &Value, q: &Request) -> Self {
+    pub fn new(location: &Location, q: &Request) -> Self {
         Self {
-            here: here.clone(),
+            location: location.clone(),
             scope_id: q.scope_id.clone(),
             full_snapshot: q.full_snapshot,
             diff: q.diff,
@@ -631,7 +698,8 @@ impl Permit {
     }
 
     pub fn recheck(&self, c: &Catalog, cmd: &str, n: usize, row: &Value) -> Result<()> {
-        let scope = project(c, cmd, &self.here)?.context("project permission revoked")?;
+        self.location.recheck()?;
+        let scope = project(c, cmd, &self.location)?.context("project permission revoked")?;
         ensure!(
             scope.scope_id == self.scope_id
                 && digest(scope.rule(
