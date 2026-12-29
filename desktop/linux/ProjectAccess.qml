@@ -112,11 +112,13 @@ ColumnLayout {
         const parts = [row.legacy_team ? app.t("Legacy group", "Прежняя группа") + " · " + row.team
                                        : commandTitle(row.team, row.unavailable)];
         if (row.audience === "team") parts.push(app.t("Whole team", "Вся команда"));
+        else if (row.audience === "model" && row.recipient_label) parts.push(row.recipient_label);
         else parts.push(row.key, row.audience === "integration" ? app.t("All models", "Все модели") : row.model);
         return parts.join(" · ");
     }
     function account(row) {
-        return [row.name, row.key, row.client, row.profile, row.source, row.provider,
+        return [row.name, row.recipient_label ? "" : row.key, row.client, row.profile, row.source,
+                row.recipient_label ? "" : row.provider,
                 row.account ? app.t("Account ", "Аккаунт ") + row.account : "",
                 (row.models || []).join(", ")].filter(Boolean).join(" · ");
     }

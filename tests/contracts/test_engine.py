@@ -220,6 +220,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
             self.assertIn("network", tools[name]["description"])
         for name in account_checks | {"routes_open"}:
             self.assertFalse(tools[name]["annotations"]["destructiveHint"])
+        for name in launches:
+            self.assertIn("recipient_labels", tools[name]["inputSchema"]["properties"])
+        self.assertIn("recipients", tools["routes_authorize"]["inputSchema"]["properties"])
         self.assertTrue(tools["routes_cancel"]["annotations"]["destructiveHint"])
         for name in ("routes_open", "routes_workflow", "routes_start_lead"):
             self.assertIn("local", tools[name]["description"])
@@ -343,11 +346,15 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
         self.assertIn("rev-parse --show-toplevel", current)
         for key in ("personal", "work-review"):
             self.assertNotIn("project_path", (skills / key / "SKILL.md").read_text())
-        old = (
-            current[: current.index("For development or investigation,")]
-            + current[current.index("When the task must stay local") :]
+        before_labels = (
+            current[: current.index("Use the exact recipient_labels")]
+            + current[current.index("Open routes_open with command_id=") :]
         )
-        for previous in (old, self.before_local_only(old)):
+        old = (
+            before_labels[: before_labels.index("For development or investigation,")]
+            + before_labels[before_labels.index("When the task must stay local") :]
+        )
+        for previous in (before_labels, old, self.before_local_only(old)):
             work.write_text(previous)
             Peer(self)
             self.assertEqual(work.read_text(), current)
@@ -2005,6 +2012,152 @@ fi""",
         preview = self.panel("project_access_preview", **request)["value"]
         return self.panel("project_access_grant", token=preview["token"], **request)["value"]
 
+    def recipient_catalog(self):
+        self.cli("init")
+        home = Path(self.env["HOME"])
+        shutil.copy(home / "codex", home / "hermes")
+        profile = home / ".hermes/profiles/lab"
+        profile.mkdir(parents=True)
+        (profile / ".env").write_text("LAB_KEY=synthetic")
+        gateway = {"base_url": "https://relay.example/v1", "key_env": "LAB_KEY", "models": {"Fast": {}}}
+        (profile / "config.yaml").write_text(json.dumps({
+            "model": {"provider": "custom:lab", "default": "Expert"},
+            "providers": {"lab": gateway},
+        }))
+        doc = json.loads(self.file.read_text())
+        doc["targets"]["relay-demo"] = {"kind": "hermes", "profile": "lab"}
+        participants = doc["routes"]["team"]["participants"]
+        participants[0].update(name="Planner · Expert", model="Expert", integration="relay-demo")
+        participants.append(dict(participants[0], id="1" * 32, name="Analyst", model="Fast"))
+        self.file.write_text(json.dumps(doc))
+        return profile, participants
+
+    def test_recipient_labels_match_model_permissions_and_dispatch(self):
+        _, participants = self.recipient_catalog()
+        labels = [
+            "Planner · Expert → relay-demo / relay.example / Expert",
+            "Analyst → relay-demo / relay.example / Fast",
+        ]
+        request = self.access_request(command_id="team", key="relay-demo", models=["Expert", "Fast"])
+        preview = self.panel("project_access_preview", **request)["value"]
+        rows = self.panel("project_access_grant", **request, token=preview["token"])["value"]
+        peer = Peer(self, False)
+        opened = peer.call("open", command_id="team", goal="test", lead_model="other")
+        for entries in [preview["entries"], rows, opened["project_access"]]:
+            self.assertCountEqual([row["recipient_label"] for row in entries], labels)
+        inv = opened["invocation_id"]
+        plan = peer.call(
+            "preview", invocation_id=inv, phase="investigate", scope_id=opened["project_access"][0]["scope_id"],
+            assignments=[{"participant_id": p["id"], "goal": "local test"} for p in participants],
+        )
+        self.assertEqual(plan["recipient_labels"], labels)
+        for field in ("workers", "project_access"):
+            self.assertEqual([w["recipient_label"] for w in plan[field]], labels)
+            self.assertEqual(plan[field][0]["account"], rows[0]["account"])
+        self.assertEqual(plan["workers"][0]["recipient"]["model"], "Expert")
+        self.assertEqual(plan["workers"][0]["recipient"]["profile"], "lab")
+        start = {"invocation_id": inv, "preview_id": plan["preview_id"], "request_id": "test"}
+        for invalid in [[], ["Expert"], labels[:1], labels[::-1], [labels[0], labels[0]]]:
+            result = peer.call("start", **start, recipient_labels=invalid, error=True)
+            self.assertIn("recipient_labels", result["error"])
+        self.assertEqual(peer.call("status")["runs"], [])
+        self.assertEqual(peer.prompts, [])
+
+    def test_recipient_labels_bind_folder_approval_to_selected_account(self):
+        profile, participants = self.recipient_catalog()
+        peer = Peer(self, True)
+        opened = peer.call("open", command_id="team", goal="test", lead_model="other")
+        base = {"invocation_id": opened["invocation_id"], "phase": "investigate"}
+        request = {**base, "folder": str(self.root.parent), "purpose": "check module"}
+        selected, other = [{"participant_id": p["id"]} for p in participants]
+        for invalid in [[], [selected, selected], [{"participant_id": "unknown"}],
+                        [dict(selected, model="Fast")], [dict(selected, recipient_label="fake")]]:
+            peer.call("authorize", **request, recipients=invalid, error=True)
+        self.assertEqual(peer.prompts, [])
+        permit = peer.call("authorize", **request, recipients=[selected])
+        label = "Planner · Expert → relay-demo / relay.example / Expert"
+        self.assertEqual(permit["recipient_labels"], [label])
+        self.assertIn(label, peer.prompts[-1])
+        self.assertNotIn("Analyst", peer.prompts[-1])
+        self.assertNotIn("synthetic", peer.prompts[-1])
+        task = {**base, "scope_id": permit["scope_id"], "files": ["nested/file"]}
+        worker = dict(selected, goal="local test")
+        plan = peer.call("preview", **task, assignments=[worker])
+        self.assertEqual(plan["recipient_labels"], [label])
+        self.assertIn(plan["workers"][0]["account"], peer.prompts[-1])
+        self.assertIn("hermes · lab · API", peer.prompts[-1])
+        peer.call("preview", **task, assignments=[dict(other, goal="local test")], error=True)
+        (profile / ".env").write_text("LAB_KEY=rotated")
+        peer.call("preview", **task, assignments=[worker], error=True)
+        peer.call(
+            "start", **{k: plan[k] for k in ("invocation_id", "preview_id", "recipient_labels")},
+            request_id="stale", error=True,
+        )
+        self.assertEqual(peer.call("status")["runs"], [])
+        self.assertEqual(len(peer.prompts), 1)
+        peer.call("authorize", **request, recipients=[selected])
+        self.assertIn(label, peer.prompts[-1])
+        self.assertNotEqual(peer.prompts[0], peer.prompts[-1])
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_recipient_labels_limit_forwarded_inputs_before_probing_other_accounts(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        first = doc["routes"]["team"]["participants"][0]
+        doc["targets"]["alt"] = {"kind": "opencode"}
+        second = dict(first, id="2" * 32, integration="alt", model="office/demo", effort="default")
+        doc["routes"]["team"]["participants"].append(second)
+        self.file.write_text(json.dumps(doc))
+        fake = self.fake_opencode_profile()
+        fake.chmod(0o700)
+        marker = fake.with_name("account-checked")
+        peer = Peer(self, True)
+        opened = peer.call("open", command_id="team", goal="test", lead_model="other")
+        base = {"invocation_id": opened["invocation_id"], "phase": "investigate"}
+        request = {**base, "folder": str(self.root.parent), "purpose": "test"}
+        first_id = {"participant_id": first["id"]}
+        other_id = {"participant_id": second["id"]}
+        peer.call("authorize", **request, recipients=[other_id, other_id], error=True)
+        self.assertFalse(marker.exists())
+        permit = peer.call("authorize", **request, recipients=[first_id])
+        task = {**base, "scope_id": permit["scope_id"], "files": ["nested/file"]}
+        worker = dict(first_id, goal="local test")
+        other = dict(other_id, goal="local test")
+        original = peer.call("preview", **task, assignments=[worker])
+        auth = Path(self.env["HOME"]) / ".codex/auth.json"
+        auth.write_text('{"tokens":{"account_id":"synthetic","access_token":"refreshed"}}')
+        peer.call("start", invocation_id=base["invocation_id"], preview_id=original["preview_id"],
+                  request_id="stale", error=True)
+        peer.call("preview", **task, assignments=[other], error=True)
+        run = self.dispatch(peer, dict(task, assignments=[worker]), "fresh")
+        self.assertEqual(self.wait_done(peer, run)["workers"][0]["state"], "completed")
+        peer.call("decide", run_id=run, action="accepted")
+        inputs = [{"run_id": run, "worker": 1, "source": "report"}]
+        peer.call("preview", **base, assignments=[worker], inputs=inputs)
+        peer.call("preview", **base, assignments=[other], inputs=inputs, error=True)
+        self.assertFalse(marker.exists())
+        # A normal preview for this other account really does probe it.
+        peer.call("preview", **base, assignments=[other])
+        self.assertTrue(marker.exists())
+
+    def test_recipient_labels_do_not_guess_ambiguous_names_or_model_behind_alias(self):
+        _, participants = self.recipient_catalog()
+        doc = json.loads(self.file.read_text())
+        doc["routes"]["team"]["participants"][1]["model"] = "Expert"
+        self.file.write_text(json.dumps(doc))
+        (grant,) = self.grant(command_id="team", key="relay-demo", models=["Expert"])
+        self.assertEqual(grant["recipient_label"], "relay-demo / relay.example / Expert")
+        peer = Peer(self)
+        opened = peer.call("open", command_id="team", goal="test", lead_model="other")
+        plan = peer.call(
+            "preview", invocation_id=opened["invocation_id"], phase="investigate",
+            assignments=[{"participant_id": participants[1]["id"], "goal": "local test"}],
+        )
+        self.assertEqual(plan["recipient_labels"], ["Analyst → relay-demo / relay.example / Expert"])
+        rows = self.grant(command_id="team", key="", models=[], audience="team")
+        (team,) = [row for row in rows if row["audience"] == "team"]
+        self.assertNotIn("recipient_label", team)
+
     def test_project_permission_confirmation_and_revoke(self):
         request = self.access_request(models=["offline-test", "another-model"])
         self.assertIn("error", self.panel("project_access_preview", **request))
@@ -3019,6 +3172,7 @@ echo 'Signed in as test@example.test'
         self.assertTrue(plan["local_lead"])
         self.assertTrue(plan["lead"])
         self.assertEqual(plan["workers"], [])
+        self.assertEqual(plan["recipient_labels"], [])
         self.assertFalse(plan["sends_to_provider"])
         self.assertEqual(plan["start_tool"], "routes_start_lead")
         self.assertIsNone(plan["snapshot"])
@@ -4807,6 +4961,7 @@ printf '%s\n' '{"type":"text","part":{"text":"[{\"severity\":\"low\",\"path\":\"
             "start",
             invocation_id=inv,
             preview_id=plan["preview_id"],
+            recipient_labels=plan["recipient_labels"],
             request_id="start",
         )["run_id"]
         for n in [2, 3]:
@@ -4818,10 +4973,16 @@ printf '%s\n' '{"type":"text","part":{"text":"[{\"severity\":\"low\",\"path\":\"
         )
         for n in [2, 3]:
             ticket = a.call("retry_preview", run_id=run, worker=n)
+            self.assertEqual(ticket["recipient_labels"], [plan["recipient_labels"][n - 1]])
+            a.call(
+                "retry", invocation_id=inv, preview_id=ticket["preview_id"], request_id=f"retry-{n}",
+                recipient_labels=plan["recipient_labels"], error=True,
+            )
             retry = a.call(
                 "retry",
                 invocation_id=inv,
                 preview_id=ticket["preview_id"],
+                recipient_labels=ticket["recipient_labels"],
                 request_id=f"retry-{n}",
             )["run_id"]
             worker = self.wait_done(a, retry)["workers"][0]

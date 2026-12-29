@@ -64,10 +64,14 @@ Apply narrower restrictions before previewing workers. For example, when the use
 For a route, request an investigation as follows. Omit the model or effort when fixed by the assignment.
 
 ~~~json
-{"name":"routes_preview","arguments":{"invocation_id":"INV","phase":"investigate","files":["src","tests"],"assignments":[{"participant_id":"PERSON","goal":"Trace the failing case","model":"eligible-model","effort":"high"}]}}
+{"name":"routes_preview","arguments":{"invocation_id":"INV","phase":"investigate","files":["src","tests"],"assignments":[{"participant_id":"PERSON","goal":"Trace the failing case","model":"Expert","effort":"high"}]}}
 ~~~
 
 For a workflow include `workflow` and `step`. Preview each ready step independently. Use `lead: true` for a lead node. For an implementation give each worker relative `paths` that may appear in its patch. Select read inputs separately with `files`, `diff`, optional Git `base` or `full_snapshot`. A standalone folder has an empty diff baseline. Supplying no read inputs gives an empty workspace. The effective recipient, scope, snapshot digest and attempt number are shown in preview.
+
+Use each worker's `recipient_label` verbatim when asking for permission. In `Planner → demo-client / proxy.example / Expert`, the catalog name comes first, followed by the integration key, resolved provider and selected model ID. A gateway alias does not identify its underlying model. Check the client, profile, short account ID and selected material as well. If the destination is unclear, stop before dispatch.
+
+Copy the preview's ordered `recipient_labels` array to `routes_start` or the retry preview's array to `routes_retry`. The client can then show the same recipients during approval. The server rejects a mismatch and still rechecks the full preview. Existing clients can omit this field. Lead and skip previews have an empty list.
 
 For project-wide review or planning, set both `full_snapshot: true` and `diff: true` in the preview and omit `files`. Workers can explore the filtered project and read `.agent-routes.diff` against the requested base (default `HEAD`). **Require project and full diff** in a workflow step's Files section sets `project_with_diff`. It requires this explicit selection for delegated runs and cannot be combined with a read-path list. Review and investigation are read-only. Check that sharing this scope with the selected provider is authorized before starting. The preview computes local hashes and counts. Starting the worker makes that material available to it.
 
@@ -82,7 +86,7 @@ If a file exceeds the 16 MiB limit, the snapshot excludes it and the diff omits 
 For project permissions, snapshots and diffs, Agent Routes looks for the nearest checkout. It skips an empty `.git` directory owned by the current user without changing it. Invalid Git metadata, symlinks and unreadable directories stop discovery. A nested checkout has its own root.
 
 ~~~json
-{"name":"routes_start","arguments":{"invocation_id":"INV","preview_id":"PREVIEW","request_id":"unique-stable-key"}}
+{"name":"routes_start","arguments":{"invocation_id":"INV","preview_id":"PREVIEW","request_id":"unique-stable-key","recipient_labels":["Planner → demo-client / proxy.example / Expert"]}}
 {"name":"routes_status","arguments":{"run_id":"RUN"}}
 {"name":"routes_events","arguments":{"run_id":"RUN","after":0}}
 {"name":"routes_result","arguments":{"run_id":"RUN","worker":1}}
@@ -175,6 +179,12 @@ The nearest explicit project sets the folder boundary. At the same root a projec
 With an empty Git baseline, an unrestricted diff includes the entire filtered project. This requires both permissions. Select specific paths to limit the diff instead. If the preview shows `material_notice`, the worker has no source files, diff content or prior inputs to inspect.
 
 Saved access adds an explicit scope. The original invocation folder (`here`) retains its own behavior. For an additional folder without a matching permission, give `routes_authorize` its absolute `folder` and `purpose`. Set `patch: true` only when asking for a separate patch there. The engine asks the client to show the resolved path, purpose and access level directly to the user. An accepted answer returns an opaque `scope_id` for this invocation. Use it on a separate preview. Read-only permission blocks implementation. Without trusted form elicitation the request fails closed. A model's assertion of consent has no effect.
+
+When the workers are known, include `recipients` in the folder request. Supply the phase and applicable workflow, call and step. Give each recipient's `participant_id` and any model and effort selections. Resolving those accounts can use the network. The prompt shows the same labels and short account IDs as preview. The returned scope restricts the folder and forwarded results to those recipients. Omitting `recipients` keeps the command-wide folder permission and the prompt says so. A label alone grants no access.
+
+~~~json
+{"name":"routes_authorize","arguments":{"invocation_id":"INV","folder":"/projects/shared","purpose":"Inspect shared interfaces","phase":"investigate","recipients":[{"participant_id":"PERSON"}]}}
+~~~
 
 The launch directory and client roots determine the original boundary. For nested roots the narrower directory wins. Without an explicit project, ambiguous roots require a user-selected folder. Traversal, links, private paths and generated files are filtered. A full snapshot can still include sensitive information in ordinary source files. Choose focused inputs when possible.
 

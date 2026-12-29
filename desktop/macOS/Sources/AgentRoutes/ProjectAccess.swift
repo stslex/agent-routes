@@ -302,8 +302,9 @@ struct ProjectAccess: View {
     private func account(_ row: Doc) -> String {
         let account = row["account"].str
         let models = row["models"].list.map(\.str).joined(separator: ", ")
-        let parts = [row["name"].str, row["key"].str, row["client"].str, row["profile"].str,
-                     row["source"].str, row["provider"].str,
+        let labeled = !row["recipient_label"].str.isEmpty
+        let parts = [row["name"].str, labeled ? "" : row["key"].str, row["client"].str, row["profile"].str,
+                     row["source"].str, labeled ? "" : row["provider"].str,
                      account.isEmpty ? "" : p.t("Account ", "Аккаунт ") + account, models]
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
@@ -315,7 +316,9 @@ struct ProjectAccess: View {
         if row["patch"].yes { scope.append(p.t("propose changes", "предложения правок")) }
         let mode = row["audience"].str
         let model = mode == "integration" ? p.t("All models", "Все модели") : row["model"].str
-        let recipient = mode == "team" ? p.t("Whole team", "Вся команда") : row["key"].str + " · " + model
+        let label = row["recipient_label"].str
+        let recipient = mode == "team" ? p.t("Whole team", "Вся команда")
+            : label.isEmpty ? row["key"].str + " · " + model : label
         let members = row["members"].list
         let accounts = (members.isEmpty ? [row] : members).map { account($0) }.joined(separator: "\n")
         let title = row["legacy_team"].yes

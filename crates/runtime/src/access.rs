@@ -81,6 +81,41 @@ struct Grant {
 }
 
 impl Grant {
+    // A model grant can have several participant aliases. Only show a name
+    // when the command has a unique one. Team and integration grants are
+    // deliberately broader than any particular model.
+    fn catalog_view(&self, c: Option<&Catalog>) -> Value {
+        let mut row = self.view();
+        if self.audience == Audience::Model {
+            let display = c
+                .and_then(|c| {
+                    // Legacy family grants also cover standalone routes
+                    // outside the parent's roster. They have no single alias.
+                    self.command.as_ref()?;
+                    let t = c.targets.get(&self.key)?;
+                    if t.kind != self.client || t.profile != self.profile {
+                        return None;
+                    }
+                    let members = roster(c, self);
+                    let mut names = members
+                        .get(&self.key)?
+                        .iter()
+                        .filter(|p| p.model.as_ref().is_none_or(|m| m == &self.model))
+                        .map(|p| recipient::display(p, t));
+                    let first = names.next()?;
+                    names.all(|name| name == first).then_some(first)
+                })
+                .unwrap_or_default();
+            row["recipient_label"] = json!(recipient::label(
+                display,
+                &self.key,
+                &self.provider,
+                &self.model
+            ));
+        }
+        row
+    }
+
     fn view(&self) -> Value {
         let mut row = json!({
             "path": self.root["path"], "team":self.team, "key":self.key, "model":self.model,
@@ -126,7 +161,7 @@ impl Grant {
     }
 }
 
-fn short(binding: &str) -> String {
+pub(super) fn short(binding: &str) -> String {
     binding.chars().take(12).collect()
 }
 
@@ -144,13 +179,10 @@ fn load() -> Result<Vec<Grant>> {
 
 // Follow only the selected command's declared participants and references.
 // Invoking a child on its own does not invoke its enclosing set.
-fn roster(c: &Catalog, g: &Grant) -> Map<BTreeSet<String>> {
-    let mut keys = Map::<BTreeSet<String>>::new();
-    let mut add = |p: &Participant| {
-        let models = keys.entry(p.integration.clone()).or_default();
-        if let Some(model) = &p.model {
-            models.insert(model.clone());
-        }
+fn roster<'a>(c: &'a Catalog, g: &Grant) -> Map<Vec<&'a Participant>> {
+    let mut keys = Map::<Vec<&Participant>>::new();
+    let mut add = |p: &'a Participant| {
+        keys.entry(p.integration.clone()).or_default().push(p);
     };
     let team = match &g.command {
         Some(command) => {
@@ -197,8 +229,9 @@ fn member_workflow(c: &Catalog, team: &str, key: &str) -> bool {
 }
 
 fn members(c: &Catalog, g: &Grant) -> Value {
-    Value::Array(roster(c,g).into_iter().filter_map(|(key,models)| {
+    Value::Array(roster(c,g).into_iter().filter_map(|(key,participants)| {
         let t=c.targets.get(&key)?;
+        let models = participants.iter().filter_map(|p| p.model.as_ref()).collect::<BTreeSet<_>>();
         Some(json!({"key":key,"name":t.name,"client":t.kind,"profile":t.profile,"models":models}))
     }).collect())
 }
@@ -209,7 +242,7 @@ fn entries(grants: &[Grant]) -> Value {
         grants
             .iter()
             .map(|g| {
-                let mut v = g.view();
+                let mut v = g.catalog_view(c.as_ref());
                 if g.command.is_none() {
                     v["legacy_team"] = json!(true);
                 }
@@ -596,7 +629,7 @@ impl Project {
             self.grants
                 .iter()
                 .map(|g| {
-                    let mut v = g.view();
+                    let mut v = g.catalog_view(Some(c));
                     v["scope_id"] = json!(self.scope_id);
                     v["path"] = self.root["path"].clone();
                     if g.audience == Audience::Team {

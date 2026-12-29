@@ -14,8 +14,12 @@ use std::{
     time::Duration,
 };
 pub mod access;
+mod recipient;
+#[cfg(test)]
+mod recipient_tests;
 mod worker;
 mod workflow;
+pub use recipient::FolderRecipients;
 pub use worker::supervise;
 use workflow::WorkflowCall;
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -69,11 +73,21 @@ pub struct Plan {
     scope: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     permit: Option<access::Permit>,
+    // Keep source restrictions on reports and patches, including those
+    // forwarded through a local lead step within this invocation.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    recipient_scopes: BTreeSet<String>,
     materials: Vec<Value>,
     revision: String,
     timeout: u32,
     retry: Option<(String, usize)>,
 }
+struct FolderScope {
+    root: Value,
+    patch: bool,
+    recipients: Option<FolderRecipients>,
+}
+
 pub struct Invocation {
     pub id: InvocationId,
     pub command: String,
@@ -90,7 +104,7 @@ pub struct Invocation {
     // separately approved scopes confer access.
     invocation_folder: Option<Value>,
     location: access::Location,
-    scopes: Map<(Value, bool)>,
+    scopes: Map<FolderScope>,
     // Step -> original run of its current batch, even before a decision.
     current: Map<String>,
     accepted: Map<String>,
@@ -424,6 +438,12 @@ impl Session {
                     "local_only requires routes_start_lead"
                 );
                 let cached = inv.previews.get(ticket).context("unknown preview")?.clone();
+                if let Some(labels) = v.get("recipient_labels") {
+                    ensure!(
+                        labels == &cached.info["recipient_labels"],
+                        "recipient_labels must match the preview in order"
+                    );
+                }
                 ensure!(
                     (name == "routes_retry") == cached.retry.is_some(),
                     "invalid operation"
@@ -663,10 +683,26 @@ impl Invocation {
             }
         }
     }
-    pub fn authorize(&mut self, root: Value, patch: bool) -> Value {
+    pub fn authorize(
+        &mut self,
+        root: Value,
+        patch: bool,
+        recipients: Option<FolderRecipients>,
+    ) -> Value {
         let k = uid();
-        self.scopes.insert(k.clone(), (root, patch));
-        json!({"scope_id":k,"patch":patch})
+        let mut result = json!({"scope_id":k,"patch":patch});
+        if let Some(selected) = &recipients {
+            result["recipient_labels"] = json!(selected.labels());
+        }
+        self.scopes.insert(
+            k,
+            FolderScope {
+                root,
+                patch,
+                recipients,
+            },
+        );
+        result
     }
     fn cache(&mut self, p: Plan) -> Value {
         let ticket = uid();
@@ -1163,14 +1199,18 @@ impl Invocation {
         let mut permit = project
             .as_ref()
             .map(|_| access::Permit::new(&self.location, &q));
+        let folder = self.scopes.get(&q.scope_id);
         let root = if let Some(scope) = &project {
             &scope.root
         } else if q.scope_id == "here" {
             self.location.workspace()
         } else {
-            let (root, patch) = self.scopes.get(&q.scope_id).context("unapproved folder")?;
-            ensure!(q.phase != "implement" || *patch, "folder is read-only");
-            root
+            let folder = folder.context("unapproved folder")?;
+            ensure!(
+                q.phase != "implement" || folder.patch,
+                "folder is read-only"
+            );
+            &folder.root
         };
         if q.base.is_empty() {
             q.base = "HEAD".into()
@@ -1220,11 +1260,16 @@ impl Invocation {
         let mut materials = vec![];
         let mut excluded = vec![];
         let mut alternatives = BTreeSet::new();
+        let mut recipient_scopes = BTreeSet::new();
+        if folder.is_some_and(|s| s.recipients.is_some()) {
+            recipient_scopes.insert(q.scope_id.clone());
+        }
         for input in &q.inputs {
             let prior = self
                 .attempts
                 .get(&input.run_id)
                 .context("input outside invocation")?;
+            recipient_scopes.extend(prior.recipient_scopes.iter().cloned());
             if let Some(source) = &prior.permit {
                 if q.lead && permit.is_none() {
                     permit = Some(source.clone());
@@ -1314,15 +1359,36 @@ impl Invocation {
                 .targets
                 .get(&p.integration)
                 .context("missing integration")?;
+            // Check the requested participant and model before any client
+            // account probe, then verify the resolved account as well.
+            let mut approvals = Vec::new();
+            if !recipient_scopes.is_empty() {
+                let (model, effort) = choices(p, a, &q.phase, &self.model)?;
+                let selection = digest((p, t, model, effort));
+                for id in &recipient_scopes {
+                    let recipients = self
+                        .scopes
+                        .get(id)
+                        .and_then(|s| s.recipients.as_ref())
+                        .context("missing recipient permission")?;
+                    approvals.push(recipients.approved(&selection)?);
+                }
+            }
             let (recipient, binding) = effective(p, t, a, &q.phase, &self.model)?;
+            for approved in approvals {
+                approved.check(&binding)?;
+            }
+            let label = recipient::resolved(p, t, &recipient)?;
             if let Some(project) = &project {
-                permissions.push(project.authorize(
+                let mut permission = project.authorize(
                     &p.integration,
                     &recipient,
                     &binding,
                     permit.as_mut().context("missing permit")?,
                     q.phase == "implement",
-                )?);
+                )?;
+                permission["recipient_label"] = json!(label);
+                permissions.push(permission);
             }
             ensure!(
                 !excluded.contains(&model_key(field(&recipient, "model")?)),
@@ -1394,7 +1460,10 @@ impl Invocation {
             } else {
                 &p.specialization
             };
-            rows.push(json!({"participant_id":p.id,"name":if p.name.is_empty(){&t.name}else{&p.name},"integration":p.integration,"route":r,"recipient":recipient,"specialization":role,"paths":a.paths,"write_keys":keys,"competing":q.competing,"limits":limits,"memberships":memberships,"participant_revision":digest(p)}));
+            rows.push(json!({"participant_id":p.id,"name":recipient::display(p,t),"integration":p.integration,"route":r,
+                "recipient":recipient,"recipient_label":label,"account":access::short(&binding),
+                "specialization":role,"paths":a.paths,"write_keys":keys,
+                "competing":q.competing,"limits":limits,"memberships":memberships,"participant_revision":digest(p)}));
         }
         if q.lead {
             rows.push(json!({"lead":true,"name":host,"model":self.model}))
@@ -1425,6 +1494,7 @@ impl Invocation {
             "version":2,"invocation_id":self.id,"command_id":self.command,"host":host,"lead_model":self.model,
             "title":self.goal.lines().next().unwrap_or("").chars().take(140).collect::<String>(),
             "workspace":root["path"],"scope_id":q.scope_id,"phase":q.phase,"workflow":q.workflow,
+            "recipient_labels":rows.iter().filter_map(|row| row.get("recipient_label")).collect::<Vec<_>>(),
             "step":q.step,"sequence":self.sequence,"attempt":attempt,"retry":retry,"competing":q.competing,
             "independent":independent,"read_scope":{"files":q.files,"diff":q.diff,"full_snapshot":q.full_snapshot},
             "snapshot":snapshot,"dependencies":dependencies,"compare":q.compare,"inputs":q.inputs
@@ -1476,6 +1546,7 @@ impl Invocation {
             rows,
             scope: root.clone(),
             permit,
+            recipient_scopes,
             materials,
             timeout: c.timeout_minutes,
             retry,

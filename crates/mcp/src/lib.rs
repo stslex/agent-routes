@@ -56,6 +56,16 @@ fn tools() -> Vec<Tool> {
                     json!({"type":"integer","minimum":if k=="after"{0}else{1},"maximum":i64::MAX})
                 }
                 "sequence" | "files" => json!({"type":"array","items":{"type":"string"}}),
+                "recipient_labels" => json!({
+                    "type":"array","items":{"type":"string"},
+                    "description":"Copy recipient_labels exactly from the matching worker preview, including order. The server checks these labels against the cached preview. Labels cannot select or authorize a worker."
+                }),
+                "recipients" => json!({
+                    "type":"array","minItems":1,
+                    "description":"For a folder request, limit access to the selected participants. Supply phase and the applicable workflow, call and step. Account checks may use the network.",
+                    "items":{"type":"object","required":["participant_id"],"additionalProperties":false,
+                        "properties":{"participant_id":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"}}}
+                }),
                 "project_path" => {
                     json!({"type":"string","description":"For $work only. Absolute directory in the Git worktree being edited or investigated. Use the task's actual working directory. Selecting a project does not grant file access."})
                 }
@@ -107,8 +117,8 @@ fn tools() -> Vec<Tool> {
     add(
         "routes_authorize",
         AccountCheck,
-        "Ask the user directly for additional folder access or a last-resort takeover. A takeover can check client accounts over the network. Never call for local_only, to work around a denial, or if it could check an excluded account. Explicit lead steps need no takeover. Approval changes this session only. Does not dispatch a worker.",
-        "invocation_id purpose folder? patch? workflow? workflow_call_id? step? phase?",
+        "Ask for additional folder access or a last-resort takeover. For folder access include recipients to show and restrict the approved destinations. Without recipients the folder scope covers the command. Selected recipients and takeover can trigger network account checks. Never call for local_only, to work around a denial, or if it could check an excluded account. Explicit lead steps need no takeover. Approval changes this session only. Does not dispatch a worker.",
+        "invocation_id purpose folder? patch? workflow? workflow_call_id? step? phase? recipients?",
     );
     add(
         "routes_preview",
@@ -125,8 +135,8 @@ fn tools() -> Vec<Tool> {
     add(
         "routes_start",
         Dispatch,
-        "Start a preview marked start_tool=routes_start. Delegated workers can send the selected files, diff and inputs to their model providers. Verify the destination and authorized scope first. Use routes_start_lead for local_lead previews. A skip is final at start. Reuse request_id only for the identical call.",
-        "invocation_id preview_id request_id",
+        "Start a preview marked start_tool=routes_start. Delegated workers can send the selected files, diff and inputs to their model providers. Verify the destination and authorized scope first. Copy recipient_labels from the worker preview for approval. Use routes_start_lead for local_lead previews. A skip is final at start. Reuse request_id only for the identical call.",
+        "invocation_id preview_id request_id recipient_labels?",
     );
     // History queries reconcile interrupted jobs and may update the journal.
     add(
@@ -168,8 +178,8 @@ fn tools() -> Vec<Tool> {
     add(
         "routes_retry",
         Dispatch,
-        "Dispatch the reviewed retry with a new request ID. This can resend task text and selected project data to the worker's provider and incur charges.",
-        "invocation_id preview_id request_id",
+        "Dispatch the reviewed retry with a new request ID. Copy recipient_labels from the retry preview for approval. This can resend task text and selected project data to the worker's provider and incur charges.",
+        "invocation_id preview_id request_id recipient_labels?",
     );
     add(
         "routes_check_plan",
@@ -338,6 +348,13 @@ impl Server {
                 inv.check_authorization()?;
                 inv.command.clone()
             };
+            let q = Request {
+                phase: v["phase"].as_str().unwrap_or("").into(),
+                workflow: v["workflow"].as_str().unwrap_or("").into(),
+                workflow_call_id: v["workflow_call_id"].as_str().unwrap_or("").into(),
+                step: v["step"].as_str().unwrap_or("").into(),
+                ..Default::default()
+            };
             if let Some(path) = v["folder"].as_str() {
                 let r = ar_workspace::root(Path::new(path))?;
                 let patch = v["patch"] == true;
@@ -346,22 +363,41 @@ impl Server {
                 } else {
                     "read only"
                 };
-                ask(ctx,format!("Command: ${command}\nFolder: {}\nPermission: {mode}\nFor this invocation only.\nPurpose: {purpose}",r["path"]),false).await?;
+                let selected = if let Some(choices) = v.get("recipients") {
+                    ensure!(
+                        ctx.peer
+                            .peer_info()
+                            .is_some_and(|p| p.capabilities.elicitation.is_some()),
+                        "client cannot confirm directly, no permission granted"
+                    );
+                    let mut session = self.session.lock().await;
+                    Some(session.invocation(&v)?.folder_recipients(
+                        &ar_catalog::load()?,
+                        &q,
+                        choices,
+                    )?)
+                } else {
+                    None
+                };
+                let labels = selected
+                    .as_ref()
+                    .map(|r| r.confirmation())
+                    .unwrap_or_else(|| "All eligible participants of this command".into());
+                let message = format!(
+                    "Command: ${command}\nFolder: {}\nPermission: {mode}\nRecipients:\n{labels}\nFor this invocation only.\nPurpose: {purpose:?}",
+                    r["path"]
+                );
+                ask(ctx, message, false).await?;
                 ar_workspace::physical(&r)?;
                 return Ok(self
                     .session
                     .lock()
                     .await
                     .invocation(&v)?
-                    .authorize(r, patch));
+                    .authorize(r, patch, selected));
             }
-            let q = Request {
-                phase: field(&v, "phase")?.into(),
-                workflow: v["workflow"].as_str().unwrap_or("").into(),
-                workflow_call_id: v["workflow_call_id"].as_str().unwrap_or("").into(),
-                step: v["step"].as_str().unwrap_or("").into(),
-                ..Default::default()
-            };
+            ensure!(v.get("recipients").is_none(), "recipients require a folder");
+            field(&v, "phase")?;
             let (goal, stamp) = {
                 let mut session = self.session.lock().await;
                 let inv = session.invocation(&v)?;
