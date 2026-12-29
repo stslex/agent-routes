@@ -10,23 +10,37 @@ Item {
     property string selectedRun: ""
     property string leader: ""
     property string status: ""
-    readonly property var live: app.runs.filter(r => ["running", "queued", "cancelling"].includes(r.state))
-    // Keep a deliberate selection stable when polling, but let users jump to
-    // a live step even if it is hidden by a filter or an older selection.
+    function liveState(state) { return state === "running" || state === "queued" || state === "cancelling"; }
+    function delegated(r) {
+        return (r.workers || []).some(w => !w.lead && liveState(w.state));
+    }
+    function representative(rows) {
+        return rows.find(delegated) || rows[0] || {};
+    }
+    readonly property var live: app.runs.filter(r => liveState(r.state))
+    // Follow assignments from a lead. Once a user opens a live worker, keep
+    // its journal selected through completion, even if the lead is still live.
+    function selectGroup(row) {
+        if (!row.invocation_id) return;
+        selected = row.invocation_id;
+        selectedRun = delegated(row) ? row.run_id : "";
+    }
     function showLive() {
         if (!live.length) return;
-        const latest = live[0];
+        const latest = representative(live);
         app.clearSearch();
         leader = "";
         status = "";
-        selected = latest.invocation_id;
-        selectedRun = "";
-        history.positionViewAtBeginning();
+        selectGroup(latest);
+        history.positionViewAtIndex(history.currentIndex, ListView.Contain);
         details.contentItem.contentY = 0;
     }
     function lead(r) { return r.host || (r.legacy ? "0.x" : ""); }
-    readonly property var leads: [...new Set(app.runs.map(lead))].filter(Boolean).sort()
-    readonly property var states: [...new Set(app.runs.map(r => r.state))].filter(Boolean).sort()
+    // Replacing a ComboBox model also resets its selection and open popup.
+    readonly property string leadNames: JSON.stringify([...new Set(app.runs.map(lead))].filter(Boolean).sort())
+    readonly property string stateNames: JSON.stringify([...new Set(app.runs.map(r => r.state))].filter(Boolean).sort())
+    readonly property var leads: JSON.parse(leadNames)
+    readonly property var states: JSON.parse(stateNames)
     onLeadsChanged: if (leader && !leads.includes(leader)) leader = ""
     onStatesChanged: if (status && !states.includes(status)) status = ""
     readonly property var groups: {
@@ -52,7 +66,7 @@ Item {
         return fields.some(field => field && field.toLowerCase().includes(query));
     }
     readonly property var active: groups.find(g => g[0].invocation_id === selected) || groups[0] || []
-    readonly property var head: active[0] || ({})
+    readonly property var head: representative(active)
     readonly property string invocation: head.invocation_id || ""
     readonly property var run: active.find(r => r.run_id === selectedRun) || head
     readonly property var steps: active.every(r => r.invocation_index > 0)
@@ -71,10 +85,49 @@ Item {
         selected = invocation;
         selectedRun = id;
     }
+    // Keep delegates (and their mouse grabs) alive across progress updates.
+    // A numeric model alone would retarget a held click after a reorder.
+    component RunKeys: ListModel {
+        required property var keys
+        property var order: []
+        property bool held: false
+        onKeysChanged: sync()
+        onHeldChanged: if (!held) Qt.callLater(sync)
+        function sync() {
+            if (held || (order.length === keys.length && keys.every((key, i) => order[i] === key))) return;
+            if (count > keys.length) {
+                const keep = new Set(keys);
+                for (let i = count - 1; i >= 0; --i)
+                    if (!keep.has(get(i).rowKey)) remove(i);
+            }
+            for (let i = 0; i < keys.length; ++i) {
+                if (i < count && get(i).rowKey === keys[i]) continue;
+                let found = i + 1;
+                while (found < count && get(found).rowKey !== keys[i]) ++found;
+                if (found < count)
+                    move(found, i, 1);
+                else
+                    insert(i, {rowKey: keys[i]});
+            }
+            if (count > keys.length) remove(keys.length, count - keys.length);
+            order = keys;
+        }
+    }
+    readonly property var byInvocation: new Map(groups.map(g => [g[0].invocation_id, g]))
+    readonly property var byRun: new Map(steps.map(r => [r.run_id, r]))
+    function liveWorkers(rows) {
+        const names = [];
+        for (const row of rows)
+            for (const w of row.workers || [])
+                if (!w.lead && liveState(w.state))
+                    names.push(w.name || w.recipient?.model || w.integration || row.step);
+        return names.join(", ");
+    }
     function stepLabel(r) {
         return [r.workflow, r.workflow_pass > 1 ? "#" + r.workflow_pass : "", r.step,
             r.attempt > 1 ? "#" + r.attempt : "", app.label(r.state)].filter(Boolean).join(" · ");
     }
+    readonly property string stepNames: diagram ? JSON.stringify(steps.map(stepLabel)) : "[]"
     function isReturn(i) {
         const call = steps[i]?.workflow_call_id;
         return i > 1 && !!call && steps[i - 1].workflow_call_id !== call
@@ -138,7 +191,10 @@ Item {
         selectedRun = "";
         if (details.contentItem) details.contentItem.contentY = 0;
     }
-    onRunChanged: refresh()
+    // Progress counters can change several times without a journal entry.
+    readonly property string journalKey: (run.run_id || "") + "/" +
+        (run.event_cursor ?? JSON.stringify(run.workers || []))
+    onJournalKeyChanged: refresh()
     onVisibleChanged: refresh()
     Connections {
         target: native
@@ -186,28 +242,36 @@ Item {
     }
     ListView {
         id: history
+        objectName: "activityHistory"
         x: 10
         y: 60
         width: divider.x - 20
         height: view.height - y - 10
         spacing: 4
         clip: true
-        model: view.groups
-        currentIndex: view.groups.indexOf(view.active)
+        model: RunKeys { id: historyRows; keys: view.groups.map(g => g[0].invocation_id) }
+        currentIndex: historyRows.order.indexOf(view.invocation)
         keyNavigationEnabled: false
-        Keys.onDownPressed: if (currentIndex + 1 < count) view.selected = model[currentIndex + 1][0].invocation_id
-        Keys.onUpPressed: if (currentIndex > 0) view.selected = model[currentIndex - 1][0].invocation_id
+        function selectAt(i) {
+            const rows = view.byInvocation.get(historyRows.order[i]);
+            if (rows) view.selectGroup(view.representative(rows));
+        }
+        Keys.onDownPressed: selectAt(currentIndex + 1)
+        Keys.onUpPressed: selectAt(currentIndex - 1)
         highlightMoveDuration: app.motion ? 210 : 0
         highlightResizeDuration: 0
         highlight: Glass { selected: true }
         ScrollBar.vertical: ScrollBar {}
         delegate: AbstractButton {
             id: entry
-            required property var modelData
-            readonly property var row: modelData[0]
+            required property string rowKey
+            readonly property var rows: view.byInvocation.get(rowKey) || []
+            readonly property var row: view.representative(rows)
+            objectName: "history-" + rowKey
             width: ListView.view.width
             height: 82
-            onClicked: view.selected = row.invocation_id
+            onPressedChanged: historyRows.held = pressed
+            onClicked: view.selectGroup(row)
             Accessible.name: view.title(row)
             Accessible.selected: entry.ListView.isCurrentItem
             background: Rectangle {
@@ -249,11 +313,12 @@ Item {
                         Label {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
-                            text: view.lead(entry.row)
+                            text: view.liveWorkers(entry.rows) || view.lead(entry.row)
+                            textFormat: Text.PlainText
                             color: app.quiet
                             font.pixelSize: 12
                         }
-                        StateBadge { app: view.app; status: entry.row.state }
+                        StateBadge { app: view.app; status: entry.row.state || "" }
                     }
                 }
             }
@@ -325,7 +390,7 @@ Item {
                 }
                 Choice {
                     Layout.fillWidth: true
-                    model: view.steps.map(view.stepLabel)
+                    model: JSON.parse(view.stepNames)
                     selectedIndex: view.steps.findIndex(r => r.run_id === view.run.run_id)
                     onActivated: index => view.chooseRun(view.steps[index].run_id)
                     enabled: view.steps.length > 1
@@ -349,20 +414,22 @@ Item {
                 visible: !view.diagram && count > 1
                 clip: true
                 spacing: 22
-                model: view.diagram ? [] : view.steps
-                currentIndex: view.steps.findIndex(r => r.run_id === view.run.run_id)
+                model: RunKeys { id: stepRows; keys: view.diagram ? [] : view.steps.map(r => r.run_id) }
+                currentIndex: stepRows.order.indexOf(view.run.run_id)
                 highlightMoveDuration: 0
                 ScrollBar.horizontal: ScrollBar {}
                 delegate: AbstractButton {
                     id: step
                     required property int index
-                    required property var modelData
+                    required property string rowKey
+                    readonly property var modelData: view.byRun.get(rowKey) || ({})
                     readonly property bool returning: view.isReturn(index)
                     readonly property bool activeStep: modelData.run_id === view.run.run_id
                     objectName: "runStep-" + index
                     width: stepLabel.implicitWidth + 26
                     height: 49
-                    onClicked: view.selectedRun = modelData.run_id
+                    onPressedChanged: stepRows.held = pressed
+                    onClicked: if (modelData.run_id) view.chooseRun(rowKey)
                     Accessible.selected: activeStep
                     Glyph {
                         visible: step.index > 0
@@ -384,7 +451,7 @@ Item {
                                 spacing: 6
                                 Glyph {
                                     width: 14; height: 14
-                                    symbol: step.returning ? "undo" : step.modelData.state
+                                    symbol: step.returning ? "undo" : (step.modelData.state || "")
                                     tone: app.toneFor(step.modelData.state)
                                 }
                                 Label {

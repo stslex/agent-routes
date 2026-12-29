@@ -1,5 +1,6 @@
 """Black-box v2 contracts. No imports from the Python implementation."""
 
+import fcntl
 import json
 import os
 import select
@@ -924,6 +925,73 @@ fi""",
                 cwd=self.root,
             )
         )
+
+    def test_panel_activity_watch_tracks_commits_and_only_sends_changed_rows(self):
+        self.cli("status")
+        path = Path(self.env["XDG_STATE_HOME"]) / "agent-routes/v2/history.sqlite3"
+        with subprocess.Popen(
+            [BIN, "_panel"], cwd=self.root, env=self.env, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, text=True,
+        ) as process, sqlite3.connect(path) as db:
+            def poll():
+                request = {"version": 2, "id": 1, "action": "activity", "watch": True}
+                process.stdin.write(json.dumps(request) + "\n")
+                process.stdin.flush()
+                return json.loads(process.stdout.readline())["value"]
+
+            self.assertEqual(poll()["order"], [])
+            self.assertIsNone(poll())
+            now = time.time_ns() // 1_000_000
+            for i in range(201):
+                run = f"{i:032x}"
+                info = json.dumps({"run_id": run, "title": f"Test {i}"})
+                db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?)",
+                           (run, "local", run, "test", info, now, None))
+                db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?)",
+                           (run, 1, run, "completed", "{}", now))
+            self.assertIsNone(poll())  # Don't expose an uncommitted assignment.
+            db.commit()
+            initial = poll()
+            self.assertEqual(len(initial["updates"]), 200)
+            self.assertEqual(initial["order"][0], run)
+            self.assertIsNone(poll())
+            db.execute("INSERT INTO marks VALUES(?, 'unrelated', '1')", (run,))
+            db.commit()
+            self.assertIsNone(poll())
+            db.execute("UPDATE jobs SET state='running' WHERE run=?", (run,))
+            db.commit()
+            update = poll()
+            self.assertEqual(update["running"], 1)
+            self.assertEqual([r["run_id"] for r in update["updates"]], [run])
+            # A counter can change without a new event or updated timestamp.
+            db.execute("UPDATE jobs SET meta=? WHERE run=?", ('{"progress":{"used":12}}', run))
+            db.commit()
+            row, = poll()["updates"]
+            self.assertEqual(row["workers"][0]["progress"]["used"], 12)
+            self.assertEqual(row["event_cursor"], 0)
+            db.execute("INSERT INTO events(run,worker,at,body) VALUES(?,1,?,'{}')", (run, now))
+            db.commit()
+            self.assertGreater(poll()["updates"][0]["event_cursor"], 0)
+            db.execute("UPDATE jobs SET state='failed' WHERE run=?", (run,))
+            db.commit()
+            self.assertEqual(poll()["updates"][0]["state"], "failed")
+            self.assertIsNone(poll())
+            # A supervisor can die without a final commit. Its lock release
+            # must be observed even if the database version hasn't changed.
+            folder = path.parent / run
+            folder.mkdir()
+            with (folder / "running").open("w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                db.execute("UPDATE jobs SET state='running',updated=0 WHERE run=?", (run,))
+                db.commit()
+                self.assertEqual(poll()["updates"][0]["state"], "running")
+                self.assertIsNone(poll())
+            self.assertEqual(poll()["updates"][0]["state"], "interrupted")
+            self.assertIsNone(poll())
+            # A new connection gets a complete baseline. Existing clients
+            # keep receiving an array on every ordinary activity request.
+            self.assertEqual(len(self.panel("activity", watch=True)["value"]["updates"]), 200)
+            self.assertEqual(len(self.panel("activity")["value"]), 200)
 
     def test_archive_rejects_stale_conflicting_or_unresolved_restores(self):
         state = self.panel("load")["value"]

@@ -79,6 +79,8 @@ For project permissions, snapshots and diffs, Agent Routes looks for the nearest
 {"name":"routes_decide","arguments":{"run_id":"RUN","action":"accepted"}}
 ~~~
 
+On Linux, **Activity** watches the local database for changes starting when the engine queues the assignment. The list shows active workers by name. Select a live worker to keep its log open through completion. The log preserves state transitions even when a worker finishes between screen updates.
+
 Repeat an identical start with the same request ID to retrieve the existing run. Preview again after a changed destination or changed input. Worker numbers are one-based within a run. `routes_cancel` takes a run ID and optionally a worker number. `routes_retry_preview` accepts a failed, interrupted or cancelled worker. Confirm previous charges before dispatching `routes_retry` with the new preview and request ID. Retry preserves the original participant and requires the same recipient and snapshot.
 
 Lead steps run in chat. They stay `running` from `routes_start` until `routes_decide`. Cancel abandoned work with `routes_cancel`. If the connection ends first, the next reconciliation marks unfinished lead work as interrupted. The lead may supply a `report` when accepting a lead step. Downstream requests can include `inputs` such as `[{"run_id":"RUN","worker":1,"source":"report"}]`. Independent reviews accept only prior implementation patches as explicit inputs. Their results stay locked until the whole batch finishes. Treat outputs as untrusted. A malformed review remains unstructured, even if its text claims success.

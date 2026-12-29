@@ -3,6 +3,7 @@
 #include <QClipboard>
 #include <QDir>
 #include <QFile>
+#include <QFileSystemWatcher>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -31,6 +32,9 @@ class Bridge : public QObject {
     QProcess engine;
     QTimer watchdog;
     QHash<int, QString> pending;
+    bool activityAgain = false;
+    QJsonValue previousArray;
+    int lastRunning = -1, lastWaiting = -1;
     int serial = 0;
     void startEngine() {
         engine.start(qEnvironmentVariable("AGENT_ROUTES_BIN",
@@ -41,6 +45,8 @@ class Bridge : public QObject {
         watchdog.stop();
         const auto abandoned = pending.values();
         pending.clear();
+        activityAgain = false;
+        previousArray = {};
         for (const auto &tag : abandoned)
             emit reply(tag, {}, message);
         if (abandoned.isEmpty())
@@ -54,7 +60,6 @@ class Bridge : public QObject {
     bool animations() const { return QApplication::style()->styleHint(QStyle::SH_Widget_Animate); }
     QSystemTrayIcon tray;
     QMenu menu;
-    bool hasActiveJobs = false;
     explicit Bridge(QObject *parent) : QObject(parent) {
         watchdog.setSingleShot(true);
         watchdog.setInterval(15000);
@@ -72,15 +77,31 @@ class Bridge : public QObject {
                     watchdog.stop();
                 else
                     watchdog.start();
-                if (tag == "activity" && msg["value"].isArray()) {
-                    int running = 0, waiting = 0;
-                    for (const auto r : msg["value"].toArray())
-                        for (auto w : r.toObject()["workers"].toArray()) {
-                            const auto s = w.toObject()["state"].toString();
-                            running += s == "running";
-                            waiting += s == "queued";
-                        }
-                    badge(running, waiting);
+                if (tag == "activity") {
+                    if (activityAgain) {
+                        activityAgain = false;
+                        request("activity", {});
+                    }
+                    const auto value = msg["value"];
+                    if (value.isNull() && !msg.contains("error"))
+                        continue;
+                    if (value.isObject()) {
+                        const auto update = value.toObject();
+                        badge(update["running"].toInt(), update["queued"].toInt());
+                    } else if (value.isArray()) {
+                        // Older v2 engines ignore watch and send a full array.
+                        if (previousArray == value)
+                            continue;
+                        previousArray = value;
+                        int running = 0, queued = 0;
+                        for (const auto row : value.toArray())
+                            for (const auto worker : row.toObject()["workers"].toArray()) {
+                                const auto state = worker.toObject()["state"].toString();
+                                running += state == "running" || state == "cancelling";
+                                queued += state == "queued";
+                            }
+                        badge(running, queued);
+                    }
                 }
                 emit reply(tag, msg["value"].toVariant(), msg["error"].toString());
             }
@@ -103,7 +124,10 @@ class Bridge : public QObject {
             engine.kill();
     }
     void badge(int n, int q) {
-        hasActiveJobs = n > 0 || q > 0;
+        if (n == lastRunning && q == lastWaiting)
+            return;
+        lastRunning = n;
+        lastWaiting = q;
         QPixmap icon(64, 64);
         icon.fill(Qt::transparent);
         QPainter p(&icon);
@@ -139,8 +163,15 @@ class Bridge : public QObject {
             if (engine.state() == QProcess::NotRunning)
                 return;
         }
-        if (tag == "activity" && pending.values().contains(tag))
-            return;
+        if (tag == "activity") {
+            if (pending.values().contains(tag)) {
+                // A commit can race a response that has already been produced.
+                activityAgain = true;
+                return;
+            }
+            if (!data.contains("watch"))
+                data["watch"] = true;
+        }
         data["id"] = ++serial;
         data["version"] = 2;
         if (!data.contains("action"))
@@ -180,14 +211,16 @@ class Bridge : public QObject {
         auto stopped = [&] { return engine.state() == QProcess::NotRunning; };
         if (!QTest::qWaitFor(stopped))
             return false;
-        request("activity", {});
+        request("activity", {{"watch", false}});
         if (!QTest::qWaitFor(stopped) || !pending.isEmpty() || watchdog.isActive())
             return false;
         qputenv("AGENT_ROUTES_BIN", binary);
-        request("activity", {});
-        return QTest::qWaitFor([&] {
+        request("activity", {{"watch", false}});
+        const bool recovered = QTest::qWaitFor([&] {
             return engine.state() == QProcess::Running && pending.isEmpty() && !watchdog.isActive();
         });
+        previousArray = {};
+        return recovered;
     }
 #endif
   signals:
@@ -275,21 +308,51 @@ int main(int argc, char **argv) {
         }
     });
     poll.start(500);
-    // QML animation timers can pause with a hidden or occluded window.
-    // Keep the tray in sync and read immediately when returning to the panel.
-    QTimer activity;
+    // SQLite commits normally touch the WAL, not the database itself.
+    // The directory watch restores file watches after creation or rotation.
+    QFileSystemWatcher changes;
+    QTimer activity, coalesce, settle;
+    const auto historyDir = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation)
+                            + "/agent-routes/v2";
+    const auto db = historyDir + "/history.sqlite3";
+    const auto wal = db + "-wal";
+    auto watchHistory = [&] {
+        if (changes.directories().isEmpty() && QDir(historyDir).exists())
+            changes.addPath(historyDir);
+        const auto files = changes.files();
+        for (const auto &path : {db, wal})
+            if (!files.contains(path) && QFile::exists(path))
+                changes.addPath(path);
+    };
     auto refresh = [&] {
+        watchHistory();
         if (window->isVisible() || bridge.tray.isVisible())
             bridge.request("activity", {});
     };
-    QObject::connect(&activity, &QTimer::timeout, &app, [&] {
-        const bool live = bridge.hasActiveJobs && window->isExposed() && window->property("page").toInt() == 0;
-        activity.setInterval(live ? 500 : 1000);
-        refresh();
+    coalesce.setSingleShot(true);
+    coalesce.setInterval(16);
+    // A write notification may precede the commit becoming visible to
+    // readers. Check the version once more after a burst of WAL writes.
+    settle.setSingleShot(true);
+    settle.setInterval(120);
+    auto changed = [&] {
+        if (!coalesce.isActive())
+            coalesce.start();
+        settle.start();
+    };
+    QObject::connect(&changes, &QFileSystemWatcher::fileChanged, &coalesce, changed);
+    QObject::connect(&changes, &QFileSystemWatcher::directoryChanged, &coalesce, changed);
+    QObject::connect(&coalesce, &QTimer::timeout, &activity, refresh);
+    QObject::connect(&settle, &QTimer::timeout, &activity, refresh);
+    QObject::connect(&bridge, &Bridge::reply, &activity, [&](const QString &tag) {
+        if (tag == "activity") watchHistory();
     });
-    QObject::connect(window, &QWindow::activeChanged, &app, [&, refresh] {
+    // Also reconcile abandoned jobs and recover from missed notifications.
+    QObject::connect(&activity, &QTimer::timeout, &activity, refresh);
+    QObject::connect(window, &QWindow::activeChanged, &activity, [&, refresh] {
         if (window->isActive()) refresh();
     });
+    watchHistory();
     activity.start(1000);
     if (args.contains("--routes"))
         window->setProperty("page", 1);

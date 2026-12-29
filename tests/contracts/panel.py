@@ -7,6 +7,7 @@ import os
 import sqlite3
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 engine = Path(os.environ.get("AR_BIN", "target/debug/agent-routes")).resolve()
@@ -252,6 +253,36 @@ with tempfile.TemporaryDirectory() as home:
     if os.environ.get("AR_WAYLAND") == "1":
         env["QT_QPA_PLATFORM"] = "wayland"
         del env["QT_QUICK_BACKEND"]
+    # Simulate another process registering and completing a job while the
+    # panel is open. Each commit waits for the UI to observe the last one.
+    def publish(state):
+        run = f"{4:032x}"
+        now = time.time_ns() // 1_000_000
+        with sqlite3.connect(Path(home) / ".state/agent-routes/v2/history.sqlite3") as db:
+            if state == "remove":
+                db.execute("DELETE FROM events WHERE run=?", (run,))
+                db.execute("DELETE FROM jobs WHERE run=?", (run,))
+                db.execute("DELETE FROM runs WHERE id=? OR owner='archive-fixture'", (run,))
+                return
+            if state == "queued":
+                # Exercise a full history window, including insertion and removal.
+                for i in range(5, 201):
+                    older = f"{i:032x}"
+                    db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?)",
+                               (older, "archive-fixture", older, "test",
+                                json.dumps({"run_id": older, "title": f"Older {i}"}), i, None))
+                info = {"run_id": run, "invocation_id": run, "host": "Test",
+                        "title": "New assignment", "phase": "implement"}
+                db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?)",
+                           (run, "local", run, "test", json.dumps(info), now, None))
+                db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?)",
+                           (run, 1, run, state, '{"name":"Live worker"}', now))
+            else:
+                assert state in ("running", "failed")
+                db.execute("UPDATE jobs SET state=?, updated=? WHERE run=?", (state, now, run))
+            db.execute("INSERT INTO events(run,worker,at,body) VALUES(?,1,?,?)",
+                       (run, now, json.dumps({"state": state})))
+
     with subprocess.Popen(
         [panel],
         cwd=os.environ.get("AR_SHOTS", home),
@@ -259,8 +290,21 @@ with tempfile.TemporaryDirectory() as home:
         stderr=subprocess.PIPE,
         text=True,
     ) as proc:
-        _, log = proc.communicate(timeout=25)
+        deadline = time.monotonic() + 25
+        marker = Path(home) / "publish-state"
+        while True:
+            try:
+                _, log = proc.communicate(timeout=0.01)
+                break
+            except subprocess.TimeoutExpired:
+                if time.monotonic() > deadline:
+                    proc.kill()
+                    raise
+                if marker.is_file() and (state := marker.read_text()):
+                    marker.unlink()
+                    publish(state)
         assert not proc.returncode and "qrc:/" not in log, (proc.returncode, log)
+        print(" · ".join(line for line in log.splitlines() if line.startswith("Activity ")))
     saved = json.loads(path.read_text())
     assert saved["timeout_minutes"] == 17
     assert "team" not in saved["routes"] and "test" not in saved["targets"]

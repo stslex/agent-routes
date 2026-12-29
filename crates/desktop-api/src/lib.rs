@@ -287,6 +287,48 @@ fn reply(req: &Value, result: Result<Value>) -> Result<()> {
     Ok(())
 }
 
+/// Opt-in, connection-local activity updates. The first reply (including
+/// after reconnect) contains every row. The order also accounts for removals.
+#[derive(Default)]
+struct ActivityFeed {
+    history: ar_storage::HistoryWatch,
+    previous: Map<Value>,
+    order: Option<Vec<String>>,
+}
+
+impl ActivityFeed {
+    fn read(&mut self) -> Result<Value> {
+        let Some(rows) = self.history.changes(200)? else {
+            return Ok(Value::Null);
+        };
+        let mut next = Map::new();
+        let mut order = Vec::new();
+        let mut updates = Vec::new();
+        let (mut running, mut queued) = (0, 0);
+        for row in ar_insights::activity_rows(rows) {
+            let id = field(&row, "run_id")?.to_owned();
+            if self.previous.get(&id) != Some(&row) {
+                updates.push(row.clone());
+            }
+            for worker in row["workers"].as_array().into_iter().flatten() {
+                match worker["state"].as_str() {
+                    Some("running" | "cancelling") => running += 1,
+                    Some("queued") => queued += 1,
+                    _ => {}
+                }
+            }
+            order.push(id.clone());
+            next.insert(id, row);
+        }
+        if updates.is_empty() && Some(&order) == self.order.as_ref() {
+            return Ok(Value::Null);
+        }
+        self.previous = next;
+        self.order = Some(order);
+        Ok(json!({"order":self.order,"updates":updates,"running":running,"queued":queued}))
+    }
+}
+
 pub async fn serve() -> Result<()> {
     // Keep model reads ordered so a second open can reuse the first result.
     // A cold ACP session must not block saves, cancellation or activity polls.
@@ -297,11 +339,18 @@ pub async fn serve() -> Result<()> {
         }
         Ok::<_, anyhow::Error>(())
     });
+    let mut activity = ActivityFeed::default();
     for line in std::io::stdin().lock().lines() {
         let line = line?;
         ensure!(line.len() < 16 * 1024 * 1024, "request too large");
         let req: Value = serde_json::from_str(&line).unwrap_or_default();
-        if matches!(
+        if req["version"] == 2 && req["action"] == "activity" && req["watch"] == true {
+            let result = activity.read();
+            if result.is_err() {
+                activity = ActivityFeed::default();
+            }
+            reply(&req, result)?;
+        } else if matches!(
             req["action"].as_str(),
             Some("models" | "project_access_preview" | "project_access_grant")
         ) {

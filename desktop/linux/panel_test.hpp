@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <QDBusArgument>
 #include <QDBusVirtualObject>
+#include <QElapsedTimer>
 #include <QInputMethodEvent>
 #include <QQuickItem>
 #include <QSignalSpy>
@@ -103,16 +104,111 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         return field->property("text").toString() == value;
     };
     if (page == 0) {
-        // Simulate an older response and let the next live poll restore the
-        // fixture without navigation, typing or an explicit refresh.
+        const auto initial = qml.newQObject(window).property("runs");
+        qml.globalObject().setProperty("fixtureRuns", initial);
+        const auto first = "history-" + initial.property(0).property("invocation_id").toString();
+        const auto second = "history-" + initial.property(1).property("invocation_id").toString();
+        QPointer<QQuickItem> target = item(second);
+        if (!target || !click(first)) return false;
+        const auto point = target->mapToScene(target->boundingRect().center()).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, point);
         if (!check(R"JS(
-            const rows = JSON.parse(win.lastRuns)
+            const row = JSON.parse(JSON.stringify(win.runs[0]))
+            row.workers[0].progress = {stage:"thinking",at:42}
+            const journal = page.journalRequest
+            win.updateRuns({order:win.runs.map(r=>r.run_id), updates:[row]})
+            return (row.event_cursor == null || page.journalRequest === journal) &&
+                win.runs[1] === fixtureRuns[1]
+        )JS")) return false;
+        QTest::qWait(30);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, point);
+        if (!target || target != item(second)
+            || !check("return page.run.run_id === fixtureRuns[1].run_id && control.currentIndex === 1",
+                      item("activityHistory"))) return false;
+        // A newly active job changes the order between mouse-down and mouse-up.
+        if (!click(first)) return false;
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, point);
+        if (!check(R"JS(
+            const ids = fixtureRuns.map(r=>r.run_id)
+            win.updateRuns({order:[ids[2],ids[0],ids[1]], updates:[]})
+            return true
+        )JS")) return false;
+        QTest::qWait(45);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, point);
+        QTest::qWait(40);
+        if (!target || target != item(second)
+            || !check("return page.run.run_id === fixtureRuns[1].run_id && control.currentIndex === 2",
+                      item("activityHistory"))) return false;
+        // A live commit should beat the one-second fallback even when idle.
+        auto publish = [&](const QString &state, const QString &expected) {
+            QFile signal(QDir::homePath() + "/publish-state");
+            if (!signal.open(QIODevice::WriteOnly) || signal.write(state.toUtf8()) < 0)
+                return false;
+            signal.close();
+            QElapsedTimer latency;
+            latency.start();
+            bool seen = QTest::qWaitFor([&] {
+                auto rows = qml.newQObject(window).property("runs");
+                return rows.property(0).property("state").toString() == expected
+                       && rows.property("length").toInt() == (state == "remove" ? 3 : 200);
+            }, 750);
+            fprintf(stderr, "Activity %s: %lld ms\n", qPrintable(state), (long long)latency.elapsed());
+            return seen;
+        };
+        auto journalHas = [&](int count) {
+            return QTest::qWaitFor([&] {
+                return qml.newQObject(window).property("fixturePage").property("eventCount").toInt() == count;
+            }, 750);
+        };
+        if (!publish("queued", "queued")
+            || !check(R"JS(
+                return page.run.run_id === fixtureRuns[1].run_id && page.live.length === 1 &&
+                    control.currentItem.rowKey === page.invocation
+            )JS", item("activityHistory"))
+            || !click("showLive") || !check("return page.run.state === 'queued'") || !journalHas(1)
+            || !publish("running", "running") || !journalHas(2)
+            || !check("return page.run.state === 'running'")) return false;
+        auto *native = qml.rootContext()->contextProperty("native").value<QObject *>();
+        QSignalSpy idle(native, SIGNAL(reply(QString,QVariant,QString)));
+        QTest::qWait(1100);
+        for (const auto &row : idle) {
+            if (row[0].toString() == "activity" || row[0].toString().startsWith("journal-"))
+                return false;
+        }
+        if (!publish("failed", "failed") || !journalHas(3)
+            || !check("return page.events.map(e => e.data.state).join() === 'failed,running,queued'")
+            || !publish("remove", "completed")
+            || !check("page.selected = ''; win.runs = fixtureRuns; return page.live.length === 0")) return false;
+        // A newer lead must not displace a selected worker's final state.
+        if (!check(R"JS(
+            const rows = JSON.parse(JSON.stringify(fixtureRuns))
+            for (const row of rows.slice(0, 2)) {
+                row.state = row.workers[0].state = "running"
+                row.finished = false
+                row.invocation_id = rows[0].invocation_id
+            }
+            rows[0].workers[0].lead = true
+            win.runs = rows
+            page.selected = rows[2].invocation_id
+            return true
+        )JS")) return false;
+        QTest::qWait(40);
+        if (!click(first) || !check(R"JS(
+            const worker = JSON.parse(JSON.stringify(win.runs[1]))
+            if (page.run.run_id !== worker.run_id) return false
+            worker.state = worker.workers[0].state = "failed"
+            worker.finished = true
+            win.updateRuns({order:win.runs.map(r=>r.run_id), updates:[worker]})
+            return page.eventsRun === worker.run_id && page.run.state === "failed"
+        )JS")) return false;
+        if (!check(R"JS(
+            const rows = JSON.parse(JSON.stringify(fixtureRuns))
             rows[0].state = "running"
             rows[0].finished = false
             rows[0].workers[0].state = "running"
             rows[0].workers[0].progress = {stage:"tool",at:1700000000,used:13,size:128,
                 steps:[{tool:"edit",state:"in_progress"}]}
-            win.updateRuns(rows)
+            win.runs = rows
             page.selected = rows[1].invocation_id
             return page.live.length === 1 && page.run.state === "completed"
         )JS") || !click("showLive") || !check("return page.run.state === 'running'")) return false;
@@ -120,10 +216,8 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
             return control.text.includes(win.t("Edit", "Изменение файлов")) &&
                 control.text.includes("13 / 128")
         )JS", item("agentProgress"))) return false;
-        if (!QTest::qWaitFor([&] {
-            return qml.newQObject(window).property("fixturePage").property("run")
-                .property("state").toString() == "completed";
-        }, 3000) || !check("page.selected = ''; return page.live.length === 0")) return false;
+        if (!check("win.runs = fixtureRuns; page.selected = ''; return page.live.length === 0")) return false;
+        QTest::qWait(40);
         if (!click("agent-1") || !check("return control.text.includes('Verification')", item("agentName")))
             return false;
         if (!check("win.page = 3; return true") || !type("search", "zz-mac")
@@ -153,8 +247,6 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         if (!check(R"JS(
             let runs = win.runs
             if (runs.length < 2) return false
-            win.updateRuns(JSON.parse(JSON.stringify(runs)))
-            if (win.runs !== runs) return false
             page.events = [{time:1700000000000,worker:1,data:{state:"completed",message:"previous"}}]
             page.selected = runs[1].invocation_id
             if (page.events.length || page.eventsRun !== runs[1].run_id) return false
@@ -177,12 +269,12 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         )JS")) return false;
         QTest::qWait(35);
         if (!check("return control.activeStep && control.background.selected", item("runStep-1"))
-            || !check("win.runs = JSON.parse(win.lastRuns); return true")) return false;
+            || !check("win.runs = fixtureRuns; return true")) return false;
         if (!check(R"JS(
             const nodes = [{id:"scope",requires:[]},{id:"code",requires:["scope"]},
                 {id:"tests",requires:["scope"]},{id:"verify",requires:["code","tests"]}]
             const entry = {graph:{nodes:nodes.map(n=>Object.assign(n,{phase:"investigate"}))},layout:{}}
-            const rows = JSON.parse(win.lastRuns)
+            const rows = JSON.parse(JSON.stringify(fixtureRuns))
             win.runs = rows.slice(0,3).map((r,i)=>Object.assign(r, {
                 workflow:"demo",workflow_graph:entry,invocation_id:rows[0].invocation_id,
                 invocation_index:3-i,workflow_call_id:i===1?"earlier":"current",
@@ -216,12 +308,12 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
                 if (control.nodes.length !== 1 || control.nodes[0].id !== "renamed") return false
                 page.selectedRun = ""
                 page.selected = ""
-                win.runs = JSON.parse(win.lastRuns)
+                win.runs = fixtureRuns
                 return true
             )JS", item("activityGraph"))) return false;
         // A live update keeps the chosen worker, but a different run resets it.
         if (!check(R"JS(
-            const rows = JSON.parse(win.lastRuns)
+            const rows = JSON.parse(JSON.stringify(fixtureRuns))
             rows[0].state = "running"
             rows[0].finished = false
             rows[0].workers[0].state = "running"
@@ -258,7 +350,7 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         if (!QTest::qWaitFor([&] { return stopped() > 0; }, 1200)) return false;
         QTest::qWait(60);
         if (stopped() != 1) return false;
-        return check("win.runs = JSON.parse(win.lastRuns); return true");
+        return check("win.runs = fixtureRuns; return true");
     }
     if (page == 4) {
         if (!check(R"JS(

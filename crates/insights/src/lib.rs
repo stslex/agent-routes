@@ -7,7 +7,10 @@ use ar_storage::Db;
 pub use evidence::*;
 use std::path::Path;
 pub fn activity(limit: usize) -> Result<Value> {
-    let rows = ar_storage::history(limit)?;
+    Ok(Value::Array(activity_rows(ar_storage::history(limit)?)))
+}
+
+pub fn activity_rows(rows: Vec<Value>) -> Vec<Value> {
     let mut list = vec![];
     for row in rows {
         let state = if row["decision"].is_string() {
@@ -68,12 +71,15 @@ pub fn activity(limit: usize) -> Result<Value> {
             brief[k] = row[k].clone()
         }
         brief["state"] = state;
+        if let Some(cursor) = row.get("event_cursor") {
+            brief["event_cursor"] = cursor.clone();
+        }
         if brief["invocation_id"].is_null() {
             brief["invocation_id"] = brief["run_id"].clone()
         }
         list.push(brief);
     }
-    Ok(json!(list))
+    list
 }
 fn result_released(run: &Value, worker: &Value) -> bool {
     worker["state"] == "completed" && (run["independent"] != true || run["finished"] == true)

@@ -2,7 +2,9 @@
 use anyhow::{Context, Result, ensure};
 use ar_core::*;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 pub struct Db(Connection);
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 pub fn folder(run: &str) -> Result<PathBuf> {
@@ -92,6 +94,8 @@ impl Db {
                     i + 1,
                     json!({"state":"running","message":"lead in current session"}),
                 )?;
+            } else {
+                Self::event(&tx, run, i + 1, json!({"state":"queued"}))?;
             }
         }
         tx.commit()?;
@@ -136,7 +140,7 @@ impl Db {
         Ok(row)
     }
     pub fn recent(&self, owner: Option<&str>, limit: usize) -> Result<Vec<Value>> {
-        let mut st=self.0.prepare("SELECT id FROM runs WHERE (? IS NULL OR owner=?) ORDER BY EXISTS(SELECT 1 FROM jobs WHERE run=runs.id AND state IN ('queued','running','cancelling')) DESC,created DESC LIMIT ?")?;
+        let mut st=self.0.prepare("SELECT id FROM runs WHERE (? IS NULL OR owner=?) ORDER BY EXISTS(SELECT 1 FROM jobs WHERE run=runs.id AND state IN ('queued','running','cancelling')) DESC,created DESC,rowid DESC LIMIT ?")?;
         let rows = st.query_map(params![owner, owner, limit], |r| r.get::<_, String>(0))?;
         rows.map(|id| self.status(owner, &id?)).collect()
     }
@@ -223,8 +227,18 @@ impl Db {
             tx.commit()?;
             return Ok(json!({"cancelled":count}));
         }
-        let count=self.0.execute("UPDATE jobs SET state=CASE state WHEN 'queued' THEN 'cancelled' ELSE 'cancelling' END,updated=? WHERE run=? AND (? IS NULL OR worker=?) AND state IN ('queued','running')",params![now(),run,n,n])?;
-        Ok(json!({"cancelled":count}))
+        let tx = self.0.unchecked_transaction()?;
+        let changes = tx.prepare(
+            "UPDATE jobs SET state=CASE state WHEN 'queued' THEN 'cancelled' ELSE 'cancelling' END,
+             updated=? WHERE run=? AND (? IS NULL OR worker=?) AND state IN ('queued','running')
+             RETURNING worker,state",
+        )?.query_map(params![now(), run, n, n], |r| Ok((r.get::<_,usize>(0)?, r.get::<_,String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (worker, state) in &changes {
+            Self::event(&tx, run, *worker, json!({"state":state}))?;
+        }
+        tx.commit()?;
+        Ok(json!({"cancelled":changes.len()}))
     }
     pub fn state(&self, run: &str, n: usize) -> Result<String> {
         Ok(self.0.query_row(
@@ -487,7 +501,10 @@ pub fn legacy_status(run: &str) -> Result<Value> {
 pub fn history(limit: usize) -> Result<Vec<Value>> {
     let db = Db::open()?;
     db.reconcile()?;
-    let mut rows = db.recent(None, limit)?;
+    with_archive(db.recent(None, limit)?, limit)
+}
+
+fn with_archive(mut rows: Vec<Value>, limit: usize) -> Result<Vec<Value>> {
     if rows.len() < limit
         && let Ok(entries) = std::fs::read_dir(state().join("runs"))
     {
@@ -514,6 +531,67 @@ pub fn history(limit: usize) -> Result<Vec<Value>> {
         );
     }
     Ok(rows)
+}
+
+/// One reader per panel connection. SQLite data_version values are comparable
+/// only on the same connection. Include local writes made by reconciliation.
+#[derive(Default)]
+pub struct HistoryWatch {
+    reader: Option<(Db, (u64, u64))>,
+    seen: Option<(i64, u64, usize)>,
+    live: bool,
+    archive_check: Option<Instant>,
+}
+
+impl HistoryWatch {
+    pub fn changes(&mut self, limit: usize) -> Result<Option<Vec<Value>>> {
+        let path = state().join("v2/history.sqlite3");
+        let identity = || -> Result<_> {
+            let m = path.symlink_metadata()?;
+            ensure!(m.is_file(), "unsafe database");
+            Ok((m.dev(), m.ino()))
+        };
+        if self
+            .reader
+            .as_ref()
+            .is_none_or(|(_, id)| identity().ok() != Some(*id))
+        {
+            self.reader = Some((Db::open()?, identity()?));
+            self.seen = None;
+        }
+        let (db, _) = self.reader.as_ref().unwrap();
+        let version: i64 = db.0.query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        // A dead supervisor can release its lock without writing to SQLite.
+        // An idle panel with an unchanged database needs no job queries.
+        if self.live || self.seen != Some((version, db.0.total_changes(), limit)) {
+            db.reconcile()?;
+        }
+        let revision = (version, db.0.total_changes(), limit);
+        if self.seen == Some(revision) && self.archive_check.is_none_or(|due| Instant::now() < due)
+        {
+            return Ok(None);
+        }
+        // Sample before reading. A commit during the read will trigger the
+        // next check, never be recorded as already delivered.
+        let tx = db.0.unchecked_transaction()?;
+        let mut rows = db.recent(None, limit)?;
+        {
+            let mut cursor = tx.prepare("SELECT COALESCE(MAX(seq),0) FROM events WHERE run=?")?;
+            for row in &mut rows {
+                let seq: i64 = cursor.query_row([row["run_id"].as_str()], |r| r.get(0))?;
+                row["event_cursor"] = json!(seq);
+            }
+        }
+        tx.commit()?;
+        self.live = rows.iter().any(|row| row["finished"] == false);
+        // Legacy runs live outside SQLite. Only installations with an
+        // archive and space in the visible history need to rescan it.
+        self.archive_check = (rows.len() < limit && state().join("runs").is_dir())
+            .then(|| Instant::now() + Duration::from_secs(30));
+        let rows = with_archive(rows, limit)?;
+        self.seen = Some(revision);
+        Ok(Some(rows))
+    }
 }
 
 #[cfg(test)]
@@ -577,7 +655,8 @@ mod tests {
         assert_eq!(status["workers"][0]["progress"]["at"], 205);
         let tail = db.latest_events("run")?;
         assert_eq!(tail["events"].as_array().unwrap().len(), 6);
-        assert_eq!(tail["events"][0]["data"]["progress"]["at"], 201);
+        assert_eq!(tail["events"][0]["data"]["progress"]["at"], 202);
+        assert_eq!(tail["events"][4]["data"]["state"], "cancelling");
         assert_eq!(tail["events"][5]["data"]["state"], "cancelled");
         Ok(())
     }
@@ -589,6 +668,7 @@ mod tests {
                       BEGIN SELECT RAISE(ABORT, 'event unavailable'); END;";
         db.0.execute_batch(reject)?;
         assert!(db.claim("run", 1).is_err());
+        assert!(db.cancel(None, "run", None).is_err());
         assert_eq!(db.state("run", 1)?, "queued");
         db.0.execute_batch("DROP TRIGGER reject_event")?;
         assert!(db.claim("run", 1)?);
@@ -598,10 +678,11 @@ mod tests {
         db.0.execute_batch("DROP TRIGGER reject_event")?;
         db.finish("run", 1, "completed", "result ready")?;
         let events = db.events("run", 0)?;
-        assert_eq!(events["events"].as_array().unwrap().len(), 2);
-        assert_eq!(events["events"][0]["data"], json!({"state":"running"}));
+        assert_eq!(events["events"].as_array().unwrap().len(), 3);
+        assert_eq!(events["events"][0]["data"], json!({"state":"queued"}));
+        assert_eq!(events["events"][1]["data"], json!({"state":"running"}));
         assert_eq!(
-            events["events"][1]["data"],
+            events["events"][2]["data"],
             json!({"state":"completed","message":"result ready"})
         );
         Ok(())
@@ -617,11 +698,25 @@ mod tests {
         db.finish("run", 1, "failed", "late failure")?;
         assert_eq!(db.state("run", 1)?, "cancelled");
         let events = db.events("run", 0)?;
-        assert_eq!(events["events"].as_array().unwrap().len(), 2);
+        assert_eq!(events["events"].as_array().unwrap().len(), 4);
+        assert_eq!(events["events"][2]["data"]["state"], "cancelling");
         assert_eq!(
-            events["events"][1]["data"],
+            events["events"][3]["data"],
             json!({"state":"cancelled","message":"done"})
         );
+        Ok(())
+    }
+
+    #[test]
+    fn queued_job_cancelled_before_claim_keeps_both_events() -> Result<()> {
+        let mut db = queued()?;
+        assert_eq!(db.cancel(None, "run", None)?["cancelled"], 1);
+        assert_eq!(db.cancel(None, "run", None)?["cancelled"], 0);
+        assert!(!db.claim("run", 1)?);
+        let events = db.events("run", 0)?;
+        assert_eq!(events["events"].as_array().unwrap().len(), 2);
+        assert_eq!(events["events"][0]["data"]["state"], "queued");
+        assert_eq!(events["events"][1]["data"]["state"], "cancelled");
         Ok(())
     }
 }

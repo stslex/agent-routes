@@ -78,14 +78,18 @@ ApplicationWindow {
     property var commands: []
     property var teamPolicies: ({})
     property var runs: []
-    property string lastRuns: "[]"
     function updateRuns(data) {
-        const serialized = JSON.stringify(data);
-        if (serialized !== lastRuns) {
-            lastRuns = serialized;
-            runs = data;
-        } else if (activity.visible && !activity.run.finished)
-            activity.refresh();
+        // A newly connected engine sends a complete first update. Subsequent
+        // updates reuse the objects for every unchanged run.
+        // A pre-watch v2 engine returns a QVariantList, a Qt sequence.
+        if (data.updates === undefined) {
+            runs = Array.from(data);
+            return;
+        }
+        const byId = new Map(runs.map(r => [r.run_id, r]));
+        for (const row of data.updates)
+            byId.set(row.run_id, row);
+        runs = data.order.map(id => byId.get(id));
     }
     property var hosts: []
     property bool migrationPending: false
