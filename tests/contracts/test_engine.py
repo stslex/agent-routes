@@ -4608,6 +4608,7 @@ read -r request
 echo '{"id":2,"result":{"sessionId":"live","configOptions":[{"id":"model","category":"model","currentValue":"offline-test"},{"id":"effort","category":"thought_level","currentValue":"high"},{"id":"mode","category":"mode","currentValue":"accept-edits"}]}}'
 read -r request
 [[ "$request" == *session/prompt* && "$request" == *"local test"* ]]
+[[ "$request" == *"Use only built-in file tools"* ]] || exit 11
 echo '{"method":"session/update","params":{"sessionId":"live","update":{"sessionUpdate":"agent_thought_chunk","content":{"text":"PRIVATE"}}}}'
 echo '{"method":"session/update","params":{"sessionId":"live","update":{"sessionUpdate":"tool_call","kind":"edit","toolCallId":"PRIVATE","title":"PRIVATE"}}}'
 echo '{"method":"session/update","params":{"sessionId":"live","update":{"sessionUpdate":"usage_update","used":13,"size":128}}}'

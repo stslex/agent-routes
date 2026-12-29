@@ -80,7 +80,7 @@ async fn perform(
             "\nThe lead already selected reasoning effort: {level}."
         ));
     }
-    if cfg!(target_os = "macos") && t.kind == "agy" {
+    if cfg!(any(target_os = "linux", target_os = "macos")) && t.kind == "agy" {
         // The noninteractive client can end a turn without a report after
         // trying to launch its terminal in the worker sandbox.
         prompt.push_str("\nUse only built-in file tools. Do not launch a terminal or run shell commands, builds or tests. The lead will run checks.");
