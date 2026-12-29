@@ -7,7 +7,7 @@ use std::{
     collections::BTreeSet,
     ffi::CString,
     fs::{self, File},
-    io::{BufReader, Read, Write},
+    io::{BufReader, BufWriter, Read, Seek, Write},
     os::fd::{AsRawFd, FromRawFd},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -351,7 +351,13 @@ fn source_names(p: &Path, checkout: Option<&Checkout>) -> Result<Vec<u8>> {
     options.extend(args);
     git(p, &options)
 }
-fn scan(p: &Path, paths: &[String], candidates: Option<Vec<u8>>) -> Result<Tree> {
+#[derive(Default)]
+struct Scan {
+    files: Tree,
+    oversized: Vec<String>,
+}
+
+fn scan(p: &Path, paths: &[String], candidates: Option<Vec<u8>>) -> Result<Scan> {
     let dir = File::open(p)?;
     let mut names = BTreeSet::new();
     let strict = candidates.is_none();
@@ -368,7 +374,7 @@ fn scan(p: &Path, paths: &[String], candidates: Option<Vec<u8>>) -> Result<Tree>
     } else {
         walk(p, Path::new(""), &mut names)?
     }
-    let mut tree = Map::new();
+    let mut result = Scan::default();
     for name in names {
         if !paths.is_empty() && !paths.iter().any(|s| Path::new(&name).starts_with(s)) {
             continue;
@@ -376,15 +382,126 @@ fn scan(p: &Path, paths: &[String], candidates: Option<Vec<u8>>) -> Result<Tree>
         let Ok(m) = p.join(&name).symlink_metadata() else {
             continue;
         };
-        if !strict && (!m.is_file() || m.nlink() != 1 || m.len() > LIMIT) {
+        if !strict && (!m.is_file() || m.nlink() != 1) {
+            continue;
+        }
+        if !strict && m.len() > LIMIT {
+            result.oversized.push(name);
             continue;
         }
         let data = bytes(&dir, &name)?;
-        tree.insert(name, data);
+        result.files.insert(name, data);
     }
-    Ok(tree)
+    Ok(result)
 }
-fn write(dest: &Path, t: &Tree) -> Result<()> {
+
+fn lfs_paths<'a>(p: &Path, repo: &Checkout, tree: &'a Tree) -> Result<BTreeSet<&'a str>> {
+    let mut lfs = BTreeSet::new();
+    if tree.is_empty() {
+        return Ok(lfs);
+    }
+    // File-backed stdin lets Git consume the whole batch without two pipes
+    // blocking each other, and keeps paths relative to the selected folder.
+    let mut input = tempfile::tempfile()?;
+    {
+        let mut paths = BufWriter::new(&mut input);
+        for name in tree.keys() {
+            paths.write_all(name.as_bytes())?;
+            paths.write_all(b"\0")?;
+        }
+        paths.flush()?;
+    }
+    input.rewind()?;
+    let out = git_command(p, Some(repo))
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .args([
+            "-c",
+            "core.attributesFile=/dev/null",
+            "check-attr",
+            "-z",
+            "--stdin",
+            "filter",
+        ])
+        .stdin(input)
+        .output()?;
+    ensure!(out.status.success(), "git check-attr failed");
+    let mut fields = out
+        .stdout
+        .strip_suffix(b"\0")
+        .context("unterminated git attribute output")?
+        .split(|&b| b == 0);
+    for name in tree.keys() {
+        ensure!(
+            fields.next() == Some(name.as_bytes()) && fields.next() == Some(&b"filter"[..]),
+            "unexpected git attribute output"
+        );
+        if fields.next().context("missing git attribute value")? == b"lfs" {
+            lfs.insert(name.as_str());
+        }
+    }
+    ensure!(fields.next().is_none(), "unexpected git attribute output");
+    Ok(lfs)
+}
+
+const LFS_VERSION: &str = "version https://git-lfs.github.com/spec/v1";
+
+fn is_lfs_pointer(data: &[u8]) -> bool {
+    if data.len() >= 1024 {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(data) else {
+        return false;
+    };
+    let mut lines = text.lines();
+    if !matches!(
+        lines.next(),
+        Some(LFS_VERSION | "version https://hawser.github.com/spec/v1")
+    ) {
+        return false;
+    }
+    let sha256 = |value: &str| {
+        value.strip_prefix("sha256:").is_some_and(|oid| {
+            oid.len() == 64
+                && oid
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    };
+    let mut priorities = [false; 10];
+    while let Some(line) = lines.next() {
+        if let Some(oid) = line.strip_prefix("oid ") {
+            return sha256(oid)
+                && lines
+                    .next()
+                    .and_then(|line| line.strip_prefix("size "))
+                    .is_some_and(|size| {
+                        size.bytes().all(|b| b.is_ascii_digit()) && size.parse::<i64>().is_ok()
+                    })
+                && lines.next().is_none();
+        }
+        // Preserve pointers with Git LFS extension records too.
+        let Some((priority, name, oid)) = line
+            .strip_prefix("ext-")
+            .and_then(|line| line.split_once(' '))
+            .and_then(|(key, oid)| key.split_once('-').map(|(n, name)| (n, name, oid)))
+        else {
+            return false;
+        };
+        let &[digit @ b'0'..=b'9'] = priority.as_bytes() else {
+            return false;
+        };
+        if std::mem::replace(&mut priorities[(digit - b'0') as usize], true)
+            || !name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            || !sha256(oid)
+        {
+            return false;
+        }
+    }
+    false
+}
+
+fn write(dest: &Path, t: &Tree, lfs: &BTreeSet<&str>) -> Result<()> {
     private(dest)?;
     for (name, (exec, data)) in t {
         let p = dest.join(name);
@@ -397,7 +514,16 @@ fn write(dest: &Path, t: &Tree) -> Result<()> {
             .create_new(true)
             .mode(0o600)
             .open(&p)?;
-        file.write_all(data)?;
+        if lfs.contains(name.as_str()) && !data.is_empty() && !is_lfs_pointer(data) {
+            write!(
+                file,
+                "{LFS_VERSION}\noid sha256:{}\nsize {}\n",
+                hash(data),
+                data.len()
+            )?;
+        } else {
+            file.write_all(data)?;
+        }
         if *exec {
             file.set_permissions(fs::Permissions::from_mode(0o700))?;
         }
@@ -411,32 +537,49 @@ fn digest_tree(t: &Tree) -> String {
             .collect::<Vec<_>>(),
     )
 }
-fn patch(before: &Tree, after: &Tree) -> Result<String> {
+fn patch(before: &Tree, after: &Tree, lfs: &BTreeSet<&str>) -> Result<String> {
     let tmp = tempfile::tempdir()?;
     let p = tmp.path();
     git(p, &["init", "--quiet", "--template="])?;
     // The disposable index must preserve the staged bytes even if a project
-    // specifies text conversion. Force binary diffs for non-UTF-8 on either side.
+    // specifies text conversion. Force binary diffs for non-UTF-8 in the
+    // comparison, and show LFS pointers as text even if the path unsets diff.
     let mut attributes = String::from("* -text -ident -filter -working-tree-encoding\n");
     let binary = before
         .iter()
-        .chain(after)
-        .filter_map(|(name, (_, bytes))| std::str::from_utf8(bytes).is_err().then_some(name))
+        .chain(
+            after
+                .iter()
+                .filter(|(name, _)| !lfs.contains(name.as_str())),
+        )
+        .filter_map(|(name, (_, bytes))| {
+            std::str::from_utf8(bytes).is_err().then_some(name.as_str())
+        })
         .collect::<BTreeSet<_>>();
-    for name in binary {
-        // A leading slash anchors the pattern. Quote spaces and escape Git's
-        // character classes so a route such as [id] only matches itself.
-        let literal = name.replace('[', "\\[").replace(']', "\\]");
-        attributes.push_str(&format!("{} -diff\n", json!(format!("/{literal}"))));
+    for (name, attr) in binary
+        .iter()
+        .map(|&name| (name, "-diff"))
+        .chain(lfs.difference(&binary).map(|&name| (name, "diff")))
+    {
+        // Anchor the pattern and quote literal path characters for Git.
+        let mut literal = String::from("/");
+        for c in name.chars() {
+            if matches!(c, '\\' | '*' | '?' | '[' | ']') {
+                literal.push('\\');
+            }
+            literal.push(c);
+        }
+        attributes.push_str(&format!("{} {attr}\n", json!(literal)));
     }
     fs::create_dir_all(p.join(".git/info"))?;
     fs::write(p.join(".git/info/attributes"), attributes)?;
-    write(p, before)?;
+    // Only normalize the working side. The selected base is already a Git tree.
+    write(p, before, &BTreeSet::new())?;
     git(p, &["add", "-f", "--all"])?;
     let first = String::from_utf8(git(p, &["write-tree"])?)?;
     // Also remove emptied directories so a file can take a former directory's name.
     git(p, &["rm", "-rfq", "--ignore-unmatch", "--", "."])?;
-    write(p, after)?;
+    write(p, after, lfs)?;
     git(p, &["add", "-f", "--all"])?;
     Ok(String::from_utf8(git(
         p,
@@ -565,19 +708,34 @@ pub fn snapshot_into(
     );
     let inspect = full || diff || !files.is_empty();
     let repo = if inspect { Checkout::find(&p)? } else { None };
-    let mut t = if inspect {
+    let Scan {
+        files: mut t,
+        oversized,
+    } = if inspect {
         scan(&p, files, Some(source_names(&p, repo.as_ref())?))?
     } else {
-        Map::new()
+        Scan::default()
     };
     let mut delta = String::new();
     let mut all_added = false;
     if diff {
-        let old = baseline(&p, base, files, repo.as_ref())?;
+        let mut old = baseline(&p, base, files, repo.as_ref())?;
+        // The small pointer fits even when its hydrated file does not. Use
+        // the original scan so a real deletion still appears in the diff.
+        for name in oversized {
+            if old.get(&name).is_some_and(|(_, data)| is_lfs_pointer(data)) {
+                old.remove(&name);
+            }
+        }
         // With no baseline (including an unborn HEAD) the patch itself can
         // contain every source file, even when no file copies are requested.
         all_added = files.is_empty() && !t.is_empty() && old.is_empty();
-        delta = patch(&old, &t)?;
+        let lfs = if let Some(repo) = &repo {
+            lfs_paths(&p, repo, &t)?
+        } else {
+            BTreeSet::new()
+        };
+        delta = patch(&old, &t, &lfs)?;
         if !full && files.is_empty() {
             t.clear()
         }
@@ -590,21 +748,27 @@ pub fn snapshot_into(
     }
     physical(r)?;
     for folder in destinations {
-        write(folder, &t)?;
-        ensure!(scan(folder, &[], None)? == t, "copy differs from preview");
+        write(folder, &t, &BTreeSet::new())?;
+        ensure!(
+            scan(folder, &[], None)?.files == t,
+            "copy differs from preview"
+        );
         if diff {
             atomic(&folder.join(".agent-routes.diff"), delta.as_bytes())?
         }
     }
     let mut info = json!({"digest":digest_tree(&t),"files":t.len(),"diff":hash(&delta),"diff_bytes":delta.len()});
+    if full || !files.is_empty() {
+        info["filtered"] = json!(true);
+    }
     if all_added {
         info["diff_includes_all_files"] = json!(true);
     }
     Ok(info)
 }
 pub fn finish(source: &Path, work: &Path, allowed: &[String]) -> Result<Value> {
-    let before = scan(source, &[], None)?;
-    let after = scan(work, &[], None)?;
+    let before = scan(source, &[], None)?.files;
+    let after = scan(work, &[], None)?.files;
     let paths = before
         .keys()
         .chain(after.keys())
@@ -620,7 +784,7 @@ pub fn finish(source: &Path, work: &Path, allowed: &[String]) -> Result<Value> {
         .iter()
         .map(|k| ((*k).clone(), after.get(*k).map(|(m, b)| (*m, hash(b)))))
         .collect();
-    Ok(json!({"patch":patch(&before,&after)?,"files":paths,"postimage":proof}))
+    Ok(json!({"patch":patch(&before,&after,&BTreeSet::new())?,"files":paths,"postimage":proof}))
 }
 pub fn verify(r: &Value, proof: &Value) -> Result<()> {
     let path = physical(r)?;

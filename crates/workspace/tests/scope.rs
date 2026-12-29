@@ -337,3 +337,174 @@ fn patch_scope_and_postimage_are_separate_from_reads() {
     fs::write(a.join("one"), "result").unwrap();
     verify(&scope, &patch["postimage"]).unwrap();
 }
+
+fn lfs_pointer(bytes: &[u8]) -> String {
+    format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize {}\n",
+        ar_core::hash(bytes),
+        bytes.len()
+    )
+}
+
+fn git_no_lfs(p: &Path, args: &[&str]) {
+    let mut cmd = vec![
+        "-c",
+        "filter.lfs.process=",
+        "-c",
+        "filter.lfs.clean=",
+        "-c",
+        "filter.lfs.smudge=",
+        "-c",
+        "filter.lfs.required=false",
+    ];
+    cmd.extend_from_slice(args);
+    git(p, &cmd);
+}
+
+fn lfs_repo(files: &[(&str, &[u8])]) -> (tempfile::TempDir, std::path::PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    fs::write(
+        repo.join(".gitattributes"),
+        "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+    )
+    .unwrap();
+    for (name, content) in files {
+        fs::write(repo.join(name), content).unwrap();
+    }
+    git(&repo, &["init", "--quiet"]);
+    git_no_lfs(&repo, &["add", "."]);
+    git_no_lfs(&repo, &["commit", "--quiet", "-m", "fixture"]);
+    (tmp, repo)
+}
+
+fn lfs_snapshot(repo: &Path, stage: &Path, files: usize) -> String {
+    let scope = root(repo).unwrap();
+    let preview = snapshot(&scope, &[], true, true, "HEAD", None).unwrap();
+    let staged = snapshot(&scope, &[], true, true, "HEAD", Some(stage)).unwrap();
+    assert_eq!(preview, staged);
+    assert_eq!(staged["files"], files);
+    assert_eq!(staged["filtered"], true);
+    fs::read_to_string(stage.join(".agent-routes.diff")).unwrap()
+}
+
+#[test]
+fn snapshot_lfs_hydrated_diff_and_preview_metadata() {
+    let original = b"hydrated-alpha-1";
+    let modified = b"hydrated-bravo-2";
+    let old_hash = ar_core::hash(original);
+    let new_hash = ar_core::hash(modified);
+    let base_ptr = lfs_pointer(original);
+    let (tmp, repo) = lfs_repo(&[("asset.bin", base_ptr.as_bytes())]);
+
+    fs::write(repo.join("asset.bin"), original).unwrap();
+    let stage_match = tmp.path().join("stage-match");
+    let diff = lfs_snapshot(&repo, &stage_match, 2);
+    assert!(diff.is_empty(), "{diff}");
+    assert_eq!(fs::read(stage_match.join("asset.bin")).unwrap(), original);
+
+    fs::write(repo.join("asset.bin"), modified).unwrap();
+    let stage_changed = tmp.path().join("stage-changed");
+    let diff = lfs_snapshot(&repo, &stage_changed, 2);
+    assert!(
+        diff.contains(&format!("-oid sha256:{old_hash}"))
+            && diff.contains(&format!("+oid sha256:{new_hash}")),
+        "{diff}"
+    );
+    assert!(!diff.contains("hydrated-alpha-1") && !diff.contains("hydrated-bravo-2"));
+    assert_eq!(fs::read(stage_changed.join("asset.bin")).unwrap(), modified);
+}
+
+#[test]
+fn snapshot_lfs_existing_pointer_and_unmarked_file() {
+    let old_bytes = b"existing-alpha-1";
+    let new_bytes = b"existing-bravo-2";
+    let old_ptr = lfs_pointer(old_bytes);
+    let new_ptr = lfs_pointer(new_bytes);
+    let old_hash = ar_core::hash(old_bytes);
+    let new_hash = ar_core::hash(new_bytes);
+    let ext_ptr = format!(
+        concat!(
+            "version https://git-lfs.github.com/spec/v1\n",
+            "ext-0-Encrypt sha256:{}\n",
+            "oid sha256:{}\n",
+            "size {}\n",
+        ),
+        ar_core::hash(b"ext-meta"),
+        old_hash,
+        old_bytes.len()
+    );
+    let (tmp, repo) = lfs_repo(&[
+        ("pointer.bin", old_ptr.as_bytes()),
+        ("ext.bin", ext_ptr.as_bytes()),
+        ("plain.txt", b"plain-old\n"),
+    ]);
+
+    let stage_same = tmp.path().join("stage-same");
+    let diff = lfs_snapshot(&repo, &stage_same, 4);
+    assert!(diff.is_empty(), "{diff}");
+    assert_eq!(
+        fs::read_to_string(stage_same.join("pointer.bin")).unwrap(),
+        old_ptr
+    );
+    assert_eq!(
+        fs::read_to_string(stage_same.join("ext.bin")).unwrap(),
+        ext_ptr
+    );
+
+    fs::write(repo.join("pointer.bin"), &new_ptr).unwrap();
+    fs::write(repo.join("plain.txt"), "plain-new\n").unwrap();
+    let stage_changed = tmp.path().join("stage-changed");
+    let diff = lfs_snapshot(&repo, &stage_changed, 4);
+    assert!(
+        diff.contains(&format!("-oid sha256:{old_hash}"))
+            && diff.contains(&format!("+oid sha256:{new_hash}")),
+        "{diff}"
+    );
+    assert!(
+        diff.contains("a/plain.txt") && diff.contains("-plain-old") && diff.contains("+plain-new"),
+        "{diff}"
+    );
+    assert!(!diff.contains("ext.bin"), "{diff}");
+    assert_eq!(
+        fs::read_to_string(stage_changed.join("pointer.bin")).unwrap(),
+        new_ptr
+    );
+    assert_eq!(
+        fs::read_to_string(stage_changed.join("ext.bin")).unwrap(),
+        ext_ptr
+    );
+    assert_eq!(
+        fs::read_to_string(stage_changed.join("plain.txt")).unwrap(),
+        "plain-new\n"
+    );
+}
+
+#[test]
+fn snapshot_lfs_sparse_file_excluded_until_deleted() {
+    let base_bytes = b"big-asset-base";
+    let base_ptr = lfs_pointer(base_bytes);
+    let base_hash = ar_core::hash(base_bytes);
+    let (tmp, repo) = lfs_repo(&[("big.bin", base_ptr.as_bytes())]);
+
+    fs::File::create(repo.join("big.bin"))
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    let stage_excluded = tmp.path().join("stage-excluded");
+    let diff = lfs_snapshot(&repo, &stage_excluded, 1);
+    assert!(!stage_excluded.join("big.bin").exists());
+    assert!(diff.is_empty(), "{diff}");
+
+    fs::remove_file(repo.join("big.bin")).unwrap();
+    let stage_deleted = tmp.path().join("stage-deleted");
+    let diff = lfs_snapshot(&repo, &stage_deleted, 1);
+    assert!(!stage_deleted.join("big.bin").exists());
+    assert!(
+        diff.contains("deleted file mode")
+            && diff.contains("a/big.bin")
+            && diff.contains(&format!("-oid sha256:{base_hash}")),
+        "{diff}"
+    );
+}

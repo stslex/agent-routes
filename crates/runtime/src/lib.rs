@@ -1306,6 +1306,11 @@ impl Invocation {
         if !permissions.is_empty() {
             info["project_access"] = json!(permissions);
         }
+        if q.full_snapshot && snapshot["filtered"] == true {
+            info["snapshot_notice"] = json!(
+                "The filtered project snapshot includes all eligible files. They may still contain sensitive data."
+            );
+        }
         if !q.assignments.is_empty()
             && snapshot["files"] == 0
             && snapshot["diff_bytes"] == 0

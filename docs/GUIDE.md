@@ -67,7 +67,13 @@ For a workflow include `workflow` and `step`. Preview each ready step independen
 
 For project-wide review or planning, set both `full_snapshot: true` and `diff: true` in the preview and omit `files`. Workers can explore the filtered project and read `.agent-routes.diff` against the requested base (default `HEAD`). **Require project and full diff** in a workflow step's Files section sets `project_with_diff`. It requires this explicit selection for delegated runs and cannot be combined with a read-path list. Review and investigation are read-only. Check that sharing this scope with the selected provider is authorized before starting. The preview computes local hashes and counts. Starting the worker makes that material available to it.
 
+When you select files or the full project, the preview reports `snapshot.filtered: true`. For the full project, `snapshot_notice` reminds you that the filtered files may still contain sensitive data.
+
 For Git snapshots, use a self-contained checkout owned by the account running Agent Routes. The same account must own the `.git` file or directory and any linked worktree's Git and common directories. A `safe.directory` exception does not override this check.
+
+For paths marked `filter=lfs`, the snapshot diff compares Git LFS pointers by SHA-256 and size. Agent Routes uses local Git attributes and file contents without running Git LFS, invoking filters or downloading objects. Existing pointers and empty files stay unchanged. Workers still receive the original bytes of selected files that pass the filters. File digests and implementation patches also use those bytes.
+
+If a file exceeds the 16 MiB limit, the snapshot excludes it and the diff omits its matching path when the base contains an LFS pointer. Deleting the file still produces a deletion in the diff.
 
 For project permissions, snapshots and diffs, Agent Routes looks for the nearest checkout. It skips an empty `.git` directory owned by the current user without changing it. Invalid Git metadata, symlinks and unreadable directories stop discovery. A nested checkout has its own root.
 
