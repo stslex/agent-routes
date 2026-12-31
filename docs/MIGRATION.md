@@ -17,9 +17,25 @@ The preview also detects a standalone `workflows-v1.json` without `config.json`.
 
 `$workflow-review` becomes `$review` when available. A command conflict retains the prefixed ID, with a unique disambiguator if needed. The notices list shows changed names and edited files. Edited command files are preserved. Inspect them before use because their instructions may still refer to the 0.x server.
 
+### Keeping route identities across v2 updates
+
+When updating from 1.0.86, let work finish, close old panels and reconnect older MCP servers once before editing permissions. Subsequent [live MCP updates](GUIDE.md#updating-a-running-connection) keep the connection open and run a full sync when idle. Back up `config.json` and `route-keys-v2.json` together. The second file keeps route IDs stable while leaving the catalog readable by 1.0.75.
+
+After a roster change, deletion or integration rename, saved rules may require the updated reader. In that case 1.0.86 loses access to the entire permissions file. Updating restores access to valid rules. Creating a route from an old draft gives it a new identity. Only restoring the original route from the archive reactivates its rules.
+
+When you delete an integration, its model and integration rules stay with that archive entry, even if the command is still active. Reusing the name does not reactivate those rules. Restore the original integration to recover them.
+
+If 1.0.86 renamed an integration and left a rule pointing to a missing name, the updated server suspends saved access for the affected command and project. Automatic sync records the unresolved rule. Edit the unavailable rule and select the intended integration before reusing the old name.
+
+If a route renamed in 1.0.86 would share another route's ID, the updated server keeps the original owner's ID and assigns the renamed route a separate one. Review and rebind its unavailable rules before using it.
+
+If different versions already saved rules under conflicting IDs, the updated server blocks saved access for that route even after a restart. In **Settings → Project access**, edit the unavailable rules and select the intended command again. Check model and integration restrictions before revoking any rule, since a broader team permission may remain.
+
 ## Rollback
 
 Close v2 clients and stop workers first. `agent-routes migrate --restore` checks managed command files against the migration manifest. It refuses to overwrite a subsequently edited command, saves the current catalog as `backup-v2.json` and restores the original catalog and migrated files. The manifest lives at `$XDG_CONFIG_HOME/agent-routes/backup-v1/manifest.json`, with `~/.config` as the default configuration home. Later additions and host registrations are outside that initial manifest. Restore your previous client launcher when switching binaries. Keep backups private.
+
+Rollback also saves existing route IDs in `backup-v2-route-keys.json` and moves saved project permissions to a private `backup-v2-permissions-<id>.json` file. A fresh migration also sets aside any v2 permissions left by an older rollback. Review the new catalog and grant project access again, even if the command names are unchanged.
 
 After rollback, close or reload any old editors. A save from a stale v2 session fails even if the converted catalog has the same content. If an interrupted migration encounters a file matching neither the saved original nor the intended replacement, recovery stops before overwriting manual changes. Preserve that file and reconcile it against the backup before retrying.
 

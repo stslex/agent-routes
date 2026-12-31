@@ -5,6 +5,10 @@ import SlexUi
 import Testing
 @testable import AgentRoutes
 
+@MainActor private final class RenderedWorkspace {
+    var value = ""
+}
+
 extension PanelWindowTests {
     @MainActor private func descendants<T: NSView>(_ view: NSView, _: T.Type) -> [T] {
         let nested = view.subviews.flatMap { descendants($0, T.self) }
@@ -16,11 +20,29 @@ extension PanelWindowTests {
         _ = NSApplication.shared
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency else { return }
         let panel = Panel()
-        let rows = DemoFixtures.liveRows(frame: 0, russian: true)
         #if !AGENT_ROUTES_DEMO
+        var rows = DemoFixtures.liveRows(frame: 0, russian: true)
+        for index in rows.indices {
+            rows[index]["workspace"] = .string("/tmp/workspace-step-\(index)")
+        }
         panel.rows = rows
+        let firstGroup = try #require(Activity.groups(rows, lead: "", status: "", query: "").first)
+        let orderedSteps = Doc.orderedSteps(firstGroup)
+        let firstPath = try #require(orderedSteps.first?["workspace"].str)
+        let lastPath = try #require(orderedSteps.last?["workspace"].str)
+        try #require(firstPath != lastPath)
+        let firstWorkspace: String? = firstPath
+        let lastWorkspace: String? = lastPath
+        #else
+        let rows = DemoFixtures.liveRows(frame: 0, russian: true)
+        let firstWorkspace: String? = nil
+        let lastWorkspace: String? = nil
         #endif
-        let host = NSHostingView(rootView: Activity().environment(panel).slexTheme())
+        let renderedWorkspace = RenderedWorkspace()
+        let host = NSHostingView(rootView: Activity().environment(panel).slexTheme()
+            .onPreferenceChange(ActivityWorkspaceKey.self) { value in
+                MainActor.assumeIsolated { renderedWorkspace.value = value }
+            })
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1020, height: 750),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -51,8 +73,11 @@ extension PanelWindowTests {
         let initial = frame(lead)
         let last = frame(highlight).midX
         let first = strip.minX + 32
+        if let lastWorkspace {
+            #expect(renderedWorkspace.value == lastWorkspace)
+        }
 
-        func select(_ x: CGFloat) async throws {
+        func select(_ x: CGFloat, workspace expected: String? = nil) async throws {
             let point = host.convert(NSPoint(x: x, y: strip.midY), to: nil)
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
@@ -64,12 +89,15 @@ extension PanelWindowTests {
             #expect(highlights() == [highlight])
             #expect(leads() == [lead])
             #expect(frame(lead) == initial)
+            if let expected {
+                #expect(renderedWorkspace.value == expected)
+            }
         }
 
         // Interrupt the transition, then reorder the list while inspecting an earlier step.
-        try await select(first)
-        try await select(last)
-        try await select(first)
+        try await select(first, workspace: firstWorkspace)
+        try await select(last, workspace: lastWorkspace)
+        try await select(first, workspace: firstWorkspace)
         var other = rows[0]
         other["run_id"] = .string("other-run")
         other["invocation_id"] = .string("other-invocation")
@@ -79,6 +107,42 @@ extension PanelWindowTests {
         #expect(frame(highlight).minX < first && frame(highlight).maxX > first)
         #expect(leads() == [lead])
         #expect(frame(lead) == initial)
+        if let firstWorkspace {
+            #expect(renderedWorkspace.value == firstWorkspace)
+        }
+    }
+
+    @MainActor @Test func selectingActivityStepShowsSelectedWorkspace() throws {
+        let template = try #require(DemoFixtures.liveRows(frame: 0, russian: true).first)
+        var beta = template
+        beta["run_id"] = .string("ws-beta")
+        beta["invocation_id"] = .string("ws-inv")
+        beta["invocation_index"] = .number(2)
+        beta["step"] = .string("step-beta-check")
+        beta["workspace"] = .string("/tmp/workspace-beta")
+        beta["workers"] = .array([])
+        var alpha = beta
+        alpha["run_id"] = .string("ws-alpha")
+        alpha["invocation_index"] = .number(1)
+        alpha["step"] = .string("step-alpha-check")
+        alpha["workspace"] = .string("/tmp/workspace-alpha")
+
+        let group = try #require(Activity.groups([beta, alpha], lead: "", status: "", query: "").first)
+        let initial = ActivitySelection(group: group, selectedRun: nil)
+        #expect(initial.run.runID == "ws-beta")
+        #expect(initial.workspace == "/tmp/workspace-beta")
+
+        let alphaSelection = ActivitySelection(group: group, selectedRun: "ws-alpha")
+        #expect(alphaSelection.run.runID == "ws-alpha")
+        #expect(alphaSelection.workspace == "/tmp/workspace-alpha")
+
+        let betaSelection = ActivitySelection(group: group, selectedRun: "ws-beta")
+        #expect(betaSelection.run.runID == "ws-beta")
+        #expect(betaSelection.workspace == "/tmp/workspace-beta")
+
+        let fallback = ActivitySelection(group: group, selectedRun: "missing-run")
+        #expect(fallback.run.runID == "ws-beta")
+        #expect(fallback.workspace == "/tmp/workspace-beta")
     }
 
     @MainActor @Test func routeRowsAndWorkflowInspectorRespondToPointerClicks() async throws {

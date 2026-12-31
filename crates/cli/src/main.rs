@@ -31,6 +31,8 @@ enum Action {
         #[arg(long)]
         lead_model: Option<String>,
     },
+    #[command(name = "_mcp-handoff", hide = true)]
+    McpHandoff,
     #[command(name = "_panel", hide = true)]
     PanelPipe,
     #[cfg(target_os = "macos")]
@@ -129,6 +131,7 @@ fn panel(tray: bool, routes: bool) -> Result<()> {
 async fn main() -> Result<()> {
     let value = match Args::parse().action {
         Action::Mcp { host, lead_model } => return ar_mcp::serve(host, lead_model).await,
+        Action::McpHandoff => return ar_mcp::handoff().await,
         Action::PanelPipe => return ar_desktop_api::serve().await,
         #[cfg(target_os = "macos")]
         Action::Snapshot { paths } => {

@@ -720,12 +720,10 @@ pub fn snapshot_into(
     let mut all_added = false;
     if diff {
         let mut old = baseline(&p, base, files, repo.as_ref())?;
-        // The small pointer fits even when its hydrated file does not. Use
-        // the original scan so a real deletion still appears in the diff.
+        // Omit oversized regular files (including hydrated LFS files) from both
+        // sides of the diff. Real deletions are absent from `oversized`.
         for name in oversized {
-            if old.get(&name).is_some_and(|(_, data)| is_lfs_pointer(data)) {
-                old.remove(&name);
-            }
+            old.remove(&name);
         }
         // With no baseline (including an unborn HEAD) the patch itself can
         // contain every source file, even when no file copies are requested.

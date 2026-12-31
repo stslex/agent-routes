@@ -89,6 +89,61 @@ pub fn config() -> PathBuf {
 pub fn state() -> PathBuf {
     xdg("XDG_STATE_HOME", ".local/state")
 }
+
+/// Keep the launcher's stable path across an app bundle swap or Nix profile
+/// switch. Never discover an executable from a catalog or another process.
+pub struct Installation {
+    pub launcher: PathBuf,
+    pub generation: String,
+}
+
+impl Installation {
+    pub fn current() -> Result<Self> {
+        let exe = env::current_exe()?.canonicalize()?;
+        let wrapper = exe.file_name().is_some_and(|s| s == "agent-routes-engine");
+        let expected = if wrapper {
+            exe.with_file_name("agent-routes")
+        } else {
+            exe.clone()
+        };
+        let candidate = if wrapper {
+            env::var_os("AGENT_ROUTES_BIN")
+        } else {
+            env::args_os().next()
+        }
+        .map(PathBuf::from);
+        let matches =
+            |p: &PathBuf| p.is_absolute() && p.canonicalize().is_ok_and(|path| path == expected);
+        let launcher = match candidate {
+            Some(p) if matches(&p) => p,
+            Some(p) if !wrapper && p.components().count() == 1 => {
+                env::split_paths(&env::var_os("PATH").unwrap_or_default())
+                    .map(|dir| dir.join(&p))
+                    .find(matches)
+                    .unwrap_or(exe)
+            }
+            _ => exe,
+        };
+        Ok(Self {
+            generation: Self::identity(&launcher)?,
+            launcher,
+        })
+    }
+
+    pub fn identity(path: &Path) -> Result<String> {
+        use std::os::unix::fs::MetadataExt;
+        let info = fs::metadata(path)?;
+        ensure!(info.is_file() && info.mode() & 0o111 != 0, "invalid engine");
+        Ok(digest((
+            info.dev(),
+            info.ino(),
+            info.len(),
+            info.mtime(),
+            info.mtime_nsec(),
+        )))
+    }
+}
+
 pub fn private(dir: &Path) -> Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
@@ -233,13 +288,14 @@ pub struct Route {
 }
 impl Route {
     pub fn identity(&self) -> String {
-        // Existing catalogs have globally unique participant IDs but no
-        // route keys. Derive a repeatable key until the first desktop edit.
-        self.key.clone().unwrap_or_else(|| {
-            let mut ids: Vec<_> = self.participants.iter().map(|p| p.id.0.as_str()).collect();
-            ids.sort_unstable();
-            stable(&format!("route/{}", ids.join("/")))
-        })
+        self.key.clone().unwrap_or_else(|| self.roster_identity())
+    }
+
+    /// The identity seen by readers of a keyless v2 route.
+    pub fn roster_identity(&self) -> String {
+        let mut ids: Vec<_> = self.participants.iter().map(|p| p.id.0.as_str()).collect();
+        ids.sort_unstable();
+        stable(&format!("route/{}", ids.join("/")))
     }
 }
 fn yes() -> bool {

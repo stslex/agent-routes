@@ -144,6 +144,15 @@ extension Panel {
 }
 #endif
 
+struct ActivitySelection {
+    let run: Doc
+    var workspace: String { run["workspace"].str }
+
+    init(group: [Doc], selectedRun: String?) {
+        run = group.first(where: { $0.runID == selectedRun }) ?? group[0]
+    }
+}
+
 struct Activity: View {
     @Environment(Panel.self) var p
     @State private var selected: String?
@@ -314,6 +323,16 @@ private struct SelectedStepBounds: PreferenceKey {
     }
 }
 
+#if DEBUG
+struct ActivityWorkspaceKey: PreferenceKey {
+    static var defaultValue: String { "" }
+    static func reduce(value: inout String, nextValue: () -> String) {
+        let next = nextValue()
+        if !next.isEmpty { value = next }
+    }
+}
+#endif
+
 private struct InvocationDetails: View {
     @Environment(Panel.self) private var p
     @Environment(\.slexMotion) private var motion
@@ -332,7 +351,8 @@ private struct InvocationDetails: View {
 
     var body: some View {
         let row = group[0]
-        let run = group.first(where: { $0.runID == selectedRun }) ?? row
+        let selection = ActivitySelection(group: group, selectedRun: selectedRun)
+        let run = selection.run
         let diagram = ActivityDiagram(run: run, group: group, catalog: p.catalog)
         ScrollView {
             VStack(alignment: .leading, spacing: 17) {
@@ -345,7 +365,7 @@ private struct InvocationDetails: View {
                 .frame(minHeight: SlexMetrics.control)
                 HStack(spacing: 7) {
                     Image(systemName: "folder")
-                    Text(row["workspace"].str).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    workspaceLabel(selection.workspace)
                     Spacer()
                     if let time = run.createdAt {
                         Text(time, format: .dateTime.day().month().hour().minute())
@@ -404,6 +424,15 @@ private struct InvocationDetails: View {
         .sheet(isPresented: Binding(get: { !journalID.isEmpty }, set: { if !$0 { journalID = "" } })) {
             RunJournal(id: journalID)
         }
+    }
+
+    private func workspaceLabel(_ path: String) -> some View {
+        let label = Text(path).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+        #if DEBUG
+        return label.preference(key: ActivityWorkspaceKey.self, value: path)
+        #else
+        return label
+        #endif
     }
 
     private func choose(_ id: String) {

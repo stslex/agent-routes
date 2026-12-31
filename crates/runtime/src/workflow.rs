@@ -2,13 +2,58 @@
 //! a worker, pauses another occurrence, or changes the meaning of its previews.
 use super::*;
 
-#[derive(Serialize)]
+pub(super) fn step_stamp(c: &Catalog, workflow: &str, step: &Step, lead: &str) -> String {
+    let exec = flow::execution(c, workflow, step);
+    // Display labels and the first persistence of a derived key don't change
+    // the work. Resolve the settings behind both direct and routed members.
+    let mut targets = Map::new();
+    let mut normalize = |members: &mut Vec<Participant>| {
+        // Eligibility and fixed effort are specific to this phase and lead.
+        // Don't consult spent calls here: accepting a result can happen at the limit.
+        members.retain(|member| eligible_for(member, &step.phase, lead));
+        for member in members {
+            member.name.clear();
+            member.effort = fixed_effort(member, &step.phase).cloned();
+            member.phase_effort.clear();
+            member.phases.clear();
+            let id = &member.integration;
+            targets.entry(id.clone()).or_insert_with(|| {
+                c.targets.get(id).cloned().map(|mut target| {
+                    target.name.clear();
+                    target
+                })
+            });
+        }
+    };
+    let mut step = step.clone();
+    normalize(&mut step.participants);
+    let routes: Vec<_> = step
+        .routes
+        .iter()
+        .map(|id| {
+            c.routes.get(id).map(resolved_route).map(|mut route| {
+                route.name.clear();
+                normalize(&mut route.participants);
+                route
+            })
+        })
+        .collect();
+    digest((
+        &c.workflows[workflow].key,
+        step,
+        exec.lead,
+        exec.skippable,
+        routes,
+        targets,
+    ))
+}
+
+#[derive(Serialize, Deserialize)]
 pub(super) struct WorkflowCall {
     pub workflow_call_id: String,
     pub workflow: String,
     pub workflow_pass: usize,
     pub workflow_reason: String,
-    #[serde(skip)]
     request_id: Option<String>,
 }
 
@@ -30,6 +75,55 @@ impl Request {
 }
 
 impl Invocation {
+    // A join may depend on an obsolete step through an accepted intermediate
+    // run, a forwarded result, a retry, or a skip. Visit each run only once.
+    pub(super) fn check_step_dependencies(
+        &self,
+        c: &Catalog,
+        graph: &Graph,
+        q: &Request,
+        deps: &Map<String>,
+    ) -> Result<()> {
+        let mut pending: Vec<_> = deps.values().map(String::as_str).collect();
+        pending.extend(q.inputs.iter().map(|input| input.run_id.as_str()));
+        let mut seen = BTreeSet::new();
+        while let Some(run) = pending.pop() {
+            if !seen.insert(run) {
+                continue;
+            }
+            let plan = self.attempts.get(run).context("unknown attempt")?;
+            let prior = &plan.request;
+            if graph.kind == "multi" {
+                self.check_allowed(c, graph, &prior.workflow)?;
+            }
+            let entry = c
+                .workflows
+                .get(&prior.workflow)
+                .context("workflow removed")?;
+            let node = entry
+                .graph
+                .nodes
+                .iter()
+                .find(|n| n.id == prior.step)
+                .context("step removed")?;
+            let current = step_stamp(c, &prior.workflow, node, &self.model);
+            ensure!(
+                plan.step_stamp.as_deref() == Some(current.as_str()),
+                "workflow step changed, reopen or rerun the step"
+            );
+            if let Some((parent, _)) = &plan.retry {
+                pending.push(parent.as_str());
+            }
+            if let Some(edges) = plan.info["dependencies"].as_object() {
+                for edge in edges.values() {
+                    pending.push(edge.as_str().context("missing dependency run")?);
+                }
+            }
+            pending.extend(prior.inputs.iter().map(|input| input.run_id.as_str()));
+        }
+        Ok(())
+    }
+
     pub(super) fn workflow_entry<'a>(&self, c: &'a Catalog) -> Result<&'a Entry> {
         let (id, entry) = flow::entry(c, &self.command)?;
         ensure!(
@@ -72,6 +166,8 @@ impl Invocation {
         let mut positions = Map::new();
         for (index, call) in self.workflow_calls.iter().enumerate() {
             positions.insert(call.workflow_call_id.clone(), index);
+            // Idempotency receipts stay private to the connection.
+            calls[index].as_object_mut().unwrap().remove("request_id");
             calls[index]["accepted"] = json!({});
             calls[index]["skipped"] = json!({});
             calls[index]["runs"] = json!([]);

@@ -22,6 +22,43 @@ mod workflow;
 pub use recipient::FolderRecipients;
 pub use worker::supervise;
 use workflow::WorkflowCall;
+
+/// Recheck deferred updates while the panel or MCP stays open. Never fall
+/// back to synchronizing an old image after its launcher has been replaced.
+pub fn sync_on_launch() {
+    let Ok(install) = Installation::current() else {
+        return;
+    };
+    let attempt = move || -> Result<bool> {
+        if Installation::identity(&install.launcher)? != install.generation
+            || !catalog::needs_sync(&install.generation)?
+        {
+            return Ok(true);
+        }
+        let Some(_idle) = ar_storage::idle_guard()? else {
+            return Ok(false);
+        };
+        catalog::sync_after_update(&install.generation)?;
+        Ok(true)
+    };
+    if matches!(attempt(), Ok(true)) {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut warned = false;
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            match attempt() {
+                Ok(true) => break,
+                Err(e) if !warned => {
+                    eprintln!("Engine sync deferred: {e}");
+                    warned = true;
+                }
+                _ => {}
+            }
+        }
+    });
+}
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Assignment {
@@ -79,15 +116,19 @@ pub struct Plan {
     recipient_scopes: BTreeSet<String>,
     materials: Vec<Value>,
     revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    step_stamp: Option<String>,
     timeout: u32,
     retry: Option<(String, usize)>,
 }
+#[derive(Serialize, Deserialize)]
 struct FolderScope {
     root: Value,
     patch: bool,
     recipients: Option<FolderRecipients>,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Invocation {
     pub id: InvocationId,
     pub command: String,
@@ -112,10 +153,14 @@ pub struct Invocation {
     previews: Map<Plan>,
     // Same lifetime signal as a supervisor. Losing the MCP connection
     // releases the locks even if the lead never sent a decision.
+    #[serde(skip)]
     lead_locks: Map<fs::File>,
     takeovers: Vec<String>,
     spent: u32,
 }
+// Transferred only to a compatible replacement on the same live transport,
+// over an anonymous socket, after idle_guard has accounted for lead locks.
+#[derive(Serialize, Deserialize)]
 pub struct Session {
     pub host: String,
     pub model: Option<String>,
@@ -160,23 +205,38 @@ fn effective(
     phase: &str,
     lead: &str,
 ) -> Result<(Value, String)> {
-    let (model, level) = choices(p, a, phase, lead)?;
+    resolve_choices(t, choices(p, a, phase, lead)?)
+}
+
+fn resolve_choices(t: &Integration, (model, level): (&str, &str)) -> Result<(Value, String)> {
     let (mut dest, binding) = providers::resolve_access(t, model, level)?;
     dest["model"] = json!(model);
     dest["effort"] = json!(level);
     Ok((dest, binding))
 }
+fn allows_phase(p: &Participant, phase: &str) -> bool {
+    p.phases.is_empty() || p.phases.iter().any(|allowed| allowed == phase)
+}
+
+fn eligible_for(p: &Participant, phase: &str, lead: &str) -> bool {
+    allows_phase(p, phase)
+        && p.model
+            .as_ref()
+            .is_none_or(|model| model_key(model) != model_key(lead))
+}
+
+fn fixed_effort<'a>(p: &'a Participant, phase: &str) -> Option<&'a String> {
+    p.phase_effort.get(phase).or(p.effort.as_ref())
+}
+
 fn choices<'a>(
     p: &'a Participant,
     a: &'a Assignment,
     phase: &str,
     lead: &str,
 ) -> Result<(&'a str, &'a str)> {
-    ensure!(
-        p.phases.is_empty() || p.phases.iter().any(|k| k == phase),
-        "phase unavailable"
-    );
-    let fixed = p.phase_effort.get(phase).or(p.effort.as_ref());
+    ensure!(allows_phase(p, phase), "phase unavailable");
+    let fixed = fixed_effort(p, phase);
     let model = p
         .model
         .as_ref()
@@ -327,6 +387,9 @@ impl Session {
             }
             _ => {}
         }
+        let _start = matches!(name, "routes_start" | "routes_start_lead" | "routes_retry")
+            .then(ar_storage::start_guard)
+            .transpose()?;
         let mut db = Db::open()?;
         db.reconcile()?;
         let owner = self.owner.clone();
@@ -529,7 +592,14 @@ impl Session {
                 }
                 inv.attempts.insert(run.clone(), p.clone());
                 if !p.request.assignments.is_empty() {
-                    let child = Command::new(std::env::current_exe()?)
+                    // While an update is waiting for idle, Linux current_exe()
+                    // can point to "… (deleted)". Launch the running image
+                    // directly so the supervisor still understands this plan.
+                    #[cfg(target_os = "linux")]
+                    let image = "/proc/self/exe";
+                    #[cfg(not(target_os = "linux"))]
+                    let image = std::env::current_exe()?;
+                    let child = Command::new(image)
                         .args(["_worker", &run, &digest(&p)])
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())
@@ -893,6 +963,7 @@ impl Invocation {
             );
         }
         self.material_dependencies(c, &e.graph, q, &mut deps)?;
+        self.check_step_dependencies(c, &e.graph, q, &deps)?;
         Ok((Some(n), deps))
     }
     fn approval_key(&self, c: &Catalog, q: &Request) -> String {
@@ -936,10 +1007,7 @@ impl Invocation {
     }
 
     fn candidate(&self, c: &Catalog, p: &Participant, route: Option<&str>, phase: &str) -> bool {
-        (p.phases.is_empty() || p.phases.iter().any(|allowed| allowed == phase))
-            && p.model
-                .as_ref()
-                .is_none_or(|m| model_key(m) != model_key(&self.model))
+        eligible_for(p, phase, &self.model)
             && route.is_none_or(|k| {
                 c.routes[k]
                     .calls
@@ -1093,6 +1161,7 @@ impl Invocation {
             "invalid phase or parallelism"
         );
         let (step, dependencies) = self.selection(c, &q, false)?;
+        let current_stamp = step.map(|s| workflow::step_stamp(c, &q.workflow, s, &self.model));
         let execution = step.map(|s| flow::execution(c, &q.workflow, s));
         let local_lead = q.lead
             && execution.as_ref().is_some_and(|e| e.lead)
@@ -1151,10 +1220,12 @@ impl Invocation {
             "a comparison needs an eligible delegate"
         );
         if let Some((parent, idx)) = &retry {
+            let parent_plan = &self.attempts[parent];
             ensure!(
                 self.current_batch(parent)?
                     && Db::open()?.status(None, parent)?["accepted_run"].is_null()
-                    && self.attempts[parent].info["dependencies"] == json!(dependencies),
+                    && parent_plan.info["dependencies"] == json!(dependencies)
+                    && parent_plan.step_stamp.as_deref() == current_stamp.as_deref(),
                 "superseded attempt"
             );
             ensure!(
@@ -1344,6 +1415,21 @@ impl Invocation {
         let mut route_usage = Map::<usize>::new();
         let workspace = field(root, "path")?;
         let preserve_case = q.phase != "implement" || case_sensitive(workspace);
+        struct Preflight<'a> {
+            assignment: &'a Assignment,
+            selection: (&'a str, &'a str),
+            participant: &'a Participant,
+            route: Option<&'a str>,
+            target: &'a Integration,
+            approvals: Vec<&'a recipient::Recipient>,
+            full_snapshot: bool,
+            keys: Value,
+            limits: Map<u32>,
+            memberships: BTreeSet<String>,
+        }
+        // Preflight every assignment's choices, saved rule, inherited material
+        // rights, path scope and limits before probing any client account.
+        let mut preflight = Vec::with_capacity(q.assignments.len());
         for a in &q.assignments {
             ensure!(
                 assigned.insert(&a.participant_id)
@@ -1359,11 +1445,9 @@ impl Invocation {
                 .targets
                 .get(&p.integration)
                 .context("missing integration")?;
-            // Check the requested participant and model before any client
-            // account probe, then verify the resolved account as well.
+            let (model, effort) = choices(p, a, &q.phase, &self.model)?;
             let mut approvals = Vec::new();
             if !recipient_scopes.is_empty() {
-                let (model, effort) = choices(p, a, &q.phase, &self.model)?;
                 let selection = digest((p, t, model, effort));
                 for id in &recipient_scopes {
                     let recipients = self
@@ -1374,24 +1458,19 @@ impl Invocation {
                     approvals.push(recipients.approved(&selection)?);
                 }
             }
-            let (recipient, binding) = effective(p, t, a, &q.phase, &self.model)?;
-            for approved in approvals {
-                approved.check(&binding)?;
-            }
-            let label = recipient::resolved(p, t, &recipient)?;
-            if let Some(project) = &project {
-                let mut permission = project.authorize(
+            let full_snapshot = if let Some(project) = &project {
+                project.preflight(
                     &p.integration,
-                    &recipient,
-                    &binding,
-                    permit.as_mut().context("missing permit")?,
+                    t,
+                    model,
+                    permit.as_ref().context("missing permit")?,
                     q.phase == "implement",
-                )?;
-                permission["recipient_label"] = json!(label);
-                permissions.push(permission);
-            }
+                )?
+            } else {
+                true
+            };
             ensure!(
-                !excluded.contains(&model_key(field(&recipient, "model")?)),
+                !excluded.contains(&model_key(model)),
                 "select independent comparison model"
             );
             ensure!(
@@ -1411,7 +1490,7 @@ impl Invocation {
                 )
             }
             let mut limits = Map::new();
-            let mut memberships = std::collections::BTreeSet::new();
+            let mut memberships = BTreeSet::new();
             let mut include = |key: String, cap: Option<u32>| {
                 memberships.insert(key.clone());
                 if let Some(cap) = cap {
@@ -1446,27 +1525,26 @@ impl Invocation {
                     }
                 }
             }
-
             let keys = ar_storage::write_keys(workspace, &a.paths, preserve_case);
             ensure!(
                 q.competing
-                    || !rows
+                    || !preflight
                         .iter()
-                        .any(|w: &Value| ar_storage::interferes(&keys, &w["write_keys"])),
+                        .any(|prev: &Preflight<'_>| ar_storage::interferes(&keys, &prev.keys)),
                 "overlapping patches need separate steps or competing mode"
             );
-            let role = if p.specialization.is_empty() {
-                a.specialization.as_deref().unwrap_or_default()
-            } else {
-                &p.specialization
-            };
-            rows.push(json!({"participant_id":p.id,"name":recipient::display(p,t),"integration":p.integration,"route":r,
-                "recipient":recipient,"recipient_label":label,"account":access::short(&binding),
-                "specialization":role,"paths":a.paths,"write_keys":keys,
-                "competing":q.competing,"limits":limits,"memberships":memberships,"participant_revision":digest(p)}));
-        }
-        if q.lead {
-            rows.push(json!({"lead":true,"name":host,"model":self.model}))
+            preflight.push(Preflight {
+                assignment: a,
+                selection: (model, effort),
+                participant: p,
+                route: *r,
+                target: t,
+                approvals,
+                full_snapshot,
+                keys,
+                limits,
+                memberships,
+            });
         }
         let snapshot = if q.assignments.is_empty() {
             Value::Null
@@ -1477,12 +1555,44 @@ impl Invocation {
             && let Some(permit) = &mut permit
         {
             ensure!(
-                permissions
-                    .iter()
-                    .all(|grant| grant["full_snapshot"] == true),
+                preflight.iter().all(|item| item.full_snapshot),
                 "diff includes the entire project. Select files or use a nonempty Git baseline"
             );
             permit.full_snapshot = true;
+        }
+        for item in preflight {
+            let a = item.assignment;
+            let p = item.participant;
+            let r = item.route;
+            let t = item.target;
+            let (recipient, binding) = resolve_choices(t, item.selection)?;
+            for approved in item.approvals {
+                approved.check(&binding)?;
+            }
+            let label = recipient::resolved(p, t, &recipient)?;
+            if let Some(project) = &project {
+                let mut permission = project.authorize(
+                    &p.integration,
+                    &recipient,
+                    &binding,
+                    permit.as_mut().context("missing permit")?,
+                    q.phase == "implement",
+                )?;
+                permission["recipient_label"] = json!(label);
+                permissions.push(permission);
+            }
+            let role = if p.specialization.is_empty() {
+                a.specialization.as_deref().unwrap_or_default()
+            } else {
+                &p.specialization
+            };
+            rows.push(json!({"participant_id":p.id,"name":recipient::display(p,t),"integration":p.integration,"route":r,
+                "recipient":recipient,"recipient_label":label,"account":access::short(&binding),
+                "specialization":role,"paths":a.paths,"write_keys":item.keys,
+                "competing":q.competing,"limits":item.limits,"memberships":item.memberships,"participant_revision":digest(p)}));
+        }
+        if q.lead {
+            rows.push(json!({"lead":true,"name":host,"model":self.model}))
         }
         let attempt = self
             .attempts
@@ -1541,6 +1651,7 @@ impl Invocation {
         }
         Ok(Plan {
             revision: revision(c, &self.command, &q)?,
+            step_stamp: current_stamp,
             info,
             request: q,
             rows,
@@ -1575,10 +1686,21 @@ impl Invocation {
         if action == "accepted" {
             ensure!(self.current_batch(run)?, "superseded attempt");
             if !p.request.step.is_empty() {
-                let (_, dependencies) = self.selection(&catalog::load()?, &p.request, false)?;
+                let c = catalog::load()?;
+                let (step, dependencies) = self.selection(&c, &p.request, false)?;
                 ensure!(
                     p.info["dependencies"] == json!(dependencies),
                     "step inputs changed"
+                );
+                ensure!(
+                    p.step_stamp
+                        == step.map(|s| workflow::step_stamp(
+                            &c,
+                            &p.request.workflow,
+                            s,
+                            &self.model
+                        )),
+                    "workflow step changed, reopen or rerun the step"
                 );
             }
             // A retry replaces a single slot of the initial assignment. Siblings
@@ -1675,9 +1797,20 @@ impl Invocation {
     }
 }
 use std::collections::BTreeSet;
+
+// The first editor save persists the identity already used by the runtime.
+// Keep all other route fields in the preview and queued launch checks.
+fn resolved_route(route: &Route) -> Route {
+    let mut resolved = route.clone();
+    if resolved.key.is_none() {
+        resolved.key = Some(route.roster_identity());
+    }
+    resolved
+}
+
 fn revision(c: &Catalog, cmd: &str, q: &Request) -> Result<String> {
     if let Some(r) = c.routes.get(cmd) {
-        return Ok(digest(r));
+        return Ok(digest(resolved_route(r)));
     }
     let e = c.workflows.get(&q.workflow).context("workflow removed")?;
     let step = e
@@ -1691,7 +1824,7 @@ fn revision(c: &Catalog, cmd: &str, q: &Request) -> Result<String> {
         e,
         step.routes
             .iter()
-            .map(|k| c.routes.get(k))
+            .map(|k| c.routes.get(k).map(resolved_route))
             .collect::<Vec<_>>(),
     )))
 }

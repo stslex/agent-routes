@@ -54,7 +54,7 @@ impl CommandRef {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Grant {
     id: String,
@@ -78,9 +78,29 @@ struct Grant {
     full_snapshot: bool,
     diff: bool,
     patch: bool,
+    // Written when a route or target binding requires a newer reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protocol: Option<u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    route_archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    suspended_target: Option<catalog::SuspendedTarget>,
 }
 
 impl Grant {
+    // load() has already validated the protocol. Migrating a 1.0.86 row
+    // changes its encoding, but not its ID, recipient, scope or rights.
+    fn fingerprint(&self) -> String {
+        let mut grant = self.clone();
+        grant.protocol = None;
+        digest(grant)
+    }
+
+    fn missing_target(&self, c: &Catalog) -> bool {
+        self.suspended_target == Some(catalog::SuspendedTarget::Unresolved)
+            || self.audience != Audience::Team && !c.targets.contains_key(&self.key)
+    }
+
     // A model grant can have several participant aliases. Only show a name
     // when the command has a unique one. Team and integration grants are
     // deliberately broader than any particular model.
@@ -145,6 +165,7 @@ impl Grant {
             _ => false,
         };
         same_command
+            && self.suspended_target == other.suspended_target
             && self.audience == other.audience
             && self.key == other.key
             && self.model == other.model
@@ -174,7 +195,14 @@ fn load() -> Result<Vec<Grant>> {
     if !path.try_exists()? {
         return Ok(vec![]);
     }
-    Ok(serde_json::from_value(read(&path)?)?)
+    let rows: Vec<Grant> = serde_json::from_value(read(&path)?)?;
+    ensure!(
+        rows.iter().all(|g| g
+            .protocol
+            .is_none_or(|v| v == catalog::PERMISSIONS_PROTOCOL)),
+        "unsupported project permissions protocol"
+    );
+    Ok(rows)
 }
 
 // Follow only the selected command's declared participants and references.
@@ -236,17 +264,59 @@ fn members(c: &Catalog, g: &Grant) -> Value {
     }).collect())
 }
 
-fn entries(grants: &[Grant]) -> Value {
-    let c = catalog::saved().ok();
+// A model rule may have been saved by 1.0.86 under the config-only key.
+// Never drop it during command filtering and fall through to a team rule.
+// Use the same result for the editor and all saved-scope checks.
+fn blocked_routes<'a>(
+    grants: &'a [Grant],
+    catalog: &'a catalog::PermissionCatalog,
+) -> BTreeSet<&'a str> {
+    let mut blocked = BTreeSet::new();
+    let active: BTreeSet<_> = catalog
+        .current
+        .iter()
+        .flat_map(|c| c.routes.values().map(Route::identity))
+        .collect();
+    let mut ambiguous = BTreeSet::new();
+    for grant in grants {
+        if let Some(CommandRef::Route(key)) = &grant.command {
+            if grant.route_archived {
+                blocked.insert(key.as_str());
+            } else if grant.protocol != Some(catalog::PERMISSIONS_PROTOCOL) || !active.contains(key)
+            {
+                // A current protected rule with its own owner cannot be a
+                // config-only grant for a route reusing the owner's old roster.
+                ambiguous.insert(key.as_str());
+            }
+        }
+    }
+    for (key, alias) in &catalog.route_aliases {
+        if ambiguous.contains(alias.as_str()) {
+            blocked.insert(key);
+            blocked.insert(alias);
+        }
+    }
+    blocked
+}
+
+fn entries(grants: &[Grant], catalog: &catalog::PermissionCatalog) -> Value {
+    let c = catalog.current.as_ref();
+    let blocked = blocked_routes(grants, catalog);
     Value::Array(
         grants
             .iter()
             .map(|g| {
-                let mut v = g.catalog_view(c.as_ref());
+                let mut v = g.catalog_view(c);
+                if g.suspended_target.is_some() || c.is_some_and(|c| g.missing_target(c)) {
+                    v["unavailable"] = json!(true);
+                }
                 if g.command.is_none() {
                     v["legacy_team"] = json!(true);
                 }
-                if let Some(c) = &c {
+                if matches!(&g.command, Some(CommandRef::Route(key)) if blocked.contains(key.as_str())) {
+                    v["unavailable"] = json!(true);
+                }
+                if let Some(c) = c {
                     if let Some(command) = &g.command {
                         if let Some(id) = command.public_id(c) {
                             v["team"] = json!(id);
@@ -267,8 +337,9 @@ fn entries(grants: &[Grant]) -> Value {
     )
 }
 
-fn candidates(req: &Value) -> Result<Vec<Grant>> {
+fn candidates(req: &Value) -> Result<(String, Vec<Grant>)> {
     let c = catalog::saved()?;
+    let catalog_digest = digest(&c);
     // Older panels sent only the family name. The current picker sends the
     // exact public command ID, including any disambiguating workflow alias.
     let old_panel = req.get("command_id").is_none();
@@ -305,6 +376,11 @@ fn candidates(req: &Value) -> Result<Vec<Grant>> {
         full_snapshot: req["full_snapshot"] == true,
         diff: req["diff"] == true,
         patch: req["patch"] == true,
+        protocol: c
+            .routes
+            .get(team)
+            .filter(|route| route.identity() != route.roster_identity())
+            .map(|_| catalog::PERMISSIONS_PROTOCOL),
         ..Default::default()
     };
     if audience == Audience::Team {
@@ -314,7 +390,7 @@ fn candidates(req: &Value) -> Result<Vec<Grant>> {
         );
         let entry = grant();
         ensure!(!roster(&c, &entry).is_empty(), "no members in this team");
-        return Ok(vec![entry]);
+        return Ok((catalog_digest, vec![entry]));
     }
     let key = field(req, "key")?;
     let t = c.targets.get(key).context("unknown integration")?;
@@ -325,17 +401,19 @@ fn candidates(req: &Value) -> Result<Vec<Grant>> {
         ..grant()
     };
     if audience == Audience::Integration {
-        return Ok(vec![Grant {
-            accounts: providers::integration_accounts(t)?,
-            ..target()
-        }]);
+        return Ok((
+            catalog_digest,
+            vec![Grant {
+                accounts: providers::integration_accounts(t)?,
+                ..target()
+            }],
+        ));
     }
     ensure!(
         (1..=64).contains(&models.len())
             && models.iter().collect::<BTreeSet<_>>().len() == models.len(),
         "choose distinct model IDs"
     );
-    let options = providers::models(t);
     let mut grants = Vec::new();
     ensure!(
         models.iter().all(|m| providers::valid_model(m)),
@@ -345,10 +423,11 @@ fn candidates(req: &Value) -> Result<Vec<Grant>> {
         .then(|| providers::resolve_access(t, &models[0], "default"))
         .transpose()?;
     for model in models {
-        let levels = options["model_levels"]
-            .get(&model)
-            .unwrap_or(&options["levels"]);
-        let level = levels[0].as_str().context("unsupported model effort")?;
+        let levels = providers::model_levels(t, &model);
+        let level = levels
+            .first()
+            .copied()
+            .context("unsupported model effort")?;
         let (recipient, binding) = match &google {
             Some(account) => account.clone(),
             None => providers::resolve_access(t, &model, level)?,
@@ -360,20 +439,51 @@ fn candidates(req: &Value) -> Result<Vec<Grant>> {
             ..target()
         });
     }
-    Ok(grants)
+    Ok((catalog_digest, grants))
 }
 
 pub fn panel(req: &Value) -> Result<Value> {
     let action = field(req, "action")?;
-    let mut fresh = match action {
-        "project_access_list" => return Ok(entries(&load()?)),
-        "project_access_preview" | "project_access_grant" => candidates(req)?,
-        "project_access_revoke" => vec![],
+    let (probed_catalog, fresh) = match action {
+        "project_access_list" => {
+            return catalog::read_permissions(false, |c| Ok(entries(&load()?, c)));
+        }
+        "project_access_preview" | "project_access_grant" => {
+            let (catalog_digest, rows) = candidates(req)?;
+            (Some(catalog_digest), rows)
+        }
+        "project_access_revoke" => (None, vec![]),
         _ => bail!("unknown project access action"),
     };
-    // Finish local account probes before taking the write lock. Invalidate
-    // pending confirmations if another window edited permissions meanwhile.
-    let _guard = lock(&config().join(".project-permissions.lock"))?;
+    // Account probes finish before taking either lock. Revalidate their
+    // catalog before confirming or modifying any grant.
+    let apply = |catalog: &catalog::PermissionCatalog| {
+        apply_request(catalog, req, action, probed_catalog, fresh)
+    };
+    if action == "project_access_preview" {
+        catalog::read_permissions(true, apply)
+    } else {
+        catalog::edit_permissions(action != "project_access_revoke", apply)
+    }
+}
+
+fn apply_request(
+    catalog: &catalog::PermissionCatalog,
+    req: &Value,
+    action: &str,
+    probed_catalog: Option<String>,
+    mut fresh: Vec<Grant>,
+) -> Result<Value> {
+    let current = &catalog.current;
+    if let Some(expected) = &probed_catalog {
+        let current = current
+            .as_ref()
+            .context("save or migrate the catalog first")?;
+        ensure!(
+            digest(current) == *expected,
+            "project access preview changed"
+        );
+    }
     let mut grants = load()?;
     if action == "project_access_revoke" {
         let id = field(req, "grant_id")?;
@@ -402,6 +512,7 @@ pub fn panel(req: &Value) -> Result<Value> {
         // can only narrow it. Keep newly added accounts off during an edit.
         let previous = grants.iter().find(|g| {
             g.audience == Audience::Integration
+                && g.suspended_target.is_none()
                 && g.key == fresh[0].key
                 && edit.map_or_else(|| g.same_slot(&fresh[0]), |id| g.id == id)
         });
@@ -410,8 +521,8 @@ pub fn panel(req: &Value) -> Result<Value> {
             .keys()
             .map(|key| previous.is_none_or(|old| old.accounts.contains_key(key)))
             .collect();
-        let preview = entries(&fresh);
-        let token = digest((&fresh, &grants, edit, &preview));
+        let preview = entries(&fresh, catalog);
+        let token = digest((&fresh, &grants, edit, &preview, &probed_catalog));
         if action == "project_access_preview" {
             // Stable, panel-only IDs let Back preserve choices across changes
             // in the account list without relying on the abbreviated labels.
@@ -448,7 +559,7 @@ pub fn panel(req: &Value) -> Result<Value> {
         grants.extend(fresh);
     }
     save(&file(), &grants)?;
-    Ok(entries(&grants))
+    Ok(entries(&grants, catalog))
 }
 
 // Compatibility only for unbound v2 grants written by older panels.
@@ -532,15 +643,44 @@ pub(super) struct Project {
 }
 
 pub(super) fn project(c: &Catalog, command: &str, location: &Location) -> Result<Option<Project>> {
-    let mut grants = load()?;
-    if grants.is_empty() {
+    if !file().try_exists()? {
         return Ok(None);
     }
+    // A rename updates two files. Never apply the new rules to an old
+    // catalog (or vice versa), even if the edit finished between reads.
     let Some(current) = CommandRef::resolve(c, command) else {
+        return Ok(None);
+    };
+    let Some(mut grants) = catalog::read_permissions(true, |saved| {
+        if saved
+            .current
+            .as_ref()
+            .is_none_or(|saved| digest(saved) != digest(c))
+        {
+            return Ok(None);
+        }
+        let grants = load()?;
+        // Check the identity actually seen by 1.0.86. An explicit key in
+        // config.json is authoritative for that reader, even on first import.
+        if let CommandRef::Route(key) = &current {
+            ensure!(
+                !blocked_routes(&grants, saved).contains(key.as_str()),
+                "conflicting route project permissions"
+            );
+        }
+        Ok(Some(grants))
+    })?
+    else {
         return Ok(None);
     };
     let legacy = legacy_team(c, command);
     grants.retain_mut(|g| {
+        if matches!(
+            g.suspended_target,
+            Some(catalog::SuspendedTarget::Archived(_))
+        ) {
+            return false;
+        }
         if let Some(bound) = &g.command {
             if bound != &current {
                 return false;
@@ -594,9 +734,16 @@ pub(super) fn project(c: &Catalog, command: &str, location: &Location) -> Result
             g.root == root
         }
     });
-    if grants.is_empty() || catalog::saved().is_err() {
+    if grants.is_empty() {
         return Ok(None);
     }
+    // 1.0.86 can rename an integration without remapping its model or
+    // integration rules. A missing target has no provable successor. Never
+    // let that silently widen access to a team grant at the selected root.
+    ensure!(
+        !grants.iter().any(|g| g.missing_target(c)),
+        "unresolved project permission, rebind the missing integration"
+    );
     // An explicit grant can cover a parent containing several checkouts.
     // Preserve its rights and precedence, but scope files and Git operations
     // to the chosen checkout, with a different ID for each sibling.
@@ -656,6 +803,37 @@ impl Project {
             .context("project permission missing for this integration or model")
     }
 
+    fn permitted(&self, key: &str, model: &str, permit: &Permit, patch: bool) -> Result<&Grant> {
+        let grant = self.rule(key, model)?;
+        ensure!(
+            !permit.full_snapshot || grant.full_snapshot,
+            "project permission excludes full snapshot"
+        );
+        ensure!(
+            !permit.diff || grant.diff,
+            "project permission excludes diff"
+        );
+        ensure!(!patch || grant.patch, "project permission excludes patches");
+        Ok(grant)
+    }
+
+    pub fn preflight(
+        &self,
+        key: &str,
+        target: &Integration,
+        model: &str,
+        permit: &Permit,
+        patch: bool,
+    ) -> Result<bool> {
+        let grant = self.permitted(key, model, permit, patch)?;
+        ensure!(
+            grant.audience == Audience::Team
+                || (grant.client == target.kind && grant.profile == target.profile),
+            "project permission missing for this account"
+        );
+        Ok(grant.full_snapshot)
+    }
+
     pub fn authorize(
         &self,
         key: &str,
@@ -665,7 +843,7 @@ impl Project {
         patch: bool,
     ) -> Result<Value> {
         let model = field(recipient, "model")?;
-        let grant = self.rule(key, model)?;
+        let grant = self.permitted(key, model, permit, patch)?;
         // The workflow has already checked the participant ID. Team grants
         // explicitly follow that roster. Other grants pin their recipients.
         ensure!(
@@ -676,16 +854,7 @@ impl Project {
             },
             "project permission missing for this account"
         );
-        ensure!(
-            !permit.full_snapshot || grant.full_snapshot,
-            "project permission excludes full snapshot"
-        );
-        ensure!(
-            !permit.diff || grant.diff,
-            "project permission excludes diff"
-        );
-        ensure!(!patch || grant.patch, "project permission excludes patches");
-        permit.fingerprints.push(digest(grant));
+        permit.fingerprints.push(grant.fingerprint());
         let mut v = grant.view();
         v["path"] = self.root["path"].clone();
         v["key"] = json!(key);
@@ -735,10 +904,13 @@ impl Permit {
         let scope = project(c, cmd, &self.location)?.context("project permission revoked")?;
         ensure!(
             scope.scope_id == self.scope_id
-                && digest(scope.rule(
-                    field(row, "integration")?,
-                    field(&row["recipient"], "model")?
-                )?) == self.fingerprints[n - 1],
+                && scope
+                    .rule(
+                        field(row, "integration")?,
+                        field(&row["recipient"], "model")?
+                    )?
+                    .fingerprint()
+                    == self.fingerprints[n - 1],
             "project permission changed"
         );
         Ok(())

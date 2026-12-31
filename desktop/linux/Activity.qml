@@ -369,12 +369,13 @@ Item {
                 spacing: 7
                 Glyph { symbol: "folder"; tone: app.quiet; implicitWidth: 15; implicitHeight: 15 }
                 Label {
+                    objectName: "activityWorkspace"
                     Layout.fillWidth: true
                     elide: Text.ElideMiddle
                     color: app.quiet
                     font.pixelSize: 12
                     textFormat: Text.PlainText
-                    text: view.head.workspace || ""
+                    text: view.run.workspace || ""
                 }
                 Label {
                     text: view.run.created ? new Date(view.run.created).toLocaleString(Qt.locale(app.ru ? "ru_RU" : "en_US"), "d MMM  hh:mm") : ""

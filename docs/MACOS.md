@@ -77,6 +77,8 @@ Check reporting coverage before comparing totals. A partial report can omit coun
 
 Finish active workers before replacing the app. The updater selects the macOS 26 arm64 ZIP and verifies the asset URL, GitHub digest, bundle identifier, version, signature and any existing Developer ID requirement.
 
+The updater reopens the app automatically. When your chat uses the bundled executable at the same path, [live MCP updates](GUIDE.md#updating-a-running-connection) keep the chat connection open. Agent Routes waits for active work before switching engines and running a full sync. Reconnect servers started by 1.0.86 once after finishing their work.
+
 With **Settings → Appearance → Show in menu bar** enabled, ⌘Q, ⌘W and the red close button close just the window. Agent Routes leaves the Dock and app switcher. Activity monitoring continues in the menu bar. Click the status icon or open the app again to return to the same session. To exit completely, right-click the icon and choose **Quit**, or use **Quit Agent Routes** in the application menu. With the icon disabled, ⌘Q and closing the last window quit the app.
 
 Unsaved drafts survive a window close in menu bar mode and a local engine restart. An interrupted save is never sent twice. After an uncertain reply, inspect the saved catalog before retrying. Reset discards a draft. Explicit Quit asks about unsaved edits.

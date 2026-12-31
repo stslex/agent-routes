@@ -26,7 +26,7 @@ In your MCP client, choose **stdio** and set this launch command for your workin
 agent-routes mcp
 ~~~
 
-If the client needs an absolute path, use the output of `command -v agent-routes` as the executable and `mcp` as the only argument. A profile path stays stable across upgrades. If your client points directly into `/nix/store`, check the path after updating. Restart the client after any change.
+If the client needs an absolute path, use the output of `command -v agent-routes` as the executable and `mcp` as the only argument. Keep the profile symlink so [live MCP updates](GUIDE.md#updating-a-running-connection) can follow a profile switch. An absolute `/nix/store` path pins a specific generation. To switch from a pinned path, set the profile path and reconnect the client once.
 
 [Optional client registration](GUIDE.md#optional-client-registration) can fill in the settings for you. Install and sign in to the CLI for each worker you choose, then [run your first team](../README.md#run-your-first-team).
 

@@ -14,7 +14,13 @@ Restart the client in your working folder or supply a single MCP file root. The 
 
 Your chat leads the work. Choose workers independently under **Integrations**. For example, you can use Hermes with its own profile without installing Codex.
 
-After an update, starting the MCP server or opening the app refreshes installed v2 command instructions in `~/.agents/skills` when their template has changed. Agent Routes preserves custom edits and leaves missing commands alone. Use **Settings → Commands → Refresh commands** or `agent-routes sync` to recreate missing commands. Restart the chat client if it cached the previous instructions.
+### Updating a running connection
+
+Keep the same launcher path across updates. A running MCP connection detects a replacement there and waits for outstanding calls, including approval prompts, and for queued, running and cancelling jobs to finish. A lead step stays active until its decision or cancellation. The new server resumes the same connection, including open workflows, previews and request IDs. If initialization fails, the existing server continues and retries later. No tool call is replayed.
+
+The panel or MCP runs a full sync once per installed engine for an existing v2 catalog. Sync restores missing managed commands in `~/.agents/skills`, preserves user edits and checks saved permissions. The old 0.x catalog still requires explicit migration. **Settings → Commands → Refresh commands** and `agent-routes sync` remain available for manual refresh.
+
+When upgrading from 1.0.86 or another version without live updates, let existing work finish and reconnect those older MCP servers once. A client that caches command instructions may also need to reload them.
 
 ## Optional client registration
 
@@ -81,7 +87,7 @@ For Git snapshots, use a self-contained checkout owned by the account running Ag
 
 For paths marked `filter=lfs`, the snapshot diff compares Git LFS pointers by SHA-256 and size. Agent Routes uses local Git attributes and file contents without running Git LFS, invoking filters or downloading objects. Existing pointers and empty files stay unchanged. Workers still receive the original bytes of selected files that pass the filters. File digests and implementation patches also use those bytes.
 
-If a file exceeds the 16 MiB limit, the snapshot excludes it and the diff omits its matching path when the base contains an LFS pointer. Deleting the file still produces a deletion in the diff.
+Files up to and including 16 MiB are eligible for the snapshot. If a regular file or a hydrated LFS file grows beyond that limit, the snapshot excludes it and the diff omits the path on both sides. Deleting the file still produces a deletion in the diff when the baseline contains it.
 
 For project permissions, snapshots and diffs, Agent Routes looks for the nearest checkout. It skips an empty `.git` directory owned by the current user without changing it. Invalid Git metadata, symlinks and unreadable directories stop discovery. A nested checkout has its own root.
 

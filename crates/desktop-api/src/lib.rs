@@ -169,10 +169,7 @@ pub async fn handle(req: &Value) -> Result<Value> {
             }
             Ok(view(&catalog::commit(&c, field(req, "revision")?)?))
         }
-        "sync" => Ok(view(&catalog::commit(
-            &catalog::load()?,
-            field(req, "revision")?,
-        )?)),
+        "sync" => Ok(view(&catalog::sync_panel(field(req, "revision")?)?)),
         "hosts" => Ok(catalog::hosts::list()),
         "install" => catalog::hosts::install(field(req, "host")?, true),
         "models" => {
@@ -340,10 +337,15 @@ pub async fn serve() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     });
     let mut activity = ActivityFeed::default();
+    let mut opened = false;
     for line in std::io::stdin().lock().lines() {
         let line = line?;
         ensure!(line.len() < 16 * 1024 * 1024, "request too large");
         let req: Value = serde_json::from_str(&line).unwrap_or_default();
+        if !opened && req["version"] == 2 && req["action"] == "load" {
+            opened = true;
+            ar_runtime::sync_on_launch();
+        }
         if req["version"] == 2 && req["action"] == "activity" && req["watch"] == true {
             let result = activity.read();
             if result.is_err() {

@@ -21,6 +21,38 @@ fn decoded(s: String) -> Result<Value> {
 pub fn active(s: &str) -> bool {
     matches!(s, "queued" | "running" | "cancelling")
 }
+
+// A start holds the shared side from before reading the catalog until the
+// jobs are visible. Maintenance takes the exclusive side before testing
+// whether the last job (including an in-chat lead) has finished.
+pub fn start_guard() -> Result<std::fs::File> {
+    let file = lock_file(&state().join(".engine-update.lock"))?;
+    file.lock_shared()?;
+    Ok(file)
+}
+
+pub fn idle_guard() -> Result<Option<std::fs::File>> {
+    let file = lock_file(&state().join(".engine-update.lock"))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+    }
+    if state().join("v2/history.sqlite3").try_exists()? {
+        let db = Db::open()?;
+        db.reconcile()?;
+        let busy: bool = db.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE state IN ('queued','running','cancelling'))",
+            [],
+            |r| r.get(0),
+        )?;
+        if busy {
+            return Ok(None);
+        }
+    }
+    Ok(Some(file))
+}
+
 impl Db {
     pub fn open() -> Result<Self> {
         let dir = state().join("v2");

@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import uuid
 from pathlib import Path
 
 BIN = Path(os.environ.get("AR_BIN", "target/debug/agent-routes")).resolve()
@@ -18,7 +19,7 @@ BIN = Path(os.environ.get("AR_BIN", "target/debug/agent-routes")).resolve()
 class Peer:
     def __init__(self, case, allow=None, roots=None, folder=None):
         self.p = subprocess.Popen(
-            [BIN, "mcp"],
+            [case.bin, "mcp"],
             env=case.env,
             cwd=case.root,
             stdin=subprocess.PIPE,
@@ -91,6 +92,8 @@ class Peer:
 
 
 class Engine(unittest.TestCase):
+    bin = BIN
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -160,7 +163,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
 
     def cli(self, *args):
         return json.loads(
-            subprocess.check_output([BIN, *args], cwd=self.root, env=self.env)
+            subprocess.check_output([self.bin, *args], cwd=self.root, env=self.env)
         )
 
     @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
@@ -189,6 +192,86 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
                 self.assertFalse(denied["sandbox"])
                 self.assertFalse(denied["codex_sandbox"])
         self.assertEqual(self.file.read_bytes(), before)
+
+    def test_migration_preview_never_needs_or_creates_a_lock(self):
+        folder = self.file.parent
+        original = self.file.read_bytes()
+        lock = folder / ".catalog.lock"
+        self.addCleanup(folder.chmod, 0o700)
+        for mode in (0o500, 0o700):
+            folder.chmod(mode)
+            self.assertEqual(self.cli("migrate", "--preview")["version"], 2)
+            self.assertEqual(list(folder.iterdir()), [self.file])
+            self.assertEqual(self.file.read_bytes(), original)
+        lock.touch(mode=0o400)
+        folder.chmod(0o500)
+        self.assertIn("team", self.cli("migrate", "--preview")["routes"])
+        folder.chmod(0o700)
+        journal = folder / ".migration.json"
+        journal.write_text("pending")
+        for existing in (True, False):
+            if not existing:
+                lock.unlink()
+            result = subprocess.run(
+                [BIN, "migrate", "--preview"], env=self.env, cwd=self.root,
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("requires recovery", result.stderr)
+            self.assertEqual(journal.read_text(), "pending")
+            self.assertEqual(lock.exists(), existing)
+
+    def test_read_only_catalog_queries_do_not_create_or_modify_locks(self):
+        self.cli("init")
+        folder = self.file.parent
+        lock = folder / ".catalog.lock"
+        lock.unlink()
+        self.addCleanup(folder.chmod, 0o700)
+
+        def metadata():
+            return {p.name: (p.stat().st_ino, p.stat().st_mtime_ns) for p in folder.iterdir()}
+
+        for existing in (False, True):
+            if existing:
+                lock.touch(mode=0o400)
+            before = metadata()
+            folder.chmod(0o500)
+            with self.subTest(existing=existing):
+                self.cli("preview", "team")
+                self.cli("models", "test")
+                self.cli("quota", "test")
+                self.assertTrue(self.cli("doctor")["config"])
+                self.assertEqual(metadata(), before)
+            folder.chmod(0o700)
+
+    def test_read_only_project_access_preserves_model_restrictions(self):
+        self.cli("init")
+        self.grant(command_id="team", audience="team", models=[], key="", full_snapshot=True)
+        self.grant(command_id="team")
+        peer = Peer(self, False)
+        folder = self.file.parent
+        locks = [folder / name for name in (".catalog.lock", ".project-permissions.lock")]
+        self.addCleanup(folder.chmod, 0o700)
+        for modes in ((None, None), (0o400, 0o400), (0o600, 0o400), (0o400, 0o600)):
+            for lock, mode in zip(locks, modes):
+                lock.unlink(missing_ok=True)
+                if mode:
+                    lock.touch(mode)
+            before = {p.name: (p.stat().st_ino, p.stat().st_mtime_ns) for p in folder.iterdir()}
+            folder.chmod(0o500)
+            with self.subTest(modes=modes):
+                self.assertEqual(len(self.panel("project_access_list")["value"]), 2)
+                inv = peer.call("open", command_id="team", goal="test", lead_model="other")
+                request = dict(invocation_id=inv["invocation_id"], phase="investigate",
+                               scope_id=inv["project_access"][0]["scope_id"],
+                               assignments=[dict(participant_id=inv["participants"][0]["id"], goal="test")])
+                (rule,) = peer.call("preview", **request, files=["private"])["project_access"]
+                self.assertEqual(rule["audience"], "model")
+                denied = peer.call("preview", **request, full_snapshot=True, error=True)
+                self.assertIn("excludes full snapshot", denied["error"])
+                self.assertEqual({p.name: (p.stat().st_ino, p.stat().st_mtime_ns)
+                                  for p in folder.iterdir()}, before)
+            folder.chmod(0o700)
 
     def test_migration(self):
         self.cli("init")
@@ -283,6 +366,273 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10}}'
             current[: current.index("Keep the goal brief.")]
             + current[current.index("Use routes_preview for each step.") :]
         )
+
+    def install_engine(self, *, profile=False):
+        # Use a private installation. Never replace the binary under test.
+        home = Path(self.env["HOME"])
+        self.bin = home / "agent-routes"
+        self.receipt = self.file.with_name(".synced-engine")
+        self.skill = home / ".agents/skills/team/SKILL.md"
+        source = BIN.with_name("agent-routes-engine")
+        if not source.is_file():
+            source = BIN
+
+        def update():
+            staged = home / "incoming"
+            if profile:
+                image = home / uuid.uuid4().hex
+                shutil.copy2(source, image)
+                staged.symlink_to(image)
+            else:
+                shutil.copy2(source, staged)
+            staged.replace(self.bin)
+
+        update()
+        return update
+
+    def wait_updated(self, peer, before):
+        end = time.monotonic() + 12
+        while time.monotonic() < end:
+            self.assertIsNone(peer.p.poll())
+            generation = peer.call("capabilities")["engine_generation"]
+            if generation != before:
+                self.assertEqual(self.receipt.read_text(), generation)
+                return generation
+            time.sleep(0.1)
+        self.fail("MCP engine did not switch on the existing connection")
+
+    def test_live_update_waits_for_lead_and_preserves_receipts(self):
+        update = self.install_engine()
+        peer, inv, _, _ = self.dynamic_catalog()
+        other = Peer(self)
+        before = self.receipt.read_text()
+        call = self.workflow_call(peer, inv, "build", request_id="same-call")
+        spec = dict(call, phase="investigate", step="spec", lead=True)
+        preview = peer.call("preview", **spec)
+        start = dict(invocation_id=inv, preview_id=preview["preview_id"], request_id="same-start")
+        run = peer.call("start_lead", **start)["run_id"]
+        self.skill.unlink()
+        update()
+        # A newly started panel and a second idle MCP must wait as well.
+        self.assertIn("value", self.panel("load"))
+        time.sleep(1.3)
+        for connection in (peer, other):
+            self.assertEqual(connection.call("capabilities")["engine_generation"], before)
+        self.assertEqual(self.receipt.read_text(), before)
+        self.assertFalse(self.skill.exists())
+        self.assertEqual(peer.call("status", run_id=run)["workers"][0]["state"], "running")
+        peer.call("decide", run_id=run, action="accepted", report="kept")
+        generation = self.wait_updated(peer, before)
+        stamp = self.file.stat().st_mtime_ns
+        self.assertEqual(self.wait_updated(other, before), generation)
+        self.assertEqual(self.file.stat().st_mtime_ns, stamp)
+        self.assertTrue(self.skill.is_file())
+        other.call("status", run_id=run, error=True)
+        self.assertEqual(peer.call("start_lead", **start)["run_id"], run)
+        self.assertEqual(self.workflow_call(peer, inv, "build", request_id="same-call"), call)
+        view = peer.call("workflow", invocation_id=inv)
+        self.assertNotIn("request_id", view["workflow_calls"][0])
+        self.assertEqual(view["workflow_calls"][0]["accepted"]["spec"], run)
+        # Another update with a cached ticket must retain the invocation,
+        # its dependencies and the receipt for the original request.
+        code = peer.call("preview", **call, phase="implement", step="code", lead=True)
+        update()
+        self.wait_updated(peer, generation)
+        follow = peer.call("start_lead", invocation_id=inv, preview_id=code["preview_id"], request_id="next")
+        self.assertEqual(peer.call("status", run_id=run)["decision"], "accepted")
+        peer.call("decide", run_id=follow["run_id"], action="accepted")
+
+    def test_live_update_follows_profile_wrapper(self):
+        # The Nix wrapper lives at a stable profile path, but its engine
+        # and the wrapper itself both live under a version-specific prefix.
+        home = Path(self.env["HOME"])
+        self.bin = home / "profile" / "agent-routes"
+        self.receipt = self.file.with_name(".synced-engine")
+
+        def switch():
+            release = home / uuid.uuid4().hex
+            release.mkdir()
+            image = release / "agent-routes-engine"
+            source = BIN.with_name(image.name)
+            shutil.copy2(source if source.is_file() else BIN, image)
+            wrapper = release / "agent-routes"
+            wrapper.write_text(f'#!{shutil.which("bash")}\nexport AGENT_ROUTES_BIN="$0"\nexec "{image}" "$@"\n')
+            wrapper.chmod(0o700)
+            tmp = home / "incoming"
+            tmp.symlink_to(release)
+            tmp.replace(self.bin.parent)
+
+        switch()
+        self.cli("init")
+        peer = Peer(self)
+        before = self.receipt.read_text()
+        self.assertEqual(peer.call("capabilities")["engine_generation"], before)
+        switch()
+        self.wait_updated(peer, before)
+        self.assertEqual(peer.request("ping", {}), {})
+
+    def test_update_new_mcp_waits_for_existing_run_without_receipt(self):
+        self.install_engine()
+        old, inv, _, _ = self.dynamic_catalog()
+        call = self.workflow_call(old, inv, "build")
+        run = self.dispatch(old, dict(call, phase="investigate", step="spec", lead=True), "legacy")
+        # A v2 profile upgraded from a pre-handoff release has no receipt.
+        self.receipt.unlink()
+        self.skill.unlink()
+        fresh = Peer(self)
+        current = fresh.call("capabilities")["engine_generation"]
+        self.assertFalse(self.receipt.exists())
+        self.assertFalse(self.skill.exists())
+        self.assertFalse(old.call("status", run_id=run)["finished"])
+        old.call("decide", run_id=run, action="accepted")
+        # No client reconnect or additional MCP request triggers the retry.
+        for _ in range(120):
+            if self.receipt.exists():
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.receipt.read_text(), current)
+        self.assertTrue(self.skill.is_file())
+        self.assertEqual(old.call("status", run_id=run)["decision"], "accepted")
+        fresh.call("status", run_id=run, error=True)
+
+    def test_live_update_profile_switch_during_authorization(self):
+        update = self.install_engine(profile=True)
+        self.cli("init")
+        peer = Peer(self, True)
+        before = self.receipt.read_text()
+        inv = peer.call("open", command_id="team", goal="test", lead_model="other")
+        args = dict(invocation_id=inv["invocation_id"], folder=str(self.root.parent), purpose="local")
+        peer.send(dict(id="approve", method="tools/call",
+                       params=dict(name="routes_authorize", arguments=args)))
+        prompt = json.loads(peer.p.stdout.readline())
+        self.assertEqual(prompt["method"], "elicitation/create")
+        update()
+        time.sleep(1.3)
+        self.assertEqual(self.receipt.read_text(), before)
+        peer.send(dict(id=prompt["id"], result=dict(action="accept", content=dict(allow=True))))
+        response = json.loads(peer.p.stdout.readline())
+        self.assertEqual(response["id"], "approve")
+        scope = response["result"]["structuredContent"]["scope_id"]
+        self.wait_updated(peer, before)
+        req = dict(invocation_id=inv["invocation_id"], phase="investigate", scope_id=scope,
+                   assignments=[dict(participant_id=inv["participants"][0]["id"], goal="test")])
+        self.assertEqual(peer.call("preview", **req, files=["private"])["workspace"], str(self.root.parent))
+        self.assertFalse(peer.prompts)
+
+    def test_live_update_retries_failed_image_and_failed_sync(self):
+        update = self.install_engine()
+        self.cli("init")
+        peer = Peer(self, False)
+        inv = peer.call("open", command_id="team", goal="test", lead_model="other", local_only=True)
+        before = self.receipt.read_text()
+        damaged = self.bin.with_name("damaged")
+        damaged.write_text("#!/no/such/interpreter\n")
+        damaged.chmod(0o700)
+        damaged.replace(self.bin)
+        time.sleep(1.3)
+        self.assertEqual(peer.call("capabilities")["engine_generation"], before)
+        journal = self.file.with_name(".migration.json")
+        journal.write_text("pending")
+        update()
+        time.sleep(1.3)
+        self.assertEqual(self.receipt.read_text(), before)
+        self.assertEqual(journal.read_text(), "pending")
+        journal.unlink()
+        self.wait_updated(peer, before)
+        self.assertTrue(peer.call("workflow", invocation_id=inv["invocation_id"])["local_only"])
+
+    def test_update_sync_keeps_unchanged_catalog_bytes(self):
+        update = self.install_engine()
+        self.cli("init")
+        # A compact v2 catalog with omitted defaults, as on first tray launch.
+        doc = json.loads(self.file.read_bytes())
+        doc["tray"] = False
+        if not doc.get("notices"):
+            doc.pop("notices", None)
+        original = json.dumps(doc).encode()
+        self.file.write_bytes(original)
+        inode = self.file.stat().st_ino
+        self.skill.unlink()
+        before = self.receipt.read_text()
+        update()
+        self.assertIn("value", self.panel("load"))
+        self.assertNotEqual(self.receipt.read_text(), before)
+        self.assertTrue(self.skill.is_file())
+        self.assertEqual(self.file.stat().st_ino, inode)
+        self.assertEqual(self.file.read_bytes(), original)
+
+    def test_update_panel_full_sync_once_preserves_edits_and_reconciles_grants(self):
+        update = self.install_engine()
+        self.cli("init")
+        self.grant(command_id="team", audience="team", key="", models=[], full_snapshot=True)
+        self.grant(command_id="team")
+        # Simulate the missing integration left by 1.0.86.
+        doc = json.loads(self.file.read_text())
+        doc["targets"]["office"] = doc["targets"].pop("test")
+        doc["routes"]["team"]["participants"][0]["integration"] = "office"
+        doc["routes"]["second"] = dict(doc["routes"]["team"], participants=[
+            dict(doc["routes"]["team"]["participants"][0], id="a" * 32)])
+        self.file.write_text(json.dumps(doc))
+        self.skill.write_text("local edits\n")
+        db = self.file.with_name("project-permissions-v2.json")
+        before = self.receipt.read_text()
+        update()
+        self.assertIn("value", self.panel("load"))
+        self.assertNotEqual(self.receipt.read_text(), before)
+        self.assertEqual(self.skill.read_text(), "local edits\n")
+        self.assertTrue((self.skill.parents[1] / "second/SKILL.md").exists())
+        self.assertEqual(json.loads(db.read_text())[-1]["suspended_target"], "unresolved")
+        stamp = [p.stat().st_mtime_ns for p in (db, self.file, self.receipt)]
+        peer = Peer(self)
+        self.assertIn("project_access_warning", peer.call("open", command_id="team", goal="test", lead_model="other"))
+        self.panel("load")
+        self.assertEqual([p.stat().st_mtime_ns for p in (db, self.file, self.receipt)], stamp)
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_live_update_can_dispatch_while_waiting_for_idle(self):
+        update = self.install_engine()
+        peer, inv, _, _ = self.dynamic_catalog()
+        call = self.workflow_call(peer, inv, "build")
+        lead = self.dispatch(peer, dict(call, phase="investigate", step="spec", lead=True), "original")
+        team = peer.call("open", command_id="team", goal="test", lead_model="other")
+        member = dict(participant_id=team["participants"][0]["id"], goal="local test")
+        plan = peer.call("preview", invocation_id=team["invocation_id"], phase="investigate",
+                         files=["file"], assignments=[member])
+        before = self.receipt.read_text()
+        update()
+        run = peer.call("start", invocation_id=team["invocation_id"], preview_id=plan["preview_id"],
+                        recipient_labels=plan["recipient_labels"], request_id="during")["run_id"]
+        self.assertEqual(self.wait_done(peer, run)["workers"][0]["state"], "completed")
+        self.assertEqual(peer.call("capabilities")["engine_generation"], before)
+        peer.call("decide", run_id=lead, action="accepted")
+        self.wait_updated(peer, before)
+        peer.call("decide", run_id=run, action="accepted")
+        self.assertEqual(peer.call("status", run_id=run)["decision"], "accepted")
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_live_update_waits_for_worker_queue(self):
+        update = self.install_engine()
+        self.cli("init")
+        self.grant(command_id="team")
+        doc = json.loads(self.file.read_text())
+        team = doc["routes"]["team"]
+        members = team["participants"]
+        team.update(key=self.v1086_route_key(team), calls=2)
+        members.append(dict(members[0], id="a" * 32))
+        self.file.write_text(json.dumps(doc))
+        db = self.file.with_name("project-permissions-v2.json")
+        before = self.receipt.read_text()
+
+        def during():
+            update()
+            time.sleep(1.3)
+            self.assertEqual(self.receipt.read_text(), before)
+            self.assertNotIn("protocol", json.loads(db.read_text())[0])
+
+        peer, run = self.check_queued_route(members, during, workflow=False)
+        self.wait_updated(peer, before)
+        self.assertEqual(json.loads(db.read_text())[0]["protocol"], 3)
+        self.assertEqual(peer.call("status", run_id=run)["decision"], "accepted")
 
     def test_auto_refresh_upgrades_only_intact_installed_commands(self):
         self.cli("init")
@@ -975,13 +1325,17 @@ fi""",
         data = {"version": 2, "id": 1, "action": action, **args}
         return json.loads(
             subprocess.check_output(
-                [BIN, "_panel"],
+                [self.bin, "_panel"],
                 input=json.dumps(data) + "\n",
                 text=True,
                 env=self.env,
                 cwd=self.root,
             )
         )
+
+    def save_entry(self, group, key, **args):
+        revision = self.panel("load")["value"]["revision"]
+        return self.panel("save", group=group, key=key, revision=revision, **args)["value"]
 
     def test_panel_activity_watch_tracks_commits_and_only_sends_changed_rows(self):
         self.cli("status")
@@ -1102,25 +1456,33 @@ fi""",
     def test_archive_and_catalog_recover_as_one_edit(self):
         self.cli("init")
         state = self.panel("load")["value"]
+        route = state["catalog"]["routes"]["team"]
+        state = self.panel("save", group="routes", key="team", revision=state["revision"],
+                           value=dict(route, name="Edited"))["value"]
         before = self.file.read_text()
+        keys = self.file.with_name("route-keys-v2.json")
+        before_keys = keys.read_text()
         archive = self.file.with_name("archive-v2.json")
         archive.write_text("invalid")
         deletion = dict(group="routes", key="team", revision=state["revision"], delete=True)
         self.assertIn("error", self.panel("save", **deletion))
         self.assertEqual(self.file.read_text(), before)
+        self.assertEqual(keys.read_text(), before_keys)
         self.assertEqual(archive.read_text(), "invalid")
         archive.unlink()
         self.assertIn("value", self.panel("save", **deletion))
-        # Simulate interruption between writing the sidecar and the catalog.
+        self.assertFalse(keys.exists())
+        # Simulate interruption after writing both sidecars but not the catalog.
         journal = self.file.with_name(".migration.json")
         journal.write_text(json.dumps([
-            {archive.name: None, self.file.name: before},
-            {archive.name: archive.read_text(), self.file.name: self.file.read_text()},
+            {archive.name: None, keys.name: before_keys, self.file.name: before},
+            {archive.name: archive.read_text(), keys.name: None, self.file.name: self.file.read_text()},
         ]))
         self.file.write_text(before)
         self.assertEqual(self.panel("archive", group="routes")["value"], [])
         self.assertFalse(journal.exists())
         self.assertFalse(archive.exists())
+        self.assertEqual(keys.read_text(), before_keys)
         self.assertEqual(self.panel("load")["value"], state)
 
     def test_panel_hermes_login_portability(self):
@@ -1822,6 +2184,245 @@ fi""",
             request_id=key,
         )["run_id"]
 
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_workflow_decision_tracks_effective_route_and_executor(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        route = doc["routes"]["team"]
+        self.assertNotIn("key", route)
+        member = route["participants"][0]
+        doc["targets"]["other"] = dict(doc["targets"]["test"])
+        step = {"id": "inspect", "phase": "investigate", "outcome": "Inspect", "acceptance": "Report"}
+        nodes = [
+            dict(step, routes=["team"]),
+            dict(step, id="verify", lead=True, requires=["inspect"]),
+        ]
+        doc["workflows"]["flow"] = {"key": "a" * 32, "graph": {"kind": "workflow", "calls": 1, "nodes": nodes}}
+        self.file.write_text(json.dumps(doc))
+        peer = Peer(self, False)
+
+        def completed():
+            inv = peer.call("open", command_id="flow", goal="test", lead_model="other")["invocation_id"]
+            req = {"invocation_id": inv, "workflow": "flow", "phase": "investigate"}
+            worker = {"participant_id": member["id"], "goal": "local test"}
+            inspect = dict(req, step="inspect", files=["file"], assignments=[worker])
+            run = self.dispatch(peer, inspect, "inspect-" + inv)
+            self.assertEqual(self.wait_done(peer, run)["workers"][0]["state"], "completed")
+            return run, dict(req, step="verify", lead=True)
+
+        def edit(group, key, **changes):
+            state = self.panel("load")["value"]
+            value = dict(state["catalog"][group][key], **changes)
+            return self.panel("save", group=group, key=key, revision=state["revision"], value=value)["value"]
+
+        first, followup = completed()
+        second, verify = completed()
+        pending, _ = completed()
+        edit("routes", "team")
+        peer.call("decide", run_id=first, action="accepted")
+        peer.call("preview", **followup)
+        edit("routes", "team", name="New display name")
+        edit("targets", "other", kind="hermes")
+        edit("targets", "test", name="Cosmetic")
+        peer.call("decide", run_id=second, action="accepted")
+        peer.call("preview", **verify)
+
+        def stale():
+            reply = peer.call("decide", run_id=pending, action="accepted", error=True)
+            self.assertIn("workflow step changed", reply["error"])
+            self.assertIn("workflow step changed", peer.call("preview", **followup, error=True)["error"])
+
+        edit("targets", "test", kind="hermes")
+        stale()
+        edit("targets", "test", kind="codex", profile="office")
+        stale()
+        edit("targets", "test", profile=doc["targets"]["test"]["profile"])
+        peer.call("preview", **followup)
+        # A new command with the same people still invalidates the decision.
+        doc = json.loads(self.file.read_text())
+        doc["routes"]["team"]["key"] = "b" * 32
+        self.file.write_text(json.dumps(doc))
+        stale()
+        self.assertEqual(peer.prompts, [])
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_workflow_ignores_ineligible_reviewers_when_accepting_investigation(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        doc["targets"]["reviewer"] = doc["targets"]["test"].copy()
+        members = doc["routes"]["team"]["participants"]
+        reviewer = dict(members[0], id="b" * 32, integration="reviewer", phases=["review"])
+        members.append(reviewer)
+        node = dict(id="inspect", phase="investigate", outcome="Inspect", acceptance="Report")
+        nodes = [
+            dict(node, routes=["team"], participants=[dict(reviewer, id="c" * 32)]),
+            dict(node, id="verify", lead=True, requires=["inspect"]),
+        ]
+        doc["workflows"]["flow"] = dict(key="a" * 32, graph=dict(kind="workflow", calls=1, nodes=nodes))
+        self.file.write_text(json.dumps(doc))
+        peer = Peer(self, False)
+        inv = peer.call("open", command_id="flow", goal="test", lead_model="other")
+        req = dict(invocation_id=inv["invocation_id"], workflow="flow", phase="investigate")
+        worker = dict(participant_id=members[0]["id"], goal="local test")
+        run = self.dispatch(peer, dict(req, step="inspect", files=["file"], assignments=[worker]), "run")
+        self.assertEqual(self.wait_done(peer, run)["workers"][0]["state"], "completed")
+        self.save_entry("targets", "reviewer", value=dict(doc["targets"]["reviewer"], profile="office"))
+        peer.call("decide", run_id=run, action="accepted")
+        peer.call("preview", **req, step="verify", lead=True)
+        # Making the routed reviewer eligible is a real change to the step.
+        reviewer["phases"].append("investigate")
+        self.save_entry("routes", "team", value=doc["routes"]["team"])
+        stale = peer.call("preview", **req, step="verify", lead=True, error=True)
+        self.assertIn("workflow step changed", stale["error"])
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_workflow_stamp_uses_effective_effort_and_excludes_lead_alias(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        doc["targets"]["excluded"] = dict(doc["targets"]["test"])
+        team = doc["routes"]["team"]
+        (member,) = team["participants"]
+        member["phase_effort"] = {"investigate": "high", "review": "high"}
+        alias = dict(member, id="c" * 32, model="openai:other-latest", integration="excluded")
+        node = dict(phase="investigate", outcome="Inspect", acceptance="Report")
+        nodes = [dict(node, id="inspect", routes=["team"], participants=[alias]),
+                 dict(node, id="verify", lead=True, requires=["inspect"])]
+        doc["workflows"]["flow"] = dict(key="b" * 32, graph=dict(kind="workflow", calls=1, nodes=nodes))
+        self.file.write_text(json.dumps(doc))
+        peer = Peer(self, False)
+        inv = peer.call("open", command_id="flow", goal="test", lead_model="other")
+        req = dict(invocation_id=inv["invocation_id"], workflow="flow", phase="investigate")
+        run = self.dispatch(peer, dict(req, step="inspect", files=["file"],
+                                      assignments=[dict(participant_id=member["id"], goal="local test")]), "inspect")
+        self.assertEqual(self.wait_done(peer, run)["workers"][0]["state"], "completed")
+        member["phase_effort"]["review"] = "low"
+        self.save_entry("routes", "team", value=team)
+        self.save_entry("targets", "excluded", value=dict(doc["targets"]["excluded"], profile="office"))
+        peer.call("decide", run_id=run, action="accepted")
+        followup = dict(req, step="verify", lead=True)
+        peer.call("preview", **followup)
+        member["phase_effort"]["investigate"] = "low"
+        self.save_entry("routes", "team", value=team)
+        self.assertIn("workflow step changed", peer.call("preview", **followup, error=True)["error"])
+        member["phase_effort"]["investigate"] = "high"
+        self.save_entry("routes", "team", value=team)
+        peer.call("preview", **followup)
+        alias["model"] = "available"
+        self.save_entry("workflows", "flow", value=doc["workflows"]["flow"])
+        self.assertIn("workflow step changed", peer.call("preview", **followup, error=True)["error"])
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_first_route_save_keeps_queued_work_and_call_budget(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        team = doc["routes"]["team"]
+        members = team["participants"]
+        members.append(dict(members[0], id="a" * 32))
+        step = dict(id="inspect", phase="investigate", outcome="Inspect", acceptance="Report", routes=["team"])
+        doc["workflows"]["flow"] = dict(key="b" * 32, graph=dict(kind="workflow", calls=2, nodes=[step]))
+        self.file.write_text(json.dumps(doc))
+        state = self.panel("load")["value"]
+        self.assertNotIn("key", state["catalog"]["routes"]["team"])
+
+        def persist_key():
+            saved = self.panel("save", group="routes", key="team", revision=state["revision"], value=team)
+            self.assertEqual(saved["value"]["catalog"]["routes"]["team"]["key"], self.v1086_route_key(team))
+
+        self.check_queued_route(members, persist_key, workflow=True)
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_imported_grant_protocol_upgrade_keeps_queued_work(self):
+        self.check_imported_grant_upgrade(sync=True)
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_imported_grant_first_save_keeps_queued_work(self):
+        self.check_imported_grant_upgrade(sync=False)
+
+    def check_imported_grant_upgrade(self, *, sync):
+        self.cli("init")
+        self.grant(command_id="team")
+        db = self.file.with_name("project-permissions-v2.json")
+        (original,) = json.loads(db.read_text())
+        self.assertNotIn("protocol", original)
+        # 1.0.86 persists the previous roster key inline when adding a member.
+        doc = json.loads(self.file.read_text())
+        route = doc["routes"]["team"]
+        route.update(key=self.v1086_route_key(route), calls=2)
+        members = route["participants"]
+        members.append(dict(members[0], id="a" * 32))
+        self.file.write_text(json.dumps(doc))
+
+        def upgrade():
+            if sync:
+                self.cli("sync")
+            else:
+                self.save_entry("routes", "team", value=route)
+            self.assertEqual(json.loads(db.read_text()), [dict(original, protocol=3)])
+            self.assertEqual(self.panel("load")["value"]["catalog"]["routes"]["team"], route)
+
+        self.check_queued_route(members, upgrade, workflow=False)
+
+    def check_queued_route(self, members, while_queued, *, workflow):
+        # A claimed slot may still be checking the catalog. Have the first mock
+        # signal actual startup, then hold the slot until the save has committed.
+        fake = Path(self.env["HOME"]) / "codex"
+        sleep = "/bin/sleep" if os.uname().sysname == "Darwin" else Path(shutil.which("sleep")).resolve()
+        hook = "read -r -d '' task || true"
+        fake.write_text(fake.read_text().replace(hook, hook + f"""
+if [[ "$task" == *"local test hold"* ]]; then
+echo '{{"type":"item.started","item":{{"type":"reasoning"}}}}'
+while [[ ! -e resume ]]; do {sleep} 0.05; done
+fi"""))
+        peer = Peer(self, False)
+        inv = peer.call("open", command_id="flow" if workflow else "team", goal="test", lead_model="other")
+        workers = [dict(participant_id=p["id"], goal="local test") for p in members]
+        workers[0]["goal"] = "local test hold"
+        request = dict(invocation_id=inv["invocation_id"], phase="investigate", parallelism=1, assignments=workers)
+        if workflow:
+            request.update(workflow="flow", step="inspect", files=["file"])
+        else:
+            request.update(scope_id=inv["project_access"][0]["scope_id"], files=["private"])
+        run = self.dispatch(peer, request, "queue")
+        try:
+            for _ in range(200):
+                first, second = peer.call("status", run_id=run)["workers"]
+                if first.get("progress", {}).get("stage") == "thinking":
+                    break
+                time.sleep(0.025)
+            else:
+                self.fail(first)
+            self.assertEqual(second["state"], "queued")
+            while_queued()
+            job = Path(self.env["XDG_STATE_HOME"]) / "agent-routes/v2" / run / "1"
+            (next(job.glob("stage-*/workspace")) / "resume").touch()
+            done = self.wait_done(peer, run)
+        finally:
+            if not peer.call("status", run_id=run)["finished"]:
+                peer.call("cancel", run_id=run)
+                self.wait_done(peer, run)
+        self.assertEqual([w["state"] for w in done["workers"]], ["completed", "completed"])
+        peer.call("decide", run_id=run, action="accepted")
+        return peer, run
+
+    @unittest.skipUnless(os.getenv("AR_ISOLATION_TEST"), "requires usable OS sandbox")
+    def test_standalone_preview_distinguishes_derived_key_from_route_edit(self):
+        self.cli("init")
+        peer = Peer(self, False)
+        inv = peer.call("open", command_id="team", goal="test", lead_model="other")
+        team = self.panel("load")["value"]["catalog"]["routes"]["team"]
+        worker = dict(participant_id=team["participants"][0]["id"], goal="local test")
+        req = dict(invocation_id=inv["invocation_id"], phase="investigate", files=["file"], assignments=[worker])
+        plan = peer.call("preview", **req)
+        self.save_entry("routes", "team", value=team)
+        run = peer.call("start", invocation_id=inv["invocation_id"], preview_id=plan["preview_id"],
+                        request_id="saved")["run_id"]
+        self.assertEqual(self.wait_done(peer, run)["workers"][0]["state"], "completed")
+        plan = peer.call("preview", **req)
+        self.save_entry("routes", "team", value=dict(team, public_instructions="Changed"))
+        stale = peer.call("start", invocation_id=inv["invocation_id"], preview_id=plan["preview_id"],
+                          request_id="changed", error=True)
+        self.assertIn("stale preview", stale["error"])
+
     def test_decisions_follow_current_dependencies(self):
         self.cli("init")
         doc = json.loads(self.file.read_text())
@@ -2157,6 +2758,483 @@ fi""",
         rows = self.grant(command_id="team", key="", models=[], audience="team")
         (team,) = [row for row in rows if row["audience"] == "team"]
         self.assertNotIn("recipient_label", team)
+
+    def test_revoke_with_invalid_catalog_requires_no_repair(self):
+        self.cli("init")
+        (grant,) = self.grant(command_id="team")
+        original = self.file.read_bytes()
+        self.file.write_text('{"version":')
+        (listed,) = self.panel("project_access_list")["value"]
+        self.assertEqual(listed["id"], grant["id"])
+        req = self.access_request(command_id="team")
+        for action in ("project_access_preview", "project_access_grant"):
+            self.assertIn("invalid document", self.panel(action, **req)["error"])
+        journal = self.file.with_name(".migration.json")
+        journal.write_text("pending")
+        self.assertIn("requires recovery", self.panel("project_access_list")["error"])
+        revoke = {"grant_id": grant["id"]}
+        self.assertIn("requires recovery", self.panel("project_access_revoke", **revoke)["error"])
+        journal.unlink()
+        self.assertEqual(self.panel("project_access_revoke", **revoke)["value"], [])
+        self.assertEqual(self.file.read_text(), '{"version":')
+        self.file.write_bytes(original)
+        self.assertNotIn("project_access", Peer(self).call("open", command_id="team", goal="test"))
+
+    def test_target_rename_keeps_narrow_project_permissions(self):
+        self.cli("init")
+        subprocess.check_call(["git", "init", "--quiet", "--template="], cwd=self.root.parent, env=self.env)
+        doc = json.loads(self.file.read_text())
+        parts = doc["routes"]["team"]["participants"]
+        parts.append(dict(parts[0], id="a" * 32, model="second"))
+        self.file.write_text(json.dumps(doc))
+        self.grant(command_id="team", audience="team", key="", models=[], full_snapshot=True,
+                   all_projects=True, path="")
+        self.grant(command_id="team", audience="integration", models=[])
+        self.grant(command_id="team")
+        db = self.file.with_name("project-permissions-v2.json")
+        rows = json.loads(db.read_text())
+        del rows[-1]["audience"]  # Original v2 rows default to model scope.
+        peer = Peer(self, False)
+
+        def check(target):
+            opened = peer.call("open", command_id="team", goal="test", lead_model="other")
+            scope = opened["project_access"][0]["scope_id"]
+            for audience, part in zip(("model", "integration"), parts):
+                req = dict(
+                    invocation_id=opened["invocation_id"], scope_id=scope, phase="investigate",
+                    assignments=[dict(participant_id=part["id"], goal="test")],
+                )
+                (rule,) = peer.call("preview", **req, files=["private"])["project_access"]
+                self.assertEqual((rule["key"], rule["audience"]), (target, audience))
+                denied = peer.call("preview", **req, full_snapshot=True, error=True)
+                self.assertIn("excludes full snapshot", denied["error"])
+
+        state = self.panel("load")["value"]
+        request = dict(group="targets", original="test", key="office", revision=state["revision"],
+                       value=state["catalog"]["targets"]["test"])
+        before = self.file.read_text()
+        collision = json.dumps(rows + [dict(rows[-1], key="office", full_snapshot=True)])
+        db.write_text(collision)
+        self.assertIn("conflicting project permission", self.panel("save", **request)["error"])
+        self.assertEqual((self.file.read_text(), db.read_text()), (before, collision))
+        grants = json.dumps(rows)
+        db.write_text(grants)
+        # A display edit does not touch the grant file, even with old rows.
+        same_id = dict(request, key="test", value=dict(request["value"], name="Edited"))
+        state = self.panel("save", **same_id)["value"]
+        self.assertEqual(db.read_text(), grants)
+        request.update(revision=state["revision"], value=state["catalog"]["targets"]["test"])
+        before = self.file.read_text()
+        check("test")
+        self.assertIn("value", self.panel("save", **request))
+        # 1.0.86 must reject the renamed grant file even if it reads the old
+        # catalog between the two writes. Its Grant parser rejects new fields.
+        self.assertEqual(json.loads(db.read_text()), [
+            dict(row, key="office", protocol=3) if row["key"] == "test" else row for row in rows
+        ])
+        check("office")
+        # An account mismatch must not fall through to the wider team rule.
+        auth = Path(self.env["HOME"]) / ".codex/auth.json"
+        original_auth = auth.read_bytes()
+        changed_auth = json.loads(original_auth)
+        changed_auth["tokens"]["account_id"] = "other"
+        try:
+            auth.write_text(json.dumps(changed_auth))
+            opened = peer.call("open", command_id="team", goal="test", lead_model="other")
+            denied = peer.call(
+                "preview", invocation_id=opened["invocation_id"],
+                scope_id=opened["project_access"][0]["scope_id"], phase="investigate",
+                files=["private"], assignments=[dict(participant_id=parts[0]["id"], goal="test")],
+                error=True,
+            )
+            self.assertIn("missing for this account", denied["error"])
+        finally:
+            auth.write_bytes(original_auth)
+        # Crash with renamed grants in place but the old catalog still on disk.
+        journal = self.file.with_name(".migration.json")
+        journal.write_text(json.dumps([
+            {db.name: grants, self.file.name: before},
+            {db.name: db.read_text(), self.file.name: self.file.read_text()},
+        ]))
+        self.file.write_text(before)
+        pending_grants = db.read_bytes()
+        pending_journal = journal.read_bytes()
+        for action, args in (
+            ("project_access_list", {}),
+            ("project_access_revoke", {"grant_id": rows[-1]["id"]}),
+        ):
+            with self.subTest(action=action):
+                self.assertIn("requires recovery", self.panel(action, **args)["error"])
+                self.assertEqual(db.read_bytes(), pending_grants)
+                self.assertEqual(journal.read_bytes(), pending_journal)
+        self.assertEqual(self.panel("load")["value"], state)
+        self.assertEqual(db.read_text(), grants)
+        self.assertFalse(journal.exists())
+        check("test")
+        self.assertEqual(peer.prompts, [])
+
+    def test_archived_permissions_follow_the_original_target(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        people = doc["routes"]["team"]["participants"]
+        people.append(dict(people[0], id="a" * 32, model="second"))
+        direct = [dict(p, id=k * 32) for p, k in zip(people, "bc")]
+        step = dict(id="inspect", phase="investigate", outcome="Inspect", acceptance="Report")
+        doc["workflows"] = {
+            "direct": dict(key="d" * 32, graph=dict(kind="workflow", nodes=[dict(step, participants=direct)])),
+            "linked": dict(key="e" * 32, graph=dict(kind="workflow", nodes=[dict(step, routes=["team"])])),
+        }
+        self.file.write_text(json.dumps(doc))
+        commands = {"direct": direct, "linked": people, "team": people}
+        for command in commands:
+            self.grant(command_id=command, audience="team", key="", models=[], full_snapshot=True)
+            self.grant(command_id=command, audience="integration", models=[])
+            self.grant(command_id=command)
+        deleted = []
+        for group, key in (("workflows", "direct"), ("workflows", "linked"),
+                           ("routes", "team"), ("targets", "test")):
+            self.save_entry(group, key, delete=True)
+            deleted.append((group, key, self.panel("archive", group=group)["value"][0]["id"]))
+
+        replacement = dict(kind="codex", name="Replacement")
+        self.save_entry("targets", "test", new=True, value=replacement)
+        self.save_entry("targets", "office", original="test", value=replacement)
+        for group, key, item in reversed(deleted):
+            self.save_entry(group, key, restore=item)
+
+        self.assert_narrow_target_access(commands)
+
+    def assert_narrow_target_access(self, commands):
+        peer = Peer(self, False)
+        for command, members in commands.items():
+            opened = peer.call("open", command_id=command, goal="test", lead_model="other")
+            for audience, person in zip(("model", "integration"), members):
+                with self.subTest(command=command, audience=audience):
+                    req = dict(invocation_id=opened["invocation_id"], phase="investigate",
+                               scope_id=opened["project_access"][0]["scope_id"],
+                               assignments=[dict(participant_id=person["id"], goal="test")])
+                    if command != "team":
+                        req.update(workflow=command, step="inspect")
+                    (rule,) = peer.call("preview", **req, files=["private"])["project_access"]
+                    self.assertEqual((rule["key"], rule["audience"]), ("test", audience))
+                    denied = peer.call("preview", **req, full_snapshot=True, error=True)
+                    self.assertIn("excludes full snapshot", denied["error"])
+        self.assertFalse(peer.prompts)
+
+    def test_live_commands_keep_detached_target_grants_through_slug_reuse(self):
+        self.cli("init")
+        catalog = self.panel("load")["value"]["catalog"]
+        target = catalog["targets"]["test"]
+        team = catalog["routes"]["team"]
+        people = team["participants"]
+        people.append(dict(people[0], id="a" * 32, model="second"))
+        self.save_entry("routes", "team", value=team)
+        node = dict(id="inspect", phase="investigate", routes=["team"], outcome="Inspect", acceptance="Report")
+        flow = dict(name="Flow", key="c" * 32, graph=dict(kind="workflow", nodes=[node]))
+        self.save_entry("workflows", "flow", value=flow, new=True)
+        for cmd in ("team", "flow"):
+            self.grant(command_id=cmd, audience="team", models=[], key="", full_snapshot=True)
+            self.grant(command_id=cmd, audience="integration", models=[])
+            self.grant(command_id=cmd)
+        db = self.file.with_name("project-permissions-v2.json")
+        original = json.loads(db.read_text())
+        self.save_entry("targets", "other", new=True, value=target)
+        self.save_entry("routes", "team", value=dict(team, participants=[dict(p, integration="other") for p in people]))
+        self.save_entry("targets", "test", delete=True)
+        (deleted,) = self.panel("archive", group="targets")["value"]
+        replacement = dict(kind="codex", name="Replacement")
+        self.save_entry("targets", "test", new=True, value=replacement)
+        self.save_entry("targets", "office", original="test", value=replacement)
+        self.save_entry("targets", "test", restore=deleted["id"])
+        self.save_entry("routes", "team", value=team)
+
+        self.assert_narrow_target_access({"team": people, "flow": people})
+        self.assertEqual([(r["id"], r["key"]) for r in json.loads(db.read_text())],
+                         [(r["id"], r["key"]) for r in original])
+
+    def test_archived_target_rules_are_isolated_by_deletion_id(self):
+        self.cli("init")
+        catalog = self.panel("load")["value"]["catalog"]
+        team = catalog["routes"]["team"]
+        (member,) = team["participants"]
+        target = catalog["targets"]["test"]
+        self.save_entry("targets", "other", new=True, value=target)
+        detached = dict(team, participants=[dict(member, integration="other")])
+
+        def detach_and_delete():
+            self.save_entry("routes", "team", value=detached)
+            self.save_entry("targets", "test", delete=True)
+            return self.panel("archive", group="targets")["value"][0]["id"]
+
+        (original,) = self.grant(command_id="team")
+        first = detach_and_delete()
+        self.save_entry("targets", "test", new=True, value=target)
+        self.save_entry("routes", "team", value=team)
+        archived, replacement = self.grant(command_id="team", full_snapshot=True)
+        self.assertTrue(archived["unavailable"])
+        second = detach_and_delete()
+        peer = Peer(self, False)
+        for item, active, inactive in ((second, replacement, original), (first, original, replacement)):
+            self.save_entry("targets", "test", restore=item)
+            self.save_entry("routes", "team", value=team)
+            rows = self.panel("project_access_list")["value"]
+            self.assertEqual({r["id"]: r.get("unavailable", False) for r in rows},
+                             {active["id"]: False, inactive["id"]: True})
+            inv = peer.call("open", command_id="team", goal="test", lead_model="other")
+            (rule,) = inv["project_access"]
+            self.assertEqual(rule["full_snapshot"], active["full_snapshot"])
+            if item == second:
+                detach_and_delete()
+
+    def test_old_target_rename_never_falls_through_to_team(self):
+        self.cli("init")
+        node = dict(id="inspect", phase="investigate", routes=["team"], outcome="Inspect", acceptance="Report")
+        flow = dict(name="Flow", key="c" * 32, graph=dict(kind="workflow", nodes=[node]))
+        self.save_entry("workflows", "flow", value=flow, new=True)
+        peer = Peer(self, False)
+        commands = ("team", "flow")
+        grants = {}
+        for cmd in commands:
+            self.grant(command_id=cmd, audience="team", models=[], key="", full_snapshot=True)
+            grants[cmd] = self.grant(command_id=cmd)[-1]["id"]
+
+        def opened(client, cmd):
+            return client.call("open", command_id=cmd, goal="test", lead_model="other")
+
+        previous = {cmd: opened(peer, cmd) for cmd in commands}
+        # 1.0.86 changes the references, leaving permissions on the old slug.
+        doc = json.loads(self.file.read_text())
+        doc["targets"]["office"] = doc["targets"].pop("test")
+        (member,) = doc["routes"]["team"]["participants"]
+        member["integration"] = "office"
+        self.file.write_text(json.dumps(doc))
+        for cmd in commands:
+            req = dict(invocation_id=previous[cmd]["invocation_id"], phase="investigate",
+                       scope_id=previous[cmd]["project_access"][0]["scope_id"],
+                       assignments=[dict(participant_id=member["id"], goal="test")])
+            if cmd == "flow":
+                req.update(workflow=cmd, step="inspect")
+            for client in (peer, Peer(self, False)):
+                self.assertIn("project_access_warning", opened(client, cmd))
+            peer.call("preview", **req, full_snapshot=True, error=True)
+            self.cli("sync")
+            self.assertNotIn("project_access", opened(peer, cmd))
+            db = self.file.with_name("project-permissions-v2.json")
+            stale = next(g for g in json.loads(db.read_text()) if g["id"] == grants[cmd])
+            self.assertEqual(stale.get("protocol"), 3)
+            rows = self.panel("project_access_list")["value"]
+            self.assertTrue(next(g for g in rows if g["id"] == grants[cmd])["unavailable"])
+            self.grant(command_id=cmd, key="office", edit_id=grants[cmd])
+            self.assertEqual(opened(peer, cmd)["project_access"][0]["audience"], "model")
+            self.assertIn("excludes full snapshot", peer.call("preview", **req, full_snapshot=True, error=True)["error"])
+
+    def test_old_target_rename_then_reuse_requires_explicit_rebind(self):
+        self.cli("init")
+        self.grant(command_id="team", audience="team", models=[], key="", full_snapshot=True)
+        _, narrow = self.grant(command_id="team")
+        doc = json.loads(self.file.read_text())
+        target = doc["targets"]["office"] = doc["targets"].pop("test")
+        doc["routes"]["team"]["participants"][0]["integration"] = "office"
+        self.file.write_text(json.dumps(doc))
+        # A new integration under the missing name cannot resolve the old rule,
+        # even if no reader opened the catalog between the two edits.
+        self.save_entry("targets", "test", new=True, value=target)
+        self.cli("sync")
+        peer = Peer(self, False)
+
+        def opened():
+            return peer.call("open", command_id="team", goal="test", lead_model="other")
+
+        self.assertIn("project_access_warning", opened())
+        self.save_entry("targets", "other", original="test", value=target)
+        _, stale = self.panel("project_access_list")["value"]
+        self.assertEqual(stale["key"], "test")
+        self.assertTrue(stale["unavailable"])
+        self.grant(command_id="team", key="office", edit_id=narrow["id"])
+        self.assertEqual(opened()["project_access"][0]["audience"], "model")
+
+    def test_archived_route_grants_follow_rename_of_live_target(self):
+        self.cli("init")
+        self.grant(command_id="team")
+        self.save_entry("routes", "team", delete=True)
+        (item,) = self.panel("archive", group="routes")["value"]
+        original = self.panel("load")["value"]["catalog"]["targets"]["test"]
+        self.save_entry("targets", "office", original="test", value=original)
+        state = self.save_entry("routes", "team", restore=item["id"])
+        (member,) = state["catalog"]["routes"]["team"]["participants"]
+        self.assertEqual(member["integration"], "office")
+        (rule,) = self.panel("project_access_list")["value"]
+        self.assertEqual(rule["key"], "office")
+        self.assertFalse(rule.get("unavailable"))
+
+    def test_unrelated_unknown_protocol_stops_permission_rewrite(self):
+        self.cli("init")
+        target = dict(kind="codex", name="Other")
+        self.save_entry("targets", "other", new=True, value=target)
+        self.grant(command_id="team", key="other")
+        self.grant(command_id="team")
+        db = self.file.with_name("project-permissions-v2.json")
+        rows = json.loads(db.read_text())
+        rows[0]["protocol"] = 4
+        db.write_text(json.dumps(rows))
+        before = (self.file.read_bytes(), db.read_bytes())
+        revision = self.panel("load")["value"]["revision"]
+        saved = self.panel("save", group="targets", original="test", key="new", revision=revision,
+                           value=target)
+        self.assertIn("unsupported project permissions protocol", saved.get("error", ""))
+        self.assertEqual((self.file.read_bytes(), db.read_bytes()), before)
+
+    def test_restore_and_remigrate_quarantine_project_permissions(self):
+        legacy = self.file.read_bytes()
+        self.cli("migrate")
+        db = self.file.with_name("project-permissions-v2.json")
+        peer = Peer(self, False)
+        backups = set()
+
+        def opened():
+            return peer.call("open", command_id="team", goal="test", lead_model="other")
+
+        def permission_backups():
+            return set(self.file.parent.glob("backup-v2-permissions-*.json"))
+
+        for restore in ("current", "old", "old-edited"):
+            with self.subTest(restore=restore):
+                # A team rule would follow the roster even across provider changes.
+                self.grant(command_id="team", audience="team", key="", models=[], full_snapshot=True)
+                approved = opened()
+                member = approved["participants"][0]["id"]
+                scope = approved["project_access"][0]["scope_id"]
+                grants = db.read_bytes()
+                self.cli("sync")
+                self.assertEqual(db.read_bytes(), grants)
+                self.assertEqual(permission_backups(), backups)
+                restored = legacy
+                if restore == "old-edited":
+                    self.fake_opencode_profile().chmod(0o700)
+                    edited = json.loads(legacy)
+                    edited["targets"]["test"].update(
+                        kind="opencode", model="office/demo", effort="default", deep="default"
+                    )
+                    restored = json.dumps(edited).encode()
+                if restore == "current":
+                    self.cli("migrate", "--restore")
+                else:
+                    # A pre-fix restore left grants in place even if legacy
+                    # configuration later changed at the same route slug.
+                    self.file.write_bytes(restored)
+                self.assertNotIn("project_access", opened())
+                before_preview = permission_backups()
+                preview = self.cli("migrate", "--preview")
+                self.assertEqual(self.file.read_bytes(), restored)
+                self.assertEqual(permission_backups(), before_preview)
+                if restore == "current":
+                    self.assertFalse(db.exists())
+                else:
+                    self.assertEqual(db.read_bytes(), grants)
+                if restore == "old-edited":
+                    self.assertEqual(preview["targets"]["test"]["kind"], "opencode")
+                    self.assertEqual(preview["routes"]["team"]["participants"][0]["model"], "office/demo")
+                self.assertEqual(self.cli("migrate"), preview)
+                self.assertFalse(db.exists())
+                self.assertEqual(self.panel("project_access_list")["value"], [])
+                current = opened()
+                self.assertEqual([p["id"] for p in current["participants"]], [member])
+                self.assertNotIn("project_access", current)
+                peer.call("preview", invocation_id=current["invocation_id"], phase="investigate",
+                          scope_id=scope, assignments=[dict(participant_id=member, goal="test")], error=True)
+                (backup,) = permission_backups() - backups
+                self.assertEqual(backup.read_bytes(), grants)
+                backups.add(backup)
+                self.assertEqual(permission_backups(), backups)
+                manifest = self.file.parent / "backup-v1/manifest.json"
+                excluded = {db.name, *(p.name for p in backups)}
+                self.assertTrue(all(excluded.isdisjoint(side) for side in json.loads(manifest.read_text())))
+
+    def test_saved_scope_rejects_ungranted_model_before_account_probe(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        doc["targets"]["test"] = {"kind": "opencode"}
+        people = doc["routes"]["team"]["participants"]
+        people[0].update(model="office/demo", effort="default", phase_effort={})
+        people.append(dict(people[0], id="a" * 32, model="office/ungranted"))
+        self.file.write_text(json.dumps(doc))
+        fake = self.fake_opencode_profile()
+        fake.chmod(0o700)
+        config = fake.parent / ".config/opencode/opencode.jsonc"
+        config.write_text(config.read_text().replace('"demo":{}', '"demo":{},"ungranted":{}'))
+        marker = fake.with_name("account-checked")
+        self.grant(command_id="team", models=["office/demo"])
+        self.assertTrue(marker.exists())
+        marker.unlink()
+        peer = Peer(self, False)
+        opened = peer.call("open", command_id="team", goal="test", lead_model="other")
+        base = dict(invocation_id=opened["invocation_id"], phase="investigate")
+        scope = opened["project_access"][0]["scope_id"]
+        assignments = [dict(participant_id=p["id"], goal="test") for p in people]
+        self.assertFalse(marker.exists())
+        scoped = dict(base, scope_id=scope, files=["nested/file"])
+        denied = peer.call("preview", **scoped, assignments=assignments, error=True)
+        self.assertIn("project permission missing", denied["error"])
+        self.assertFalse(marker.exists())
+        denied = peer.call("preview", **scoped, assignments=assignments[:1], diff=True, error=True)
+        self.assertIn("excludes diff", denied["error"])
+        self.assertFalse(marker.exists())
+        # The ungranted model is otherwise eligible and really does probe.
+        (worker,) = peer.call("preview", **base, assignments=assignments[1:])["workers"]
+        self.assertEqual(worker["recipient"]["model"], "office/ungranted")
+        self.assertTrue(marker.exists())
+        self.assertEqual(peer.prompts, [])
+
+    def test_saved_integration_rejects_client_switch_before_account_probe(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        target = doc["targets"]["test"]
+        target["profile"] = ""
+        self.file.write_text(json.dumps(doc))
+        (saved,) = self.grant(command_id="team", audience="integration", models=[])
+        self.assertEqual(saved["client"], "codex")
+
+        fake = self.fake_opencode_profile()
+        fake.chmod(0o700)
+        marker = fake.with_name("account-checked")
+        target["kind"] = "opencode"
+        (member,) = doc["routes"]["team"]["participants"]
+        member.update(model="office/demo", effort="default", phase_effort={})
+        self.file.write_text(json.dumps(doc))
+
+        peer = Peer(self, False)
+        opened = peer.call("open", command_id="team", goal="test", lead_model="other")
+        peer.call(
+            "preview", invocation_id=opened["invocation_id"], phase="investigate",
+            scope_id=opened["project_access"][0]["scope_id"], files=["nested/file"],
+            assignments=[dict(participant_id=member["id"], goal="test")], error=True,
+        )
+        self.assertFalse(marker.exists())
+
+    def test_saved_diff_without_baseline_rejects_entire_project_before_account_probe(self):
+        self.cli("init")
+        doc = json.loads(self.file.read_text())
+        doc["targets"]["test"] = {"kind": "opencode"}
+        (member,) = doc["routes"]["team"]["participants"]
+        member.update(model="office/demo", effort="default", phase_effort={})
+        self.file.write_text(json.dumps(doc))
+
+        fake = self.fake_opencode_profile()
+        fake.chmod(0o700)
+        marker = fake.with_name("account-checked")
+        self.grant(command_id="team", models=["office/demo"], diff=True, full_snapshot=False)
+        self.assertTrue(marker.exists())
+        marker.unlink()
+
+        peer = Peer(self, False)
+        opened = peer.call("open", command_id="team", goal="test", lead_model="other")
+        denied = peer.call(
+            "preview", invocation_id=opened["invocation_id"], phase="investigate",
+            scope_id=opened["project_access"][0]["scope_id"], diff=True,
+            assignments=[dict(participant_id=member["id"], goal="test")], error=True,
+        )
+        self.assertIn("diff includes the entire project", denied["error"])
+        self.assertFalse(marker.exists())
 
     def test_project_permission_confirmation_and_revoke(self):
         request = self.access_request(models=["offline-test", "another-model"])
@@ -2777,6 +3855,12 @@ fi""",
         self.assertNotEqual(opened("mobile")["project_access"][0]["scope_id"], scope)
         self.assertEqual(peer.prompts, [])
 
+    def assert_v1075_route_shape(self):
+        # 1.0.75 rejects unknown Route fields rather than ignoring them.
+        fields = {"name", "participants", "enabled", "public_instructions", "limit", "calls", "groups"}
+        for route in json.loads(self.file.read_text())["routes"].values():
+            self.assertEqual(set(route), fields)
+
     def test_project_permission_command_identity(self):
         self.custom_access_catalog()
         peer = Peer(self, False)
@@ -2794,24 +3878,285 @@ fi""",
             state = self.panel("load")["value"]
             value = state["catalog"][group][original]
             if group == "routes":
+                # Display-only first edit: retain the pre-edit grant identity,
+                # without introducing a field the already-running reader rejects.
+                db = self.file.with_name("project-permissions-v2.json")
+                key = json.loads(db.read_text())[-1]["command"]["route"]
+                state = save(group, original, value=dict(value, name="Edited"))
+                self.assert_v1075_route_shape()
+                self.assertEqual(opened(original)["project_access"][0]["scope_id"], scope)
+                state = self.panel("load")["value"]
+                value = state["catalog"][group][original]
+                self.assertEqual(value["key"], key)
                 member = value["participants"][0]
                 value["participants"].append(dict(member, id="f" * 32, integration="test"))
             state = save(group, name, original=original, value=value)
+            self.assert_v1075_route_shape()
             renamed = opened(name)["project_access"][0]
             self.assertEqual(renamed["scope_id"], scope)
             if group == "routes":
                 self.assertEqual({m["key"] for m in renamed["members"]}, {"test", "other"})
+                self.assertEqual(state["catalog"][group][name]["key"], key)
             value = state["catalog"][group][name]
             state = save(group, name, delete=True)
             archive = self.panel("archive", group=group)["value"][0]
             # Even copying the entire old editor draft cannot rebind the grant.
             state = save(group, name, new=True, value=value)
+            self.assert_v1075_route_shape()
             self.assertNotEqual(state["catalog"][group][name]["key"], value["key"])
             self.assertNotIn("project_access", opened(name))
             self.assertTrue(self.panel("project_access_list")["value"][-1]["unavailable"])
             state = save(group, name, delete=True)
             state = save(group, name, restore=archive["id"])
+            self.assert_v1075_route_shape()
+            self.assertEqual(self.panel("load")["value"]["catalog"][group][name]["key"], value["key"])
             self.assertEqual(opened(name)["project_access"][0]["scope_id"], scope)
+
+    @staticmethod
+    def v1086_route_key(route):
+        if "key" in route:
+            return route["key"]
+        roster = "/".join(sorted(p["id"] for p in route["participants"]))
+        return uuid.uuid5(uuid.NAMESPACE_URL, "route/" + roster).hex
+
+    def test_reusing_freed_roster_keeps_route_permissions_independent(self):
+        self.cli("init")
+        draft = self.panel("load")["value"]["catalog"]["routes"]["team"]
+        person = draft["participants"][0]
+        self.grant(command_id="team")
+        self.save_entry("routes", "team", value=dict(draft, participants=[dict(person, id="c" * 32)]))
+        self.save_entry("routes", "fresh", new=True, value=draft)
+        peer = Peer(self, False)
+
+        def opened(name):
+            return peer.call("open", command_id=name, goal="test", lead_model="other")
+
+        self.assertNotIn("project_access", opened("fresh"))
+        rows = self.grant(command_id="fresh", audience="team", models=[], key="")
+        self.assertFalse(any(row.get("unavailable") for row in rows))
+        for command, audience in (("fresh", "team"), ("team", "model")):
+            (rule,) = opened(command)["project_access"]
+            self.assertEqual(rule["audience"], audience)
+        # Without the current writer's marker the two possible owners cannot
+        # be distinguished. A sync must never bless this legacy row implicitly.
+        db = self.file.with_name("project-permissions-v2.json")
+        original = db.read_bytes()
+        grants = json.loads(original)
+        self.assertEqual(grants[0].pop("protocol"), 3)
+        db.write_text(json.dumps(grants))
+        for command in ("team", "fresh"):
+            self.assertNotIn("project_access", opened(command))
+        revision = self.panel("load")["value"]["revision"]
+        sync = self.panel("sync", revision=revision)
+        self.assertIn("conflicting route project permissions", sync.get("error", ""))
+        self.assertEqual(json.loads(db.read_text()), grants)
+        db.write_bytes(original)
+        self.save_entry("routes", "fresh", value=dict(draft, participants=[dict(person, id="d" * 32)]))
+        self.save_entry("routes", "fresh", value=draft)
+        self.save_entry("routes", "fresh", delete=True)
+        self.assertEqual(opened("team")["project_access"][0]["audience"], "model")
+
+    def test_old_rename_of_reused_roster_does_not_duplicate_route_keys(self):
+        self.cli("init")
+        draft = self.panel("load")["value"]["catalog"]["routes"]["team"]
+        self.grant(command_id="team")
+        changed = dict(draft, participants=[dict(draft["participants"][0], id="c" * 32)])
+        self.save_entry("routes", "team", value=changed)
+        self.save_entry("routes", "fresh", new=True, value=draft)
+        rows = self.grant(command_id="fresh", audience="team", models=[], key="", full_snapshot=True)
+        doc = json.loads(self.file.read_text())
+        fresh = doc["routes"].pop("fresh")
+        doc["routes"]["renamed"] = dict(fresh, key=self.v1086_route_key(fresh))
+        self.file.write_text(json.dumps(doc))
+        routes = self.panel("load")["value"]["catalog"]["routes"]
+        self.assertTrue(self.cli("doctor")["config"])
+        self.assertNotEqual(routes["team"]["key"], routes["renamed"]["key"])
+        self.assertEqual(routes["team"]["key"], self.v1086_route_key(fresh))
+        self.cli("sync")
+        self.assertEqual(self.panel("load")["value"]["catalog"]["routes"], routes)
+        peer = Peer(self, False)
+
+        def opened(cmd):
+            return peer.call("open", command_id=cmd, goal="test", lead_model="other")
+
+        self.assertEqual(opened("team")["project_access"][0]["audience"], "model")
+        self.assertNotIn("project_access", opened("renamed"))
+        self.assertTrue(self.panel("project_access_list")["value"][-1]["unavailable"])
+        self.grant(command_id="renamed", edit_id=rows[-1]["id"], audience="team", models=[], key="")
+        self.assertEqual(opened("renamed")["project_access"][0]["audience"], "team")
+        self.assertEqual(opened("team")["project_access"][0]["audience"], "model")
+
+    def test_mixed_version_route_permissions_do_not_fall_back_to_team(self):
+        self.cli("init")
+        db = self.file.with_name("project-permissions-v2.json")
+        self.grant(command_id="team", audience="team", key="", models=[], full_snapshot=True)
+        self.grant(command_id="team")
+        original = json.loads(db.read_text())
+        # 1.0.86 accepts the original format and rejects any unknown grant field.
+        self.assertFalse(any("protocol" in row for row in original))
+        peer = Peer(self, False)
+
+        def opened(client):
+            return client.call("open", command_id="team", goal="test", lead_model="other")
+
+        scope = opened(peer)["project_access"][0]["scope_id"]
+        state = self.panel("load")["value"]
+        team = state["catalog"]["routes"]["team"]
+        member = team["participants"][0]
+        team["participants"].append(dict(member, id="f" * 32))
+        saved = self.panel("save", group="routes", key="team", value=team, revision=state["revision"])
+        self.assertIn("value", saved)
+        self.assert_v1075_route_shape()
+        disk_route = json.loads(self.file.read_text())["routes"]["team"]
+        derived = self.v1086_route_key(disk_route)
+        self.assertNotEqual(derived, original[0]["command"]["route"])
+        self.assertEqual([row.get("protocol") for row in json.loads(db.read_text())], [3, 3])
+        request = {
+            "phase": "investigate", "scope_id": scope, "full_snapshot": True,
+            "assignments": [{"participant_id": member["id"], "goal": "test"}],
+        }
+        current = opened(peer)
+        self.assertEqual(current["project_access"][0]["scope_id"], scope)
+        denied = peer.call("preview", **request, invocation_id=current["invocation_id"], error=True)
+        self.assertIn("excludes full snapshot", denied["error"])
+        doc = json.loads(self.file.read_text())
+        doc["routes"]["team"].update(name="Edited by 1.0.86", key=derived)
+        self.file.write_text(json.dumps(doc))
+        self.assertEqual(opened(peer)["project_access"][0]["scope_id"], scope)
+        # Reconstruct a store already split by two older writers. A restart
+        # or a cached scope must not make the broad grant usable.
+        original[1]["command"]["route"] = derived
+        db.write_text(json.dumps(original))
+        for client in (peer, Peer(self, False)):
+            blocked = opened(client)
+            self.assertNotIn("project_access", blocked)
+            self.assertIn("project_access_warning", blocked)
+            client.call("preview", **request, invocation_id=blocked["invocation_id"], error=True)
+        peer.call("preview", **request, invocation_id=current["invocation_id"], error=True)
+        self.assertTrue(all(g["unavailable"] for g in self.panel("project_access_list")["value"]))
+        state = self.panel("load")["value"]
+        team["participants"].pop()
+        edit = self.panel("save", group="routes", key="team", value=team, revision=state["revision"])
+        self.assertIn("conflicting route project permissions", edit["error"])
+        self.cli("sync")
+        self.assertNotIn("project_access", opened(peer))
+        # Rebind the narrower rule explicitly, retaining the original team permission.
+        self.grant(command_id="team", edit_id=original[1]["id"])
+        repaired = opened(peer)
+        self.assertEqual([g["audience"] for g in repaired["project_access"]], ["model", "team"])
+        denied = peer.call("preview", **request, invocation_id=repaired["invocation_id"], error=True)
+        self.assertIn("excludes full snapshot", denied["error"])
+        self.assertEqual(peer.prompts, [])
+
+    def test_mixed_version_recreated_route_needs_explicit_restore(self):
+        self.cli("init")
+        self.grant(command_id="team", audience="team", key="", models=[], full_snapshot=True)
+        db = self.file.with_name("project-permissions-v2.json")
+        (row,) = json.loads(db.read_text())
+        self.assertNotIn("protocol", row)
+        peer = Peer(self, False)
+
+        def opened():
+            return peer.call("open", command_id="team", goal="test", lead_model="other")
+
+        def save(**args):
+            revision = self.panel("load")["value"]["revision"]
+            return self.panel("save", group="routes", key="team", revision=revision, **args)["value"]
+
+        scope = opened()["project_access"][0]["scope_id"]
+        draft = self.panel("load")["value"]["catalog"]["routes"]["team"]
+        save(delete=True)
+        archived = self.panel("archive", group="routes")["value"][0]
+        save(new=True, value=draft)
+        self.assertNotIn("project_access", opened())
+        (inactive,) = json.loads(db.read_text())
+        self.assertTrue(inactive["route_archived"])
+        # Old panel persists its own computed key on the next display edit.
+        doc = json.loads(self.file.read_text())
+        route = doc["routes"]["team"]
+        route.update(key=self.v1086_route_key(route), name="Edited")
+        self.assertEqual(route["key"], row["command"]["route"])
+        self.file.write_text(json.dumps(doc))
+        self.assertNotIn("project_access", opened())
+        self.assertTrue(self.panel("project_access_list")["value"][0]["unavailable"])
+        save(delete=True)
+        save(restore=archived["id"])
+        self.assertEqual(opened()["project_access"][0]["scope_id"], scope)
+
+    def test_import_inline_route_key_and_ignore_stale_sidecar(self):
+        self.cli("init")
+        (derived,) = self.grant(command_id="team")
+        db = self.file.with_name("project-permissions-v2.json")
+        derived_key = json.loads(db.read_text())[0]["command"]["route"]
+        key, other_key = "a" * 32, "b" * 32
+        self.assertNotEqual(key, derived_key)
+        doc = json.loads(self.file.read_text())
+        original = doc["routes"]["team"]
+        (member,) = original["participants"]
+        doc["routes"].update(
+            team=dict(original, key=key),
+            other=dict(original, key=other_key, participants=[dict(member, id="c" * 32)]),
+        )
+        self.file.write_text(json.dumps(doc))
+        peer = Peer(self, False)
+
+        def opened(cmd):
+            return peer.call("open", command_id=cmd, goal="test", lead_model="other")
+
+        def scope(cmd):
+            (access,) = opened(cmd)["project_access"]
+            return access["scope_id"]
+
+        self.grant(command_id="team")
+        self.grant(command_id="other")
+        team_scope, other_scope = scope("team"), scope("other")
+        self.cli("sync")
+        self.assertEqual((scope("team"), scope("other")), (team_scope, other_scope))
+        state = self.panel("load")["value"]
+        value = state["catalog"]["routes"]["team"]
+        self.assertEqual(value["key"], key)
+        value["participants"].append(dict(member, id="d" * 32))
+        saved = self.panel("save", group="routes", key="crew", original="team",
+                           revision=state["revision"], value=value)["value"]
+        self.assert_v1075_route_shape()
+        self.assertEqual(self.panel("load")["value"], saved)
+        self.assertEqual((scope("crew"), scope("other")), (team_scope, other_scope))
+
+        # Reproduce the 1.0.75 sync write: only notices change in config.json;
+        # the old binary neither knows about nor rewrites the route sidecar.
+        doc = json.loads(self.file.read_text())
+        doc["notices"].append("Edited command preserved: other/SKILL.md")
+        self.file.write_text(json.dumps(doc))
+        self.assertEqual((scope("crew"), scope("other")), (team_scope, other_scope))
+
+        crew = doc["routes"]["crew"]
+        crew["name"] = "New label"
+        crew["participants"][0]["name"] = "New participant label"
+        crew["participants"].reverse()
+        self.file.write_text(json.dumps(doc))
+        self.assertEqual(scope("crew"), team_scope)
+
+        doc["routes"]["other"]["participants"][0]["id"] = "e" * 32
+        self.file.write_text(json.dumps(doc))
+        self.assertEqual(scope("crew"), team_scope)
+        self.assertNotIn("project_access", opened("other"))
+        before_replacement = self.panel("load")["value"]
+        self.assertEqual(before_replacement["catalog"]["routes"]["crew"]["key"], key)
+        self.assertNotEqual(before_replacement["catalog"]["routes"]["other"]["key"], other_key)
+
+        # Reusing the pre-edit roster must not resurrect its derived grant.
+        doc["routes"]["crew"] = original
+        self.file.write_text(json.dumps(doc))
+        current = self.panel("load")["value"]
+        self.assertNotIn(current["catalog"]["routes"]["crew"]["key"], {key, derived_key})
+        stale = self.panel("preferences", revision=before_replacement["revision"], tray=False)
+        self.assertIn("catalog changed", stale["error"])
+        self.assertNotIn("project_access", opened("crew"))
+        grants = self.panel("project_access_list")["value"]
+        self.assertEqual(len(grants), 3)
+        self.assertIn(derived["id"], {row["id"] for row in grants})
+        self.assertTrue(all(row.get("unavailable") for row in grants))
+        self.assertEqual(peer.prompts, [])
 
     def test_project_permission_legacy_and_exact(self):
         self.access_route()
@@ -3240,6 +4585,54 @@ echo 'Signed in as test@example.test'
         self.assertFalse(marker.exists())
         self.assertEqual(len(peer.call("status")["runs"]), 1)
 
+    def test_work_review_edit_invalidates_local_acceptance_and_dependencies(self):
+        self.review_workflows()
+        flow = "work-review"
+        state = self.panel("load")["value"]
+        value = state["catalog"]["workflows"][flow]
+        lead, worker_review, verify = value["graph"]["nodes"]
+        value["graph"]["nodes"] = [
+            dict(lead, id="review"),
+            dict(verify, id="summarize", requires=["review"]),
+            dict(verify, requires=["summarize"]),
+        ]
+
+        def save():
+            return self.panel("save", group="workflows", key=flow, revision=state["revision"], value=value)["value"]
+
+        state = save()
+        peer = Peer(self, False)
+
+        def begin_review(request_id):
+            opened = peer.call("open", command_id="work", goal="test", lead_model="other", local_only=True)
+            call = self.workflow_call(peer, opened["invocation_id"], flow)
+            run = self.dispatch(peer, dict(call, phase="review", step="review", lead=True), request_id)
+            return call, run
+
+        _, pending = begin_review("pending-review")
+        call, approved = begin_review("accepted-review")
+        peer.call("decide", run_id=approved, action="accepted")
+        summary = self.dispatch(peer, dict(call, phase="investigate", step="summarize", lead=True), "summarize")
+        followup = dict(call, phase="investigate", step="verify", lead=True)
+        peer.call("preview", **followup, error=True)
+
+        # Layout-only edits must not invalidate running work or its prerequisites.
+        value["layout"] = {"review": [20, 40], "summarize": [40, 100], "verify": [20, 160]}
+        state = save()
+        peer.call("decide", run_id=summary, action="accepted")
+        ticket = peer.call("preview", **followup)
+
+        # The direct prerequisite is still accepted, but rests on a stale review.
+        value["graph"]["nodes"][0] = worker_review
+        save()
+        peer.call("decide", run_id=pending, action="accepted", error=True)
+        peer.call("preview", **followup, error=True)
+        peer.call("start_lead", invocation_id=call["invocation_id"],
+                  preview_id=ticket["preview_id"], request_id="stale-verify", error=True)
+        peer.call("cancel", run_id=pending, worker=1)
+        self.assertEqual(peer.call("status", run_id=pending)["workers"][0]["state"], "cancelled")
+        self.assertEqual(peer.prompts, [])
+
     def test_local_only_does_not_pass_legacy_optional_team_work_in_a_sequence(self):
         self.review_workflows()
         doc = json.loads(self.file.read_text())
@@ -3481,6 +4874,13 @@ echo 'Signed in as test@example.test'
             self.assertNotIn("tests", history["workflow_calls"][0]["accepted"])
             activity = next(r for r in self.panel("activity")["value"] if r["run_id"] == skipped)
             self.assertEqual((activity["state"], activity["skip_reason"]), ("skipped", reason))
+            # A skip cannot stand in for a team assignment once it becomes mandatory.
+            catalog = self.file.read_text()
+            changed = json.loads(catalog)
+            changed["workflows"][flow]["graph"]["nodes"][2]["lead"] = False
+            self.file.write_text(json.dumps(changed))
+            peer.call("preview", **verify, error=True)
+            self.file.write_text(catalog)
             join = self.dispatch(peer, verify, "verify")
             peer.call("decide", run_id=join, action="accepted")
             # Replacing a prerequisite also invalidates the skip and its consumers.
@@ -5398,7 +6798,7 @@ echo '{"id":3,"result":{"sessionId":"ready","configOptions":[{"category":"model"
 
     def test_codex_local_catalog_and_efforts(self):
         self.cli("init")
-        local = self.root.parent / "test-profile"
+        local = Path(self.env["HOME"]) / "test-profile"
         local.mkdir()
         self.env["CODEX_HOME"] = str(local)
         (local / "models_cache.json").write_text(
@@ -5409,7 +6809,11 @@ echo '{"id":3,"result":{"sessionId":"ready","configOptions":[{"category":"model"
                             "slug": "visible",
                             "supported_reasoning_levels": [{"effort": "low"}],
                         },
-                        {"slug": "secret", "hidden": True},
+                        {
+                            "slug": "secret",
+                            "hidden": True,
+                            "supported_reasoning_levels": [{"effort": "high"}],
+                        },
                         {"slug": "old", "visibility": "hide"},
                     ]
                 }
@@ -5423,6 +6827,15 @@ echo '{"id":3,"result":{"sessionId":"ready","configOptions":[{"category":"model"
         self.assertIn("error", self.panel("test_connection", effort="high", **args))
         good = self.panel("test_connection", effort="low", **args)
         self.assertEqual(good["value"]["funding"], "API")
+        self.assertIn("error", self.panel("test_connection", **dict(args, model="secret"), effort="low"))
+        request = self.access_request(command_id="team", models=["secret"])
+        preview = self.panel("project_access_preview", **request)["value"]
+        (entry,) = preview["entries"]
+        self.assertEqual((entry["key"], entry["model"], entry["audience"]), ("test", "secret", "model"))
+        (saved,) = self.panel("project_access_grant", token=preview["token"], **request)["value"]
+        self.assertTrue(saved["id"])
+        self.assertEqual(saved, dict(entry, id=saved["id"]))
+        self.assertEqual(self.panel("project_access_list")["value"], [saved])
 
     def test_account_cache(self):
         self.cli("init")

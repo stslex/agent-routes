@@ -9,7 +9,9 @@ use std::{
 pub mod archive;
 mod commands;
 pub mod hosts;
-pub use commands::{preview, refresh_mcp_commands, restore, sync};
+mod permissions;
+pub use commands::{needs_sync, preview, refresh_mcp_commands, restore, sync, sync_after_update};
+pub use permissions::{PERMISSIONS_PROTOCOL, SuspendedTarget};
 fn cfg() -> PathBuf {
     config().join("config.json")
 }
@@ -485,7 +487,102 @@ pub fn validate(c: &Catalog) -> Result<()> {
 enum Source {
     Fresh,
     Legacy,
-    Current,
+    // Effective route key -> different key seen by a config-only reader.
+    Current(Map<String>),
+}
+
+// Route.key is part of the editor and archive protocols, not the original v2
+// config schema. Bind each key to its slug and roster, not to the catalog.
+const ROUTE_KEYS: &str = "route-keys-v2.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RouteKey {
+    key: String,
+    roster: String,
+}
+
+fn route_roster(route: &Route) -> String {
+    let mut roster: Vec<_> = route
+        .participants
+        .iter()
+        .map(|p| (&p.id, &p.integration))
+        .collect();
+    roster.sort_unstable();
+    digest(roster)
+}
+
+fn disk_catalog(c: &Catalog) -> Result<(String, Option<String>)> {
+    let mut disk = c.clone();
+    let keys: Map<_> = disk
+        .routes
+        .iter_mut()
+        .filter_map(|(name, route)| {
+            let key = route.key.take()?;
+            let roster = route_roster(route);
+            Some((name.clone(), RouteKey { key, roster }))
+        })
+        .collect();
+    let sidecar = (!keys.is_empty())
+        .then(|| serde_json::to_string(&keys))
+        .transpose()?;
+    Ok((serde_json::to_string_pretty(&disk)?, sidecar))
+}
+
+fn hydrate_route_keys(c: &mut Catalog) -> Result<Map<String>> {
+    let mut aliases = Map::new();
+    let path = config().join(ROUTE_KEYS);
+    if path.is_symlink() || path.try_exists()? {
+        let keys: Map<RouteKey> = serde_json::from_value(read(&path)?)?;
+        for (name, entry) in &keys {
+            if let Some(route) = c.routes.get_mut(name) {
+                let disk_key = route.identity();
+                let roster = route_roster(route);
+                let inline = route.key.as_deref();
+                // 1.0.86 can materialize exactly the key it already used for
+                // this roster on a display-only edit. Keep the sidecar binding
+                // and still check for grants written under that other key.
+                if roster == entry.roster
+                    && inline.is_none_or(|k| k == entry.key || k == route.roster_identity())
+                {
+                    route.key = Some(entry.key.clone());
+                } else {
+                    // Neither a keyless replacement nor an inline key written
+                    // by an older client may override the sidecar or revive a
+                    // grant bound to the old key or the derived roster identity.
+                    route.key = Some(stable(&format!(
+                        "external-route/{name}/{}/{}/{roster}",
+                        entry.key,
+                        inline.unwrap_or("")
+                    )));
+                }
+                let key = route.identity();
+                if key != disk_key {
+                    aliases.insert(key, disk_key);
+                }
+            }
+        }
+        // 1.0.86 can rename a route without moving its sidecar, persisting
+        // a roster ID already owned by a different, still-bound route.
+        // A roster match alone cannot distinguish a rename from recreation.
+        // Keep the known owner and require an explicit rebind on the new name.
+        let bound: BTreeSet<_> = aliases.keys().cloned().collect();
+        for (name, route) in &mut c.routes {
+            if keys.contains_key(name) {
+                continue;
+            }
+            let disk_key = route.identity();
+            if bound.contains(&disk_key) {
+                let key = stable(&format!(
+                    "external-route/{name}/collision/{disk_key}/{}",
+                    route_roster(route)
+                ));
+                route.key = Some(key.clone());
+                aliases.insert(key, disk_key);
+            }
+        }
+    }
+    Ok(aliases)
 }
 
 fn snapshot() -> Result<(Catalog, Source)> {
@@ -510,26 +607,71 @@ fn snapshot() -> Result<(Catalog, Source)> {
     }
     let v = read(&cfg())?;
     if v["version"] == 2 {
-        let c = serde_json::from_value(v)?;
+        let mut c = serde_json::from_value(v)?;
+        let aliases = hydrate_route_keys(&mut c)?;
         validate(&c)?;
-        Ok((c, Source::Current))
+        Ok((c, Source::Current(aliases)))
     } else {
         Ok((convert(&v, false)?, Source::Legacy))
     }
 }
+
 pub fn load() -> Result<Catalog> {
-    Ok(snapshot()?.0)
+    commands::with_snapshot(|catalog, _| Ok(catalog))
 }
 
 /// Persistent permissions apply only to integrations saved in the current
 /// catalog, never to a migration preview or factory defaults.
 pub fn saved() -> Result<Catalog> {
-    let (catalog, source) = snapshot()?;
-    ensure!(
-        matches!(source, Source::Current),
-        "save or migrate the catalog first"
-    );
-    Ok(catalog)
+    commands::with_snapshot(|catalog, source| {
+        ensure!(
+            matches!(source, Source::Current(_)),
+            "save or migrate the catalog first"
+        );
+        Ok(catalog)
+    })
+}
+
+/// Only used while both the catalog and its permissions are stable.
+pub struct PermissionCatalog {
+    pub current: Option<Catalog>,
+    pub route_aliases: Map<String>,
+}
+
+fn permission_catalog(require_valid: bool) -> Result<PermissionCatalog> {
+    let (current, route_aliases) = match snapshot() {
+        Ok((catalog, Source::Current(aliases))) => (Some(catalog), aliases),
+        Err(error) if require_valid => return Err(error),
+        _ => (None, Map::new()),
+    };
+    Ok(PermissionCatalog {
+        current,
+        route_aliases,
+    })
+}
+
+/// Hold shared locks (or detect the first writer) across both reads. Only
+/// listing and revoking by ID may tolerate missing or broken catalog labels.
+pub fn read_permissions<T>(
+    require_valid: bool,
+    read: impl FnOnce(&PermissionCatalog) -> Result<T>,
+) -> Result<T> {
+    commands::with_shared_lock(".catalog.lock", || {
+        let catalog = permission_catalog(require_valid)?;
+        commands::with_shared_lock(permissions::LOCK, || read(&catalog))
+    })
+}
+
+pub fn edit_permissions<T>(
+    require_valid: bool,
+    edit: impl FnOnce(&PermissionCatalog) -> Result<T>,
+) -> Result<T> {
+    let _catalog = lock(&config().join(".catalog.lock"))?;
+    // An interrupted transaction can restore a revoked entry.
+    commands::ensure_readable()?;
+    let catalog = permission_catalog(require_valid)?;
+    let _permissions = permissions::lock()?;
+    edit(&catalog)
 }
 
 // A rollback can restore exactly the same content as a v2 catalog. A preview
@@ -542,27 +684,32 @@ pub fn panel_revision(c: &Catalog, pending: bool) -> String {
     }
 }
 
-fn checked_snapshot(expected: &str) -> Result<(fs::File, Catalog)> {
+fn checked_snapshot(expected: &str) -> Result<(fs::File, Catalog, Source)> {
     let guard = lock(&config().join(".catalog.lock"))?;
     commands::recover()?;
     let (current, source) = snapshot()?;
-    let current = if matches!(source, Source::Legacy) {
+    let pending = matches!(source, Source::Legacy);
+    let current = if pending {
         commands::planned(&current)?
     } else {
         current
     };
     ensure!(
-        !matches!(source, Source::Fresh)
-            && panel_revision(&current, matches!(source, Source::Legacy)) == expected,
+        !matches!(source, Source::Fresh) && panel_revision(&current, pending) == expected,
         "catalog changed, reload before saving"
     );
-    Ok((guard, current))
+    Ok((guard, current, source))
 }
 
 pub fn commit(c: &Catalog, expected: &str) -> Result<Catalog> {
-    let (_guard, current) = checked_snapshot(expected)?;
+    let (_guard, current, source) = checked_snapshot(expected)?;
     validate(c)?;
-    commands::write(c, &current)
+    commands::write(c, &current, source)
+}
+
+pub fn sync_panel(expected: &str) -> Result<Catalog> {
+    let (_guard, current, source) = checked_snapshot(expected)?;
+    commands::sync_catalog(&current, source)
 }
 
 /// Apply a panel edit to the recovered snapshot. Derive a deletion's archive
@@ -572,11 +719,11 @@ pub fn edit(
     change: archive::Change,
     apply: impl FnOnce(&Catalog) -> Result<Catalog>,
 ) -> Result<Catalog> {
-    let (_guard, current) = checked_snapshot(expected)?;
+    let (_guard, current, source) = checked_snapshot(expected)?;
     let updated = apply(&current)?;
     validate(&updated)?;
-    let archive = change.apply_to_archive(&current)?;
-    commands::write_with_archive(&updated, &current, archive)
+    let (archive, target) = change.apply_to_archive(&current, &updated)?;
+    commands::write_with_archive(&updated, &current, source, archive, target, None)
 }
 
 /// Opening a panel (including an automatic restart) must not migrate an
@@ -595,11 +742,11 @@ fn initialize(migrate: bool) -> Result<(Catalog, bool)> {
     commands::recover()?;
     let (c, source) = snapshot()?;
     match source {
-        Source::Current => {
+        Source::Current(_) => {
             commands::refresh_installed(&c);
             Ok((c, false))
         }
         Source::Legacy if !migrate => Ok((commands::planned(&c)?, true)),
-        _ => Ok((commands::write(&c, &c)?, false)),
+        _ => Ok((commands::write(&c, &c, source)?, false)),
     }
 }

@@ -260,7 +260,8 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
             let ok = !page.leader && !page.status && page.groups.length === 1
             win.runs = runs.map((r, i) => Object.assign({}, r, {
                 invocation_id: runs[0].invocation_id, invocation_index: 3 - i,
-                workflow_call_id: i === 1 ? "other" : "first", workflow: "review", step:"step-" + i
+                workflow_call_id: i === 1 ? "other" : "first", workflow: "review", step:"step-" + i,
+                workspace: "/tmp/workspace-" + i
             }))
             if (page.groups.length !== 1 || !page.isReturn(2) || page.steps[0].run_id !== runs[2].run_id) return false
             page.selectedRun = runs[1].run_id
@@ -269,7 +270,11 @@ static bool exercisePanel(QQmlApplicationEngine &qml, QQuickWindow *window, int 
         )JS")) return false;
         QTest::qWait(35);
         if (!check("return control.activeStep && control.background.selected", item("runStep-1"))
-            || !check("win.runs = fixtureRuns; return true")) return false;
+            || !check("return control.text === '/tmp/workspace-1'", item("activityWorkspace"))
+            || !click("runStep-0")
+            || !check("return page.run.step === 'step-2' && control.text === '/tmp/workspace-2'",
+                      item("activityWorkspace"))
+            || !check("page.selectedRun = ''; win.runs = fixtureRuns; return true")) return false;
         if (!check(R"JS(
             const nodes = [{id:"scope",requires:[]},{id:"code",requires:["scope"]},
                 {id:"tests",requires:["scope"]},{id:"verify",requires:["code","tests"]}]

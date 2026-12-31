@@ -4,15 +4,19 @@ use ar_core::{Value, json};
 use ar_runtime::{Request, Session, field};
 use rmcp::{RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tokio::sync::Mutex;
 type Ctx = RequestContext<RoleServer>;
+mod reload;
+pub use reload::{handoff, serve};
 #[cfg(target_os = "macos")]
 mod files;
 #[cfg(target_os = "macos")]
 pub use files::serve_snapshot;
 struct Server {
-    session: Mutex<Session>,
+    session: Arc<Mutex<Session>>,
     cwd: PathBuf,
+    generation: String,
 }
 
 // Require a classification at registration. A local operation can still
@@ -422,7 +426,11 @@ impl Server {
             inv.takeover(stamp);
             return Ok(json!({"approved":true}));
         }
-        self.session.lock().await.call(name, v)
+        let mut result = self.session.lock().await.call(name, v)?;
+        if name == "routes_capabilities" {
+            result["engine_generation"] = json!(self.generation);
+        }
+        Ok(result)
     }
 }
 impl ServerHandler for Server {
@@ -453,17 +461,4 @@ impl ServerHandler for Server {
             Err(e) => CallToolResult::structured_error(json!({"error":e.to_string()})),
         })
     }
-}
-pub async fn serve(host: Option<String>, model: Option<String>) -> Result<()> {
-    if let Err(error) = ar_catalog::refresh_mcp_commands() {
-        eprintln!("Could not refresh Agent Routes commands: {error}");
-    }
-    let service = Server {
-        session: Mutex::new(Session::new(host.unwrap_or_else(|| "MCP".into()), model)),
-        cwd: std::env::current_dir()?.canonicalize()?,
-    }
-    .serve(rmcp::transport::stdio())
-    .await?;
-    service.waiting().await?;
-    Ok(())
 }

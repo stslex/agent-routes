@@ -54,7 +54,70 @@ pub struct Change<'a> {
     pub new: Option<&'a str>,
 }
 
-impl Change<'_> {
+pub(super) enum TargetChange<'a> {
+    Reconcile,
+    Rename(TargetRename<'a>),
+    Delete { key: &'a str, id: String },
+    Restore { key: &'a str, id: &'a str },
+}
+
+/// A reused target name can refer to a different archived integration.
+/// Keep its dependent commands bound to the exact deletion they await.
+pub(super) struct TargetRename<'a> {
+    pub old: &'a str,
+    pub new: &'a str,
+    pending_routes: BTreeSet<String>,
+    pending_workflows: BTreeSet<String>,
+}
+
+impl<'a> TargetRename<'a> {
+    fn new(old: &'a str, new: &'a str, items: &[Deleted]) -> Result<Self> {
+        let link = format!("targets/{old}");
+        let mut pending_routes = BTreeSet::new();
+        let mut pending_workflows = BTreeSet::new();
+        let mut pending = BTreeSet::new();
+        // Deleting a dependency appends it after all its dependents. Walk
+        // backwards so this also covers workflows using an archived route.
+        for item in items.iter().rev() {
+            if !item.pending.contains_key(&link)
+                && !item.pending.values().any(|id| pending.contains(id))
+            {
+                continue;
+            }
+            pending.insert(&item.id);
+            match item.group.as_str() {
+                "routes" => {
+                    let route: Route = serde_json::from_value(item.value.clone())?;
+                    pending_routes.insert(route.identity());
+                }
+                "workflows" => {
+                    let key = item.value["key"]
+                        .as_str()
+                        .context("missing archived workflow key")?;
+                    pending_workflows.insert(key.to_owned());
+                }
+                _ => {}
+            }
+        }
+        Ok(Self {
+            old,
+            new,
+            pending_routes,
+            pending_workflows,
+        })
+    }
+
+    pub fn pending(&self, command: &Value) -> bool {
+        command["route"]
+            .as_str()
+            .is_some_and(|k| self.pending_routes.contains(k))
+            || command["workflow"]
+                .as_str()
+                .is_some_and(|k| self.pending_workflows.contains(k))
+    }
+}
+
+impl<'a> Change<'a> {
     fn replace(self, reference: &mut String) -> bool {
         if reference != self.old {
             return false;
@@ -114,13 +177,41 @@ impl Change<'_> {
     }
 
     // Follow renames in the same journalled transaction as the active catalog.
-    pub(super) fn apply_to_archive(self, current: &Catalog) -> Result<Option<String>> {
+    pub(super) fn apply_to_archive(
+        self,
+        current: &Catalog,
+        updated: &Catalog,
+    ) -> Result<(Option<String>, Option<TargetChange<'a>>)> {
         if self.new == Some(self.old) {
-            return Ok(None);
+            // Before reusing a vacant name, record any unresolved 1.0.86
+            // bindings against the pre-edit catalog.
+            let added = self.group == "targets" && !current.targets.contains_key(self.old);
+            return Ok((None, added.then_some(TargetChange::Reconcile)));
         }
         let mut items = read_items()?;
         let link = format!("{}/{}", self.group, self.old);
         let id = uid();
+        let target = if self.group == "targets"
+            && current.targets.contains_key(self.old)
+            && !updated.targets.contains_key(self.old)
+        {
+            match self.new {
+                Some(new)
+                    if !current.targets.contains_key(new) && updated.targets.contains_key(new) =>
+                {
+                    Some(TargetChange::Rename(TargetRename::new(
+                        self.old, new, &items,
+                    )?))
+                }
+                None => Some(TargetChange::Delete {
+                    key: self.old,
+                    id: id.clone(),
+                }),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let mut changed = false;
         for item in &mut items {
             if item.pending.contains_key(&link) {
@@ -167,7 +258,8 @@ impl Change<'_> {
             });
             changed = true;
         }
-        Ok(changed.then(|| serde_json::to_string(&items)).transpose()?)
+        let archive = changed.then(|| serde_json::to_string(&items)).transpose()?;
+        Ok((archive, target))
     }
 }
 
@@ -178,7 +270,7 @@ pub fn restore(
     expected: &str,
     check: impl FnOnce(&Catalog, &Graph) -> Result<()>,
 ) -> Result<Catalog> {
-    let (_guard, current) = checked_snapshot(expected)?;
+    let (_guard, current, source) = checked_snapshot(expected)?;
     let mut items = read_items()?;
     let index = items
         .iter()
@@ -252,5 +344,13 @@ pub fn restore(
         _ => anyhow::bail!("invalid entry ID"),
     }
     validate(&c)?;
-    commands::write_with_archive(&c, &current, Some(serde_json::to_string(&items)?))
+    let restored_route = (group == "routes").then(|| c.routes[key].identity());
+    commands::write_with_archive(
+        &c,
+        &current,
+        source,
+        Some(serde_json::to_string(&items)?),
+        (group == "targets").then_some(TargetChange::Restore { key, id }),
+        restored_route.as_deref(),
+    )
 }

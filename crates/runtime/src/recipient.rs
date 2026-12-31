@@ -55,6 +55,7 @@ struct Choice {
 
 // Labels are presentation only. The permission is bound to the exact
 // participant, resolved destination and account that produced each label.
+#[derive(Serialize, Deserialize)]
 pub(super) struct Recipient {
     selection: String,
     label: String,
@@ -74,6 +75,7 @@ impl Recipient {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct FolderRecipients(Vec<Recipient>);
 
 impl FolderRecipients {

@@ -82,6 +82,35 @@ fn levels(t: &Integration) -> Vec<&'static str> {
         vec!["low", "medium", "high", "xhigh", "max", "default"]
     }
 }
+fn codex_supported_levels(t: &Integration, row: &Value) -> Option<Vec<&'static str>> {
+    let options = row["supported_reasoning_levels"]
+        .as_array()
+        .filter(|v| !v.is_empty())?;
+    Some(
+        levels(t)
+            .into_iter()
+            .filter(|level| options.iter().any(|v| v == *level || v["effort"] == *level))
+            .collect(),
+    )
+}
+
+/// Supported reasoning efforts for an exact model ID, including hidden Codex
+/// cache entries, without adding hidden IDs to suggestions.
+pub fn model_levels(t: &Integration, model: &str) -> Vec<&'static str> {
+    if (t.kind == "codex" || t.codex_login)
+        && let Ok(doc) = read(&codex_home().join("models_cache.json"))
+        && let Some(row) = doc["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| m["slug"] == model)
+        && let Some(supported) = codex_supported_levels(t, row)
+    {
+        return supported;
+    }
+    levels(t)
+}
+
 pub fn models(t: &Integration) -> Value {
     let mut names = std::collections::BTreeSet::new();
     let mut model_levels = Map::new();
@@ -124,16 +153,7 @@ pub fn models(t: &Integration) -> Value {
                 && m["visibility"].as_str().is_none_or(|v| v == "list")
             {
                 names.insert(k.to_string());
-                if let Some(options) = m["supported_reasoning_levels"]
-                    .as_array()
-                    .filter(|v| !v.is_empty())
-                {
-                    let supported: Vec<_> = levels(t)
-                        .into_iter()
-                        .filter(|level| {
-                            options.iter().any(|v| v == *level || v["effort"] == *level)
-                        })
-                        .collect();
+                if let Some(supported) = codex_supported_levels(t, m) {
                     model_levels.insert(k.to_string(), supported);
                 }
             }
@@ -250,22 +270,10 @@ fn prepare(t: &Integration, model: &str, level: &str) -> Result<Prepared> {
         valid_model(model) && levels(t).contains(&level),
         "invalid model or effort"
     );
-    if (t.kind == "codex" || t.codex_login)
-        && let Ok(doc) = read(&codex_home().join("models_cache.json"))
-        && let Some(row) = doc["models"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|m| m["slug"] == model)
-        && let Some(options) = row["supported_reasoning_levels"]
-            .as_array()
-            .filter(|v| !v.is_empty())
-    {
-        ensure!(
-            options.iter().any(|v| v == level || v["effort"] == level),
-            "unsupported model effort"
-        );
-    }
+    ensure!(
+        model_levels(t, model).contains(&level),
+        "unsupported model effort"
+    );
     prepare_recipient(t, Selection::Model(model, level))
 }
 

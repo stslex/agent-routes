@@ -508,3 +508,62 @@ fn snapshot_lfs_sparse_file_excluded_until_deleted() {
         "{diff}"
     );
 }
+
+#[test]
+fn snapshot_oversized_regular_file_excluded_until_deleted() {
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    fs::write(repo.join("data.txt"), "base content\n").unwrap();
+    fs::write(repo.join("keep.txt"), "old\n").unwrap();
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "fixture"]);
+
+    // Exact 16 MiB boundary stays included.
+    fs::File::create(repo.join("data.txt"))
+        .unwrap()
+        .set_len(LIMIT)
+        .unwrap();
+    let stage_limit = tmp.path().join("stage-limit");
+    let scope = root(&repo).unwrap();
+    let info_limit = snapshot(&scope, &[], true, true, "HEAD", Some(&stage_limit)).unwrap();
+    assert_eq!(info_limit["files"], 2);
+    assert!(stage_limit.join("data.txt").exists());
+
+    // Growing above 16 MiB excludes the file from both sides of the diff.
+    fs::File::create(repo.join("data.txt"))
+        .unwrap()
+        .set_len(LIMIT + 1)
+        .unwrap();
+    fs::write(repo.join("keep.txt"), "new\n").unwrap();
+    let stage_excluded = tmp.path().join("stage-excluded");
+    let preview = snapshot(&scope, &[], true, true, "HEAD", None).unwrap();
+    let staged = snapshot(&scope, &[], true, true, "HEAD", Some(&stage_excluded)).unwrap();
+    assert_eq!(preview, staged);
+    assert_eq!(staged["files"], 1);
+    assert!(!stage_excluded.join("data.txt").exists());
+    let diff = fs::read_to_string(stage_excluded.join(".agent-routes.diff")).unwrap();
+    assert!(
+        diff.contains("a/keep.txt") && diff.contains("-old") && diff.contains("+new"),
+        "{diff}"
+    );
+    assert!(
+        !diff.contains("data.txt") && !diff.contains("deleted file mode"),
+        "{diff}"
+    );
+
+    // A true deletion remains visible in the diff.
+    fs::remove_file(repo.join("data.txt")).unwrap();
+    let stage_deleted = tmp.path().join("stage-deleted");
+    let deleted = snapshot(&scope, &[], true, true, "HEAD", Some(&stage_deleted)).unwrap();
+    assert_eq!(deleted["files"], 1);
+    let diff = fs::read_to_string(stage_deleted.join(".agent-routes.diff")).unwrap();
+    assert!(
+        diff.contains("deleted file mode")
+            && diff.contains("a/data.txt")
+            && diff.contains("-base content"),
+        "{diff}"
+    );
+}

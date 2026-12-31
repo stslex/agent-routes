@@ -30,6 +30,7 @@ in stdenv.mkDerivation {
     cp ${engine}/bin/agent-routes "$out/bin/agent-routes-engine"
     makeWrapper "$out/bin/agent-routes-engine" "$out/bin/agent-routes" \
       --set AGENT_ROUTES_BIN "$out/bin/agent-routes" \
+      --run 'case "$0" in /*) export AGENT_ROUTES_BIN="$0" ;; esac' \
       --prefix PATH : ${lib.makeBinPath tools} \
       ${lib.optionalString (openCodeCA != null) "--set-default AGENT_ROUTES_OPENCODE_CA ${lib.escapeShellArg openCodeCA}"} \
       ${proxyArgs}
